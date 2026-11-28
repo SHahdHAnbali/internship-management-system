@@ -24,8 +24,8 @@ Requirement-by-requirement status: [requirements-progress.md](requirements-progr
 - [ ] E-mails: transport **done** (Gmail SMTP with Nodemailer, AD-58, replaces SendGrid; verified in production on 2026-11-10 with the trainee sign-in e-mail); the eight event e-mails of the existing workflows **in production since 2026-11-11** (Worker `55570602`, best effort, manually tested by the owner locally; NEW-24 HR recipients, NEW-30 mentor details); still missing: reminders, weekly summary, training-ended and certificate e-mails (the late-evaluation e-mails are R28, deployed 2026-11-28), and delivery tracking/retries (Phase 3) (decided 2026-11-10: channels AD-59; sender name, HTML + text and retries AD-60; rejection reason AD-61; open NEW-19 to NEW-23, NEW-29 (answered: NEW-25 on 2026-11-10; NEW-24 for these e-mails and NEW-30 on 2026-11-11))
 
 ## Phase 2: Certificates & reports (about 3 weeks)
-- [ ] Certificate generation, public page `/c/:code`, publish/private, revoke (**blocked**: L1, L7, Q2, Q4, Q11; domain Q10)
-- [ ] PDF and QR (**blocked** with certificates; Q8)
+- [ ] Certificate generation, public page `/c/:code`, publish/private, revoke (**blocked**: business decisions recorded in AD-75 on 2026-11-28, not built; deferred points (the four conflicts reconciled on 2026-11-28) listed there)
+- [ ] PDF and QR (**blocked** with certificates; Q8 partly answered, AD-75 C8: signature details and the PDF mechanism deferred)
 - [ ] Reports: monthly (**done**), fields (**partly**: no completed count, L1), mentor profile (**partly**: no average or "over time", NEW-03, NEW-13), trainee history (**done**); hiring pipeline (**not built**: needs evaluations)
 - [x] Excel and PDF export of the built reports (in production since 2026-11-04, verified by the owner; AD-55: in the browser, from the data each page shows; Arabic PDFs with embedded Noto fonts)
 

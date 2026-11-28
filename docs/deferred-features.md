@@ -63,7 +63,7 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 | D-23 | Direct assignment of a trainee to an employee | — | Decided (AD-67, owner 2026-11-14) | **Done** (in production since 2026-11-14, Worker `950d83d5`, Pages `b516b290`; tested by the owner in Production): the current responsible HR only; Accepted, never assigned; an Employee mentor; the period; pending requests rejected with a reason; the chosen mentor e-mail + in-app (never a rejection notice), the other requesters the ordinary rejection notices (none for a current Admin), the trainee e-mail |
 | D-24 | Running training: extend, end early, transfer, record withdrawal (with reason) | Assignments (built) | Rules decided 2026-11-11 (AD-63: D1, D2, L3, L4, L8, L2, L9 in part); transfer decided 2026-11-13 (AD-65, L5). Still open: NEW-34, NEW-36, L6 for withdrawal. Ending a training does not wait for the evaluation module: HR ends it, the mentor's final evaluation and then the certificate follow (D1). The read-only HR list of trainings (current and previous) is in production (2026-11-02) | **Partly done** (in production since 2026-11-12, Worker `ca7ec2a0`, Pages `7272d5d9`; manually tested by the owner locally, no real Production action yet): HR ends an Active training as Completed, Ended early or Withdrawn, with the actual end date and reason (AD-63, NEW-32). Extension (NEW-35, answered 2026-11-12) in production since 2026-11-12 (Worker `422b35e8`, Pages `54722aca`; migration `AssignmentExtensions` applied on Neon): HR extends an Active training to a later planned end date with a mandatory reason, any number of times, with every extension kept. Transfer (AD-65, decided and revised 2026-11-13) in production since 2026-11-13 (Worker `beaf2d36`, Pages `0ac20f21`; migrations `AssignmentTransfers` and `TransferDecisions` applied on Neon; manually tested by the owner locally): the responsible HR transfers an Active training to another Employee today (at once) or schedules it for a later date (executed automatically on that date by the Worker's Cron Trigger), with a reason, and may cancel a scheduled transfer with a reason; every decision, both assignments and the link are kept; the latest mentor reads the earlier notes. Not built: return to Active (NEW-34); final evaluation and certificates follow separately (D1) |
 | D-25 | Reports and export (all reports) | — | See D-40–D-45 | **Partly done** |
-| D-26 | Revoke a certificate (page stays and shows invalid) | Certificates | — | **Blocked** |
+| D-26 | Revoke a certificate (page stays and shows invalid) | Certificates | Rules recorded (AD-75 C16–C19, owner, 2026-11-28); not built | **Blocked** |
 
 ### Employee
 
@@ -79,8 +79,8 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 
 | ID | Feature (PDF) | Depends on | Why | Status |
 |---|---|---|---|---|
-| D-35 | Public certificate page with fixed link and verification code (`/c/<code>`) | Final evaluation (D-33) | Owner decisions L1, L7, Q2, Q4, Q11; the domain (Q10) | **Blocked** |
-| D-36 | QR code on the page and the printed copy, official PDF | D-35 | Also Q8 (signature) | **Blocked** |
+| D-35 | Public certificate page with fixed link and verification code (`/c/<code>`) | Final evaluation (D-33) | Business decisions recorded (AD-75, owner, 2026-11-28; the domain answered by C13); not built; deferred points (the four conflicts reconciled on 2026-11-28) in AD-75 | **Blocked** |
+| D-36 | QR code on the page and the printed copy, official PDF | D-35 | Q8 partly answered (AD-75 C8); signature details and the PDF mechanism deferred | **Blocked** |
 | D-37 | Share on LinkedIn button | D-35 | — | **Blocked** |
 
 ### Reports and export

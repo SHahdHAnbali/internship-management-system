@@ -55,7 +55,7 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 | R06 | Fields: add, edit, activate/deactivate (p.2, p.4) | ✅ | Yes | |
 | R07 | Evaluation criteria and weights (p.2, p.4) | ✅ | Yes | **In production since 2026-11-18 and accepted by the owner** (S1, release `09bab76`): the AD-66 model, with an Arabic and an English name (both required), an order assigned automatically at creation and never changed (AD-68 G7; no manual ordering), an active flag and **no weights** (every active criterion counts equally; AD-66 supersedes the PDF's weights). Neon migrations `EvaluationCriteriaBilingual`, `EvaluationCriteriaSortOrderPositive` and `EvaluationCriteriaAutomaticOrder` (14 → 17): the three production criteria kept their ids and Arabic names, received the owner's English names (AD-68 G1) and the orders Punctuality 1, Timely Task Completion 2, Attendance and Absence 3. Worker `15915bde`, Pages `f572ac59`. The real list stays the Admin's (Q3 answered by AD-66) |
 | R08 | Users and roles (p.2) | ✅ | Yes | Admin governance (AD-56): no self-change of role, never zero Admins, safe under simultaneous changes |
-| R09 | Certificate template (p.2) | ✅ | Yes | Settings (AD-43); certificates are not built |
+| R09 | Certificate template (p.2) | ✅ | Yes | Settings (AD-43); certificates are not built. Inline editing approved (AD-75 C5, owner, 2026-11-28), not built |
 | R10 | Admin-changeable 7/3/5-day intervals (p.4) | ✅ | Yes | Stored and changeable. The 5-day setting is used by the pending-request reminder (NEW-05, in production since 2026-11-15); the 7- and 3-day settings by no job yet (R47) |
 | R11 | The Admin sees the accepted trainees (p.1) | ✅ | Yes | No e-mail, phone or CV (C5) |
 | R12 | Admin reports «الكل» (p.1) vs the §6 table | ✅ | Yes | NEW-02 answered (owner, 2026-11-16): the Admin sees only the monthly and fields reports; production matches |
@@ -94,9 +94,9 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 
 | # | Requirement (PDF) | Status | Prod | Notes |
 |---|---|---|---|---|
-| R29 | A certificate per completed training: fixed link, random code, content (p.3, p.4) | ❌ | — | L1, L7, Q2, Q4, Q11, N2; domain Q10 |
+| R29 | A certificate per completed training: fixed link, random code, content (p.3, p.4) | ❌ | — | Business decisions recorded (AD-75, owner, 2026-11-28: eligibility, automatic issuance, content, domain); not built; deferred points (the four conflicts reconciled on 2026-11-28) in AD-75 |
 | R31 | QR code on the page and the printout | ❌ | — | With R29 |
-| R32 | Official PDF with the logo and HR signature, rendered on the server (p.3, p.5) | ❌ | — | With R29; Q8 |
+| R32 | Official PDF with the logo and HR signature, rendered on the server (p.3, p.5) | ❌ | — | With R29; signature details (Q8, AD-75 C8) and the PDF mechanism deferred; PDF stored at issuance (AD-75 C14) |
 | R33 | Share on LinkedIn | ❌ | — | With R29 |
 | R34 | Revocation: the page stays and shows "invalid" | ❌ | — | With R29 |
 
