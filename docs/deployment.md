@@ -151,16 +151,17 @@ below). Sign-in e-mails do not depend on it.
   reminders run` with `candidates: 0`, `failed: 0`, `emailsFailed: 0`; no Cloudflare errors; `pending_reminders` empty.
   No eligible request yet: the production e-mail delivery path has not been exercised.
 
-### Scheduled job: late-evaluation reminders (R28, AD-74): IMPLEMENTED AND LOCALLY TESTED — UNCOMMITTED — NOT DEPLOYED
-- **Not deployed; no production release is authorized.** Only in the local worktree (2026-11-28); `main`, GitHub and
-  production are unchanged (R27 release below). Migration `EvaluationReminders` is **not applied** to Neon.
+### Scheduled job: late-evaluation reminders (R28, AD-74): in production since 2026-11-28
+- **Deployed to production on 2026-11-28** (release record below: commit `e38ca45`, Worker `6946abc2`, Pages
+  `74b85625`, migration `EvaluationReminders` and its grants). The first live scheduled run and live e-mail delivery
+  are not yet verified.
 - Runs on the existing `0 6,7 * * *` trigger, at the same 09:xx Asia/Hebron check as the pending-request reminders, as
   an independent job (a failure of one does not stop the other); the Cron schedules are unchanged. HR's ending
   (Completed or EndedEarly) creates the tracking record in the same transaction (if it fails, the ending is rolled
   back, owner decision) and sends the initial request (in-app, and e-mail after the commit).
 - **No activation switch:** a deployed Worker starts the R28 behaviour at once; with `EVENT_EMAILS=enabled` in
   production its e-mails too. Only endings recorded after that are tracked (no backfill).
-- **Release order** (for a future, separately authorized release): verified backup and approved preflight → migration
+- **Release order** (followed on 2026-11-28, each step separately authorized): verified backup and approved preflight → migration
   `EvaluationReminders` → the `ims_app` grants (`scripts/ims-app-grants.sql`), verified → Worker → Pages →
   post-deployment checks and monitoring of the scheduled runs. A Worker without the tables would fail HR's training
   endings, so the database steps come first.
@@ -198,7 +199,58 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-11-24, R27 final evaluation: stages S2.1–S2.5, AD-69 to AD-73)
+### Current deployment (2026-11-28, R28 final evaluation reminders, AD-74)
+- **Status: DEPLOYED TO PRODUCTION — 2026-11-28.** R28: the initial final-evaluation request (in-app and e-mail) when
+  HR records a Completed or EndedEarly ending, the daily late-evaluation reminders with the responsible HR's escalation,
+  the SMTP outcome records, the `EvaluationRequested` notification (visible only while its recipient may evaluate) and
+  the Admin audit-log privacy for the R28 records (AD-74, its Phase 3 decisions and corrections). R27 is unchanged.
+- **Source:** commit `e38ca45829df0378526cca1ddd6284776d9d7f12` (`main`, GitHub). No release tag was created.
+- **Backup (AD-54):** `neon-2026-11-28-r28-predeploy-b1` (`pg_dump -Fc`, read-only, 17:14:56–17:15:18 UTC, 173,960 bytes,
+  SHA-256 `a28ba84c515914a82c7520a9353433694faee39dfe26c83d89fe14850ed42c43`, outside the repository). Verified: 20
+  migrations, no R28 objects, per-table row counts equal to production (26 tables, 404 rows). **Restore drill
+  passed** in a disposable `--network none` PostgreSQL 18.6 container (62 Neon `pg_attver` lines left out as documented;
+  single transaction, 0 errors; tables, constraints, indexes, triggers, functions and row counts equal to the archive).
+  Privileges and ownership are not part of that drill (`--no-owner --no-privileges`), and a production restore was not
+  tested.
+- **Neon `ims_db`:**
+  - Migration 20 → **21**: `20261124195830_EvaluationReminders`, applied at 17:27:06–17:27:11 UTC as the schema owner
+    with the guarded single-transaction script `apply-R28.sql` (SHA-256
+    `880e8be53001e2baba68b09126f486a761a3240f2c220824d497f30c938874f5`; the EF script between guards on the database,
+    the exact 20-entry history and the absence of R28 objects; `lock_timeout` 5 s, `statement_timeout` 60 s; a
+    post-check before COMMIT). Exit 0, no errors; one PostgreSQL notice (a 63-character foreign-key name is truncated,
+    as in the generated test schema). Verified: both tables, `current_level_due_at`, the checks, keys, indexes, guard
+    and audit/protection triggers, the widened `ck_notifications_type`; both tables empty; every existing table's row
+    count and content fingerprint unchanged (only `__EFMigrationsHistory` gained its row).
+  - The R28 `ims_app` grants (the five R28 statements of `scripts/ims-app-grants.sql`, nothing else) at
+    17:33:14–17:33:17 UTC in one guarded transaction (`grants-R28.sql`, SHA-256
+    `da1360ec3d3938f9555c18e356ea12703efbe4861be9a2061afe211a441539f4`); verified, see
+    [least-privilege.md](least-privilege.md).
+- **Worker `ims-api`:** version `6946abc2-7591-4441-961f-c50edda65c0c` uploaded with `wrangler versions upload` at about
+  17:39 UTC (bindings and public vars identical to R27, R28 code present), activated with `wrangler versions deploy
+  …@100%`: deployment `1d874a14-9cad-49de-9f08-a544fd823909` (17:40:13 UTC), **100%**. The Cron triggers are unchanged
+  (`0 6,7 * * *`, `5 3,21,22 * * *`); `workers.dev` stays disabled.
+- **Pages `progineer-ims`:** `npm run deploy` (Direct Upload) at 17:47 UTC: production deployment
+  `74b85625-79cd-4ef8-94d1-339eee89cdb9` from `e38ca45` (`main`), served; project configuration unchanged.
+- **Checks after the release (signed out, read-only):** `/health` 200 (Healthy, includes the database);
+  `/api/auth/config` 200; `/api/auth/me` 401; every role endpoint 401 without a session; the page, its assets and the
+  48 lazy chunks 200; both language files with all keys and the approved `EvaluationRequested` text; the database
+  unchanged by the release apart from the migration and the grants; Cloudflare analytics: requests on `6946abc2` with
+  0 errors. A comprehensive read-only audit and the local suites (Worker 868/868, C# 214/214, frontend 466/466, the
+  scheduled-entrypoint harness 12/12 with mock SMTP) found no confirmed blocker.
+- **Not yet verified (2026-11-28):**
+  - Authenticated production UAT (HR, Employee, Admin, Trainee): not done, because signing in creates sessions (and a
+    trainee sign-in sends a code by e-mail) and no browser session was available.
+  - The first live R28 scheduled run (first check 2026-11-29 09:00 Asia/Hebron, 07:00 UTC) and live R28 e-mail
+    delivery. No ended training existed after the release, so no request or reminder is expected until HR records an
+    ending. The Workers Logs query was refused (Forbidden) with the available token; scheduled-run status and CPU time
+    are visible through the analytics API.
+- **Workers Free:** kept by owner decision; the possible CPU/resource-limit risk of the shared 09:00 run is accepted as
+  unproven (before R28 the scheduled runs used 12–26 ms CPU and all succeeded). Monitor the first runs.
+- **Rollback (not executed; owner authorization needed):** Worker `npx wrangler rollback 27a0b79d-cd7c-4279-8351-d4dabefc2a3f`
+  (the R27 version) and Pages `cd5daf06-c3b7-4690-a71a-0c458afde2ee`. The R28 schema is additive and the R27 Worker
+  never reads it, so it can stay; never run the migration's `Down`.
+
+### Previous deployment (2026-11-24, R27 final evaluation: stages S2.1–S2.5, AD-69 to AD-73)
 - **Status: DEPLOYED TO PRODUCTION — 2026-11-24.** Released together: the final evaluation (R27, stages S2.1–S2.5),
   the Admin audit-log cursor (AD-69) and the Arabic header wrap fix (`b5f4446`). The AD-49 mentor request protections
   were already in production and are unchanged (`hrRoutes.ts` and `pendingRequestReminders.ts` are byte-identical to the
@@ -271,7 +323,7 @@ unset CATCH_UP_DATABASE
   - Separate security follow-up: the revocation status of a GitHub token exposed in an unrelated home-directory
     repository remains **UNVERIFIED** (owner action).
 
-### Previous deployment (2026-11-24, Worker-only hotfix: mentor request lifecycle fix, AD-49)
+### Earlier deployment (2026-11-24, Worker-only hotfix: mentor request lifecycle fix, AD-49)
 - **Status: SUCCESS — DEPLOYED TO PRODUCTION.** Only Cloudflare Worker `ims-api` was deployed. The site, the
   database and the configuration were not changed.
 - **Worker** `ims-api` version **`40911eaf-83eb-4f7c-99cc-4a6aebb8d2bd`** at **100%** of traffic. Deployment
