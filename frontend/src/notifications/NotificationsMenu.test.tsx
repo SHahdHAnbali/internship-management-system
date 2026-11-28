@@ -89,6 +89,38 @@ describe('NotificationsMenu', () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
   });
 
+  it.each([
+    ['HR', '/hr', '/hr/evaluations/a1'],
+    ['Employee', '/employee', '/employee/evaluations/a1'],
+  ] as const)(
+    'opens a final-evaluation request (R28) in the %s evaluations area',
+    async (role, area, target) => {
+      mockFetch((method) =>
+        method === 'POST'
+          ? [204]
+          : [200, { unreadCount: 1, notifications: [note('n1', 'EvaluationRequested')] }],
+      );
+      const auth = fakeAuth({
+        user: { id: 'u1', name: 'Staff', email: 's@example.com', role },
+      });
+      const { router } = renderRoutes(
+        [
+          { path: area, element: <NotificationsMenu /> },
+          { path: `${area}/evaluations/:applicationId`, element: <p>evaluation page</p> },
+        ],
+        { url: area, auth },
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: 'notifications.button' }));
+      const item = await screen.findByRole('listitem');
+      expect(
+        within(item).getByText(/notifications\.types\.EvaluationRequested/),
+      ).toBeInTheDocument();
+      await user.click(within(item).getByRole('button'));
+      await waitFor(() => expect(router.state.location.pathname).toBe(target));
+    },
+  );
+
   it('says when there are none, and shows a load error without details', async () => {
     mockFetch(() => [200, { unreadCount: 0, notifications: [] }]);
     const user = userEvent.setup();
@@ -120,6 +152,9 @@ describe('NotificationsMenu', () => {
       'Unable to load notifications. Please try again.',
     ],
   ] as const)('reads in %s', async (language, raw, label, text, failure) => {
+    expect(JSON.parse(raw).notifications.types.EvaluationRequested).toMatch(
+      /\{\{trainee\}\}.*\{\{field\}\}/,
+    );
     const i18n = testI18n(JSON.parse(raw), language);
     mockFetch(() => [
       200,

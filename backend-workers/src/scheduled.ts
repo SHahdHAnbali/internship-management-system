@@ -9,6 +9,7 @@ import {
   PENDING_REMINDER_CRON,
   remindPendingRequests,
 } from './features/notifications/pendingRequestReminders';
+import { remindLateEvaluations } from './features/notifications/evaluationReminders';
 import { executeDueTransfers } from './features/training/transfers';
 
 /**
@@ -47,7 +48,16 @@ async function runScheduledJobs(
   ctx: ExecutionContext,
 ): Promise<void> {
   if (controller.cron === TRANSFER_CRON) return runTransfers(controller, env, dependencies, ctx);
-  if (controller.cron === PENDING_REMINDER_CRON) return runPendingReminders(controller, env, dependencies);
+  if (controller.cron === PENDING_REMINDER_CRON) {
+    // Two independent jobs on the same daily check: a failure of one never stops or changes the other (AD-74).
+    const results = await Promise.allSettled([
+      runPendingReminders(controller, env, dependencies),
+      runEvaluationReminders(controller, env, dependencies),
+    ]);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    return;
+  }
   console.warn(JSON.stringify({ level: 'warn', message: 'Unknown Cron Trigger; nothing run', cron: controller.cron }));
 }
 
@@ -145,6 +155,44 @@ async function runPendingReminders(
       JSON.stringify({
         level: 'error',
         message: 'Pending-request reminders run failed',
+        cron: controller.cron,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      }),
+    );
+    throw error;
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * The daily late-evaluation reminders (R28; AD-66, NEW-37, AD-74), on the pending-reminder trigger's 09:00 Asia/Hebron
+ * run. Event e-mails disabled (Q-E): the due levels still advance with elapsed time, nothing is reserved or sent.
+ */
+async function runEvaluationReminders(
+  controller: ScheduledController,
+  env: Bindings,
+  dependencies: ScheduledDependencies,
+): Promise<void> {
+  const now = dependencies.now();
+  if (!isPendingReminderRun(now)) return; // the other UTC hour of the day: not 09:xx Asia/Hebron
+  const settings = loadSettings(env);
+  const db = new Database(settings.databaseUrl);
+  try {
+    const summary = await remindLateEvaluations(db, {
+      now,
+      eventEmails: settings.eventEmails,
+      sender: () => dependencies.emailSender(settings),
+      siteBaseUrl: settings.trainee.signInLinkBaseUrl,
+    });
+    console.log(
+      JSON.stringify({ level: 'info', message: 'Evaluation reminders run', cron: controller.cron, ...summary }),
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        message: 'Evaluation reminders run failed',
         cron: controller.cron,
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       }),

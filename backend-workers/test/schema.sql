@@ -1097,3 +1097,132 @@ VALUES ('20261123155017_EvaluationCorrections', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+ALTER TABLE notifications DROP CONSTRAINT ck_notifications_type;
+
+CREATE TABLE evaluation_reminders (
+    id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    assignment_id uuid NOT NULL,
+    anchor_at timestamp with time zone NOT NULL,
+    interval_days integer NOT NULL,
+    due_level integer NOT NULL,
+    next_due_at timestamp with time zone NOT NULL,
+    current_level_due_at timestamp with time zone,
+    last_success_at timestamp with time zone,
+    last_success_level integer,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_evaluation_reminders PRIMARY KEY (id),
+    CONSTRAINT ck_evaluation_reminders_current_level_due CHECK ((current_level_due_at IS NULL) = (due_level = 0) AND (current_level_due_at IS NULL OR (current_level_due_at > anchor_at AND current_level_due_at < next_due_at))),
+    CONSTRAINT ck_evaluation_reminders_due_level CHECK (due_level >= 0),
+    CONSTRAINT ck_evaluation_reminders_interval CHECK (interval_days >= 1),
+    CONSTRAINT ck_evaluation_reminders_last_success CHECK ((last_success_at IS NULL) = (last_success_level IS NULL) AND (last_success_level IS NULL OR (last_success_level >= 1 AND last_success_level <= due_level)) AND (last_success_at IS NULL OR last_success_at >= anchor_at)),
+    CONSTRAINT ck_evaluation_reminders_next_due CHECK (next_due_at > anchor_at),
+    CONSTRAINT fk_evaluation_reminders_assignments_assignment_id FOREIGN KEY (assignment_id) REFERENCES assignments (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_evaluation_reminders_training_applications_application_id FOREIGN KEY (application_id) REFERENCES training_applications (id) ON DELETE RESTRICT
+);
+
+CREATE TABLE evaluation_reminder_attempts (
+    id uuid NOT NULL,
+    reminder_id uuid NOT NULL,
+    level integer NOT NULL,
+    attempted_at timestamp with time zone NOT NULL,
+    primary_recipient_id uuid NOT NULL,
+    primary_basis character varying(32) NOT NULL,
+    outcome character varying(32) NOT NULL,
+    hr_copy_recipient_id uuid,
+    hr_copy_outcome character varying(32),
+    completed_at timestamp with time zone,
+    CONSTRAINT pk_evaluation_reminder_attempts PRIMARY KEY (id),
+    CONSTRAINT ck_evaluation_reminder_attempts_hr_copy CHECK ((hr_copy_recipient_id IS NULL) = (hr_copy_outcome IS NULL) AND (hr_copy_recipient_id IS NULL OR (primary_basis = 'FinalMentor' AND level >= 3 AND hr_copy_recipient_id <> primary_recipient_id))),
+    CONSTRAINT ck_evaluation_reminder_attempts_hr_copy_outcome CHECK (hr_copy_outcome IN ('Attempting', 'Accepted', 'Failed', 'Unknown')),
+    CONSTRAINT ck_evaluation_reminder_attempts_level CHECK (level >= 1),
+    CONSTRAINT ck_evaluation_reminder_attempts_outcome CHECK (outcome IN ('Attempting', 'Accepted', 'Failed', 'Unknown')),
+    CONSTRAINT ck_evaluation_reminder_attempts_primary_basis CHECK (primary_basis IN ('FinalMentor', 'ResponsibleHr')),
+    CONSTRAINT ck_evaluation_reminder_attempts_result CHECK ((completed_at IS NULL) = (outcome = 'Attempting') AND (completed_at IS NULL OR completed_at >= attempted_at) AND (hr_copy_outcome IS NULL OR (hr_copy_outcome = 'Attempting') = (completed_at IS NULL))),
+    CONSTRAINT fk_evaluation_reminder_attempts_employees_hr_copy_recipient_id FOREIGN KEY (hr_copy_recipient_id) REFERENCES employees (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_evaluation_reminder_attempts_employees_primary_recipient_id FOREIGN KEY (primary_recipient_id) REFERENCES employees (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_evaluation_reminder_attempts_evaluation_reminders_reminder_id FOREIGN KEY (reminder_id) REFERENCES evaluation_reminders (id) ON DELETE RESTRICT
+);
+
+ALTER TABLE notifications ADD CONSTRAINT ck_notifications_type CHECK (type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested'));
+
+CREATE INDEX ix_evaluation_reminder_attempts_hr_copy_recipient_id ON evaluation_reminder_attempts (hr_copy_recipient_id);
+
+CREATE INDEX ix_evaluation_reminder_attempts_primary_recipient_id ON evaluation_reminder_attempts (primary_recipient_id);
+
+CREATE UNIQUE INDEX ux_evaluation_reminder_attempts_reminder_id_level ON evaluation_reminder_attempts (reminder_id, level);
+
+CREATE INDEX ix_evaluation_reminders_assignment_id ON evaluation_reminders (assignment_id);
+
+CREATE UNIQUE INDEX ux_evaluation_reminders_application_id ON evaluation_reminders (application_id);
+
+CREATE FUNCTION ims_evaluation_reminders_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Permanent: the training, its ended assignment and the anchor (NEW-37 a) never change.
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.application_id IS DISTINCT FROM OLD.application_id
+       OR NEW.assignment_id IS DISTINCT FROM OLD.assignment_id OR NEW.anchor_at IS DISTINCT FROM OLD.anchor_at
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'A reminder''s training, assignment, anchor and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminders_identity_immutable';
+    END IF;
+    -- The elapsed due level (and so the escalation) never goes back (AD-74 edge 1, NEW-37 b).
+    IF NEW.due_level < OLD.due_level THEN
+        RAISE EXCEPTION 'A reminder''s due level cannot decrease.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminders_due_level_monotonic';
+    END IF;
+    -- The due moment of the current level is stored, never estimated: it changes exactly when a new due level is
+    -- accounted, and only forward, so an interval change never counts an elapsed level twice (NEW-37 b).
+    IF (NEW.due_level > OLD.due_level) <> (NEW.current_level_due_at IS DISTINCT FROM OLD.current_level_due_at)
+       OR NEW.current_level_due_at IS NULL AND OLD.current_level_due_at IS NOT NULL
+       OR NEW.current_level_due_at < OLD.current_level_due_at THEN
+        RAISE EXCEPTION 'A reminder''s current level due moment changes only, and only forward, with a new due level.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminders_level_due_monotonic';
+    END IF;
+    -- A confirmed successful send is never undone or moved back (Q-D).
+    IF OLD.last_success_level IS NOT NULL
+       AND (NEW.last_success_level IS NULL OR NEW.last_success_level < OLD.last_success_level
+            OR NEW.last_success_at < OLD.last_success_at) THEN
+        RAISE EXCEPTION 'A reminder''s last successful send cannot be undone or moved back.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminders_success_monotonic';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER evaluation_reminders_guard BEFORE UPDATE ON evaluation_reminders
+    FOR EACH ROW EXECUTE FUNCTION ims_evaluation_reminders_guard();
+
+CREATE FUNCTION ims_evaluation_reminder_attempts_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Permanent: the attempt's reminder, level, time and recipients never change.
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.reminder_id IS DISTINCT FROM OLD.reminder_id
+       OR NEW.level IS DISTINCT FROM OLD.level OR NEW.attempted_at IS DISTINCT FROM OLD.attempted_at
+       OR NEW.primary_recipient_id IS DISTINCT FROM OLD.primary_recipient_id
+       OR NEW.primary_basis IS DISTINCT FROM OLD.primary_basis
+       OR NEW.hr_copy_recipient_id IS DISTINCT FROM OLD.hr_copy_recipient_id THEN
+        RAISE EXCEPTION 'An attempt''s reminder, level, time and recipients cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminder_attempts_identity_immutable';
+    END IF;
+    -- Completed once: its results are history and never change (no replay, no rewrite).
+    IF OLD.completed_at IS NOT NULL THEN
+        RAISE EXCEPTION 'A completed attempt cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'evaluation_reminder_attempts_completed_immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER evaluation_reminder_attempts_guard BEFORE UPDATE ON evaluation_reminder_attempts
+    FOR EACH ROW EXECUTE FUNCTION ims_evaluation_reminder_attempts_guard();
+
+SELECT ims_protect_table('evaluation_reminders');
+
+SELECT ims_protect_table('evaluation_reminder_attempts');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261124195830_EvaluationReminders', '10.0.13');
+
+COMMIT;
+

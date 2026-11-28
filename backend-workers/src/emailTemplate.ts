@@ -55,6 +55,11 @@ function paragraph(text: string, align: string): string {
   return `<p style="margin:0 0 16px;font-size:16px;line-height:1.7;color:${COLORS.text};text-align:${align};">${escapeHtml(text)}</p>`;
 }
 
+/** The sentence before a link; an empty one (an approved text with the link on its own line, AD-74) is left out. */
+function lead(text: string, align: string): string[] {
+  return text ? [paragraph(text, align)] : [];
+}
+
 function section(content: EmailSection, lang: 'ar' | 'en'): string {
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
   const align = lang === 'ar' ? 'right' : 'left';
@@ -75,13 +80,13 @@ function section(content: EmailSection, lang: 'ar' | 'en'): string {
   }
   if (content.action && !isLinkable(content.action.url)) {
     parts.push(
-      paragraph(content.action.lead, align),
+      ...lead(content.action.lead, align),
       `<p dir="ltr" style="margin:0 0 20px;font-size:13px;line-height:1.6;color:${COLORS.muted};text-align:${align};word-break:break-all;">${escapeHtml(content.action.url)}</p>`,
     );
   } else if (content.action) {
     const href = escapeHtml(content.action.url);
     parts.push(
-      paragraph(content.action.lead, align),
+      ...lead(content.action.lead, align),
       `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px;"><tr><td style="border-radius:10px;background:${COLORS.primary};"><a href="${href}" style="display:inline-block;padding:12px 24px;font-size:16px;font-weight:700;line-height:1.2;color:${COLORS.white};text-decoration:none;border-radius:10px;">${escapeHtml(content.action.label)}</a></td></tr></table>`,
       `<p dir="ltr" style="margin:0 0 20px;font-size:13px;line-height:1.6;color:${COLORS.muted};text-align:${align};word-break:break-all;"><a href="${href}" style="color:${COLORS.primary};text-decoration:underline;">${href}</a></p>`,
     );
@@ -124,7 +129,7 @@ function sectionText(content: EmailSection): string[] {
   const lines = [content.heading, '', ...content.intro];
   for (const { label, value } of content.details ?? []) lines.push(`${label} ${value}`);
   if (content.code !== undefined) lines.push(content.code);
-  if (content.action) lines.push('', content.action.lead, content.action.url);
+  if (content.action) lines.push('', ...(content.action.lead ? [content.action.lead] : []), content.action.url);
   if (content.notes.length > 0) lines.push('', ...content.notes);
   return lines;
 }

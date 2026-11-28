@@ -955,7 +955,8 @@
       "MentorRequestSubmitted": "{{employee}} طلب تدريب {{trainee}}",
       "MentorRequestApproved": "اعتمدت الموارد البشرية طلبك لتدريب {{trainee}}",
       "MentorRequestRejected": "رفضت الموارد البشرية طلبك لتدريب {{trainee}}",
-      "TraineeDirectlyAssigned": "أسندت إليك الموارد البشرية {{trainee}} مباشرةً"
+      "TraineeDirectlyAssigned": "أسندت إليك الموارد البشرية {{trainee}} مباشرةً",
+      "EvaluationRequested": "طلب إكمال التقييم النهائي لتدريب {{trainee}} ({{field}})"
     }
   },
   "reports": {

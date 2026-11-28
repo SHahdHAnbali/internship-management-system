@@ -759,6 +759,13 @@ describe('scheduled execution of due transfers (AD-65)', () => {
       expect(await auditOfTransaction('transfer_decisions', decision!.id, 'UPDATE')).toEqual([
         { table_name: 'assignments', operation: 'UPDATE', actor_type: 'Staff', actor_id: t.hrB.user.id },
         { table_name: 'transfer_decisions', operation: 'UPDATE', actor_type: 'Staff', actor_id: t.hrB.user.id },
+        // R28: an early completion also anchors the evaluation reminders and requests the evaluation (in-app).
+        ...(action === 'complete'
+          ? [
+              { table_name: 'evaluation_reminders', operation: 'INSERT', actor_type: 'Staff', actor_id: t.hrB.user.id },
+              { table_name: 'notifications', operation: 'INSERT', actor_type: 'Staff', actor_id: t.hrB.user.id },
+            ]
+          : []),
       ]);
       await runJob(new Date(hebronMidnight(effective).getTime() + 60_000));
       expect(

@@ -37,6 +37,10 @@ public interface IAppDbContext
 
     DbSet<EvaluationCorrection> EvaluationCorrections { get; }
 
+    DbSet<EvaluationReminder> EvaluationReminders { get; }
+
+    DbSet<EvaluationReminderAttempt> EvaluationReminderAttempts { get; }
+
     DbSet<NotificationSettings> NotificationSettings { get; }
 
     DbSet<PendingRequestReminder> PendingRequestReminders { get; }

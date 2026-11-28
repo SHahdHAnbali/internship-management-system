@@ -151,6 +151,23 @@ below). Sign-in e-mails do not depend on it.
   reminders run` with `candidates: 0`, `failed: 0`, `emailsFailed: 0`; no Cloudflare errors; `pending_reminders` empty.
   No eligible request yet: the production e-mail delivery path has not been exercised.
 
+### Scheduled job: late-evaluation reminders (R28, AD-74): IMPLEMENTED AND LOCALLY TESTED — UNCOMMITTED — NOT DEPLOYED
+- **Not deployed; no production release is authorized.** Only in the local worktree (2026-11-28); `main`, GitHub and
+  production are unchanged (R27 release below). Migration `EvaluationReminders` is **not applied** to Neon.
+- Runs on the existing `0 6,7 * * *` trigger, at the same 09:xx Asia/Hebron check as the pending-request reminders, as
+  an independent job (a failure of one does not stop the other); the Cron schedules are unchanged. HR's ending
+  (Completed or EndedEarly) creates the tracking record in the same transaction (if it fails, the ending is rolled
+  back, owner decision) and sends the initial request (in-app, and e-mail after the commit).
+- **No activation switch:** a deployed Worker starts the R28 behaviour at once; with `EVENT_EMAILS=enabled` in
+  production its e-mails too. Only endings recorded after that are tracked (no backfill).
+- **Release order** (for a future, separately authorized release): verified backup and approved preflight → migration
+  `EvaluationReminders` → the `ims_app` grants (`scripts/ims-app-grants.sql`), verified → Worker → Pages →
+  post-deployment checks and monitoring of the scheduled runs. A Worker without the tables would fail HR's training
+  endings, so the database steps come first.
+- **Workers Free:** the owner keeps the Free plan; the possible CPU/resource-limit risk of the daily run (up to two SMTP
+  connections per reminder, shared invocation with the pending-request reminders) is accepted as unproven; monitor the
+  first runs after a release (the `Evaluation reminders run` log line carries counts only).
+
 ### One-time catch-up: the incoming-mentor e-mail of an already-executed transfer (AD-65; run once on 2026-11-13)
 For a transfer executed **before** the incoming-mentor e-mail was deployed, `backend-workers/scripts/transfer-email-catch-up.ts`
 sends that one e-mail once, with the Worker's own template and Gmail sender, after the owner's authorization. It reads

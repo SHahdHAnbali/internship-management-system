@@ -76,7 +76,22 @@ export type EventEmailContent =
       mentorName: string;
       effectiveDate: string;
       plannedEndDate: string;
-    };
+    }
+  | ({ kind: 'EvaluationRequested'; redirectedFromAdmin: boolean } & EvaluationEmailFacts)
+  | ({ kind: 'EvaluationReminder'; redirectedToHr: boolean } & EvaluationEmailFacts)
+  | ({ kind: 'EvaluationEscalation' } & EvaluationEmailFacts);
+
+/**
+ * What the R28 evaluation e-mails (AD-74 texts) name: the recipient, the training and its actual end date, and the
+ * recipient's own evaluations page (`/hr/evaluations` for an HR user, `/employee/evaluations` for an employee).
+ */
+export interface EvaluationEmailFacts {
+  recipientName: string;
+  traineeName: string | null;
+  field: string;
+  endDate: string;
+  area: 'hr' | 'employee';
+}
 
 export type EventEmailKind = EventEmailContent['kind'];
 
@@ -95,6 +110,90 @@ interface Template {
 
 const optional = (label: string, value: string | null) => (value ? [{ label, value }] : []);
 
+/**
+ * The AD-74 texts (owner-approved, docs/decisions.md «AD-74 e-mail texts»), word for word: the greeting, the approved
+ * paragraphs (a variant's explanation after the first one), the evaluations page link on its own (labelled with the
+ * page's name in the app) and the sign-off. The heading is the subject's part in that language, as in every event e-mail.
+ */
+function evaluationTemplate(
+  content: Extract<EventEmailContent, { kind: 'EvaluationRequested' | 'EvaluationReminder' | 'EvaluationEscalation' }>,
+  site: string,
+): Template {
+  const trainee = content.traineeName ?? '—';
+  const { field, endDate, recipientName: name } = content;
+  const url = `${site}/${content.area}/evaluations`;
+  const ar = (heading: string, paragraphs: string[]): Section => ({
+    heading,
+    intro: [`مرحبًا ${name}،`, ...paragraphs],
+    action: { lead: '', label: 'التقييمات', url },
+    notes: ['مع تحيات فريق ProGineer.'],
+  });
+  const en = (heading: string, paragraphs: string[]): Section => ({
+    heading,
+    intro: [`Hello ${name},`, ...paragraphs],
+    action: { lead: '', label: 'Evaluations', url },
+    notes: ['Best regards,', 'ProGineer Team.'],
+  });
+  switch (content.kind) {
+    case 'EvaluationRequested':
+      // E-mail 1; variant A when Q-C sent it to the responsible HR because the final mentor holds the Admin role.
+      return {
+        ar: ar('طلب إكمال التقييم النهائي', [
+          `تم تسجيل انتهاء تدريب ${trainee} في مجال ${field} بتاريخ ${endDate}.`,
+          ...(content.redirectedFromAdmin
+            ? [
+                'المرشد النهائي لهذا التدريب يحمل دور المسؤول (Admin)، ولا يمكنه إجراء التقييم النهائي. لذلك، تم توجيه طلب التقييم إليك بصفتك مسؤول الموارد البشرية عن هذا التدريب.',
+              ]
+            : []),
+          'يرجى الدخول إلى نظام ProGineer وإكمال التقييم النهائي وإرساله. يمكنك حفظ التقييم كمسودة واستكماله لاحقًا.',
+        ]),
+        en: en('Final Evaluation Request', [
+          `HR has recorded the end of ${trainee}'s training in ${field}, with an actual end date of ${endDate}.`,
+          ...(content.redirectedFromAdmin
+            ? [
+                'The final mentor for this training holds the Admin role and cannot complete the final evaluation. Therefore, this evaluation request has been directed to you as the responsible HR representative.',
+              ]
+            : []),
+          'Please sign in to ProGineer to complete and submit the final evaluation. You can save a draft and finish it later.',
+        ]),
+      };
+    case 'EvaluationReminder':
+      // E-mail 2; variant B when it goes to the responsible HR because the final mentor is not eligible.
+      return {
+        ar: ar('تذكير بإرسال التقييم النهائي', [
+          `نود تذكيرك بأن التقييم النهائي لتدريب ${trainee} في مجال ${field}، والمنتهي بتاريخ ${endDate}، لم يُرسل بعد.`,
+          ...(content.redirectedToHr
+            ? [
+                'لا يمكن حاليًا توجيه تذكير التقييم النهائي إلى المرشد النهائي لهذا التدريب. لذلك، أُرسل إليك هذا التذكير بصفتك مسؤول الموارد البشرية لمتابعة استكمال التقييم.',
+              ]
+            : []),
+          'يرجى استكمال التقييم وإرساله عبر نظام ProGineer.',
+        ]),
+        en: en('Final Evaluation Reminder', [
+          `This is a reminder that the final evaluation for ${trainee}'s training in ${field}, which ended on ${endDate}, has not yet been submitted.`,
+          ...(content.redirectedToHr
+            ? [
+                'The final evaluation reminder cannot currently be directed to the final mentor for this training. Therefore, this reminder has been sent to you as the responsible HR representative to follow up on the evaluation.',
+              ]
+            : []),
+          'Please complete and submit the evaluation through ProGineer.',
+        ]),
+      };
+    case 'EvaluationEscalation':
+      // E-mail 3: the responsible HR's copy from the third due level.
+      return {
+        ar: ar('متابعة مطلوبة: تقييم نهائي متأخر', [
+          `نود إعلامك بأن التقييم النهائي لتدريب ${trainee} في مجال ${field}، والمنتهي بتاريخ ${endDate}، ما زال غير مُرسل بعد تجاوز المدة المحددة للتقييم.`,
+          'بصفتك مسؤول الموارد البشرية، يرجى متابعة استكمال التقييم مع المرشد النهائي أو إكماله بنفسك وفق صلاحياتك في النظام.',
+        ]),
+        en: en('Follow-up Required: Overdue Final Evaluation', [
+          `The final evaluation for ${trainee}'s training in ${field}, which ended on ${endDate}, remains unsubmitted beyond the required evaluation period.`,
+          'As the responsible HR representative, please follow up with the final mentor or complete the evaluation yourself, according to your permissions.',
+        ]),
+      };
+  }
+}
+
 /** The bilingual content of each event. Values are plain text; the layout escapes them. */
 function template(content: EventEmailContent, site: string): Template {
   const myApplications = {
@@ -102,6 +201,10 @@ function template(content: EventEmailContent, site: string): Template {
     en: { lead: 'To follow your application:', label: 'My applications', url: `${site}/trainee` },
   };
   switch (content.kind) {
+    case 'EvaluationRequested':
+    case 'EvaluationReminder':
+    case 'EvaluationEscalation':
+      return evaluationTemplate(content, site);
     case 'ApplicationSubmitted':
       return {
         ar: {

@@ -51,6 +51,8 @@ const TABLES = [
   'employees',
   'evaluation_corrections',
   'evaluation_criteria',
+  'evaluation_reminder_attempts',
+  'evaluation_reminders',
   'evaluation_scores',
   'evaluations',
   'fields',
@@ -75,7 +77,11 @@ const SELECT = TABLES.filter((t) => t !== 'roles' && t !== '__EFMigrationsHistor
  * (the database guards H1/H2 decide which records are accepted: tested as ims_app in evaluation-correct.test.ts).
  */
 const EVALUATION_TABLES = ['evaluations', 'evaluation_scores', 'evaluation_corrections'];
-const INSERT = SELECT.filter((t) => t !== 'notification_settings' && !EVALUATION_TABLES.includes(t));
+/** R28 (AD-74): the reminder tracking records and attempts have column-level INSERT and UPDATE only (checked below). */
+const REMINDER_TABLES = ['evaluation_reminders', 'evaluation_reminder_attempts'];
+const INSERT = SELECT.filter(
+  (t) => t !== 'notification_settings' && !EVALUATION_TABLES.includes(t) && !REMINDER_TABLES.includes(t),
+);
 const UPDATE = [
   'certificate_templates',
   'employees',
@@ -278,6 +284,54 @@ describe('ims_app: exactly the privileges the Worker needs', () => {
     expect(granted('evaluation_corrections', 'update')).toEqual([]);
   });
 
+  it('may write only the R28 reminder columns its workflow needs (AD-74), never the anchor or a completed result', async () => {
+    const columns = await withDb((db) =>
+      db.query<{ table: string; column: string; insert: boolean; update: boolean }>(
+        `SELECT c.relname AS table, a.attname AS column,
+                has_column_privilege('ims_app', c.oid, a.attname, 'INSERT') AS insert,
+                has_column_privilege('ims_app', c.oid, a.attname, 'UPDATE') AS update
+           FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+          WHERE c.relname IN ('evaluation_reminders', 'evaluation_reminder_attempts')
+            AND a.attnum > 0 AND NOT a.attisdropped
+          ORDER BY c.relname, a.attname`,
+      ),
+    );
+    const granted = (table: string, privilege: 'insert' | 'update') =>
+      columns.rows.filter((c) => c.table === table && c[privilege]).map((c) => c.column);
+    expect(granted('evaluation_reminders', 'insert')).toEqual([
+      'anchor_at',
+      'application_id',
+      'assignment_id',
+      'created_at',
+      'due_level',
+      'id',
+      'interval_days',
+      'next_due_at',
+      'updated_at',
+    ]);
+    expect(granted('evaluation_reminders', 'update')).toEqual([
+      'current_level_due_at',
+      'due_level',
+      'interval_days',
+      'last_success_at',
+      'last_success_level',
+      'next_due_at',
+      'updated_at',
+    ]);
+    expect(granted('evaluation_reminder_attempts', 'insert')).toEqual([
+      'attempted_at',
+      'hr_copy_outcome',
+      'hr_copy_recipient_id',
+      'id',
+      'level',
+      'outcome',
+      'primary_basis',
+      'primary_recipient_id',
+      'reminder_id',
+    ]);
+    expect(granted('evaluation_reminder_attempts', 'update')).toEqual(['completed_at', 'hr_copy_outcome', 'outcome']);
+  });
+
   it('cannot create anything: no schema CREATE, no TEMP (also not through PUBLIC), no protect function', async () => {
     const checks = await withDb((db) =>
       db.query(
@@ -354,6 +408,37 @@ describe('ims_app: refused (negative tests, disposable test database only)', () 
       'replace an evaluation guard function',
       "CREATE OR REPLACE FUNCTION ims_evaluations_guard() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
     ],
+    // R28 (AD-74): never the anchor or identity, never a success on creation, never a completed attempt's recipients.
+    ...['last_success_at', 'last_success_level', 'current_level_due_at'].map((column) => [
+      `INSERT a reminder with ${column}`,
+      `INSERT INTO evaluation_reminders (id, application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at, created_at, updated_at, ${column}) VALUES ('${tamper}', '${tamper}', '${tamper}', now(), 3, 0, now(), now(), now(), NULL)`,
+    ]),
+    ...['application_id', 'assignment_id', 'anchor_at', 'created_at', 'id'].map((column) => [
+      `UPDATE a reminder's ${column}`,
+      `UPDATE evaluation_reminders SET ${column} = ${column}`,
+    ]),
+    [
+      'INSERT a completed attempt',
+      `INSERT INTO evaluation_reminder_attempts (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome, completed_at) VALUES ('${tamper}', '${tamper}', 1, now(), '${tamper}', 'FinalMentor', 'Accepted', now())`,
+    ],
+    ...[
+      'reminder_id',
+      'level',
+      'attempted_at',
+      'primary_recipient_id',
+      'primary_basis',
+      'hr_copy_recipient_id',
+      'id',
+    ].map((column) => [
+      `UPDATE an attempt's ${column}`,
+      `UPDATE evaluation_reminder_attempts SET ${column} = ${column}`,
+    ]),
+    ['DELETE a reminder', 'DELETE FROM evaluation_reminders'],
+    ['TRUNCATE reminders', 'TRUNCATE evaluation_reminders'],
+    ['DELETE a reminder attempt', 'DELETE FROM evaluation_reminder_attempts'],
+    ['TRUNCATE reminder attempts', 'TRUNCATE evaluation_reminder_attempts'],
+    ['DISABLE a reminder guard', 'ALTER TABLE evaluation_reminders DISABLE TRIGGER evaluation_reminders_guard'],
+    ['DROP an attempt guard', 'DROP TRIGGER evaluation_reminder_attempts_guard ON evaluation_reminder_attempts'],
     ['DELETE FROM audit_logs', 'DELETE FROM audit_logs WHERE id = 1'],
     ['TRUNCATE audit_logs', 'TRUNCATE audit_logs'],
     ['DISABLE an audit trigger', 'ALTER TABLE fields DISABLE TRIGGER audit_row_change'],
@@ -589,5 +674,140 @@ describe('ims_app and the final evaluation guards (R27 S2.2; K1 option B, owner 
     ]) {
       expect(await refusal(sql), sql).toEqual(['23001', 'evaluation_scores_submitted_readonly']);
     }
+  });
+});
+
+describe('ims_app and the R28 reminder guards (AD-74; database foundation only, no workflow)', () => {
+  /** An ended training and its responsible HR (seeded by the owner); returns their ids. */
+  async function ended() {
+    const [mentor, hr, trainee, field, application, assignment] = [1, 2, 3, 4, 5, 6].map(() => crypto.randomUUID()) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    await withDb((db) =>
+      db.query(`
+        INSERT INTO employees (id, full_name, email, role) VALUES ('${mentor}', 'Reminder Mentor', '${mentor}@company.example', 'Employee');
+        INSERT INTO employees (id, full_name, email, role) VALUES ('${hr}', 'Reminder HR', '${hr}@company.example', 'HR');
+        INSERT INTO trainees (id, email) VALUES ('${trainee}', '${trainee}@example.com');
+        INSERT INTO fields (id, name, is_active) VALUES ('${field}', 'Reminder ${field}', true);
+        INSERT INTO training_applications (id, trainee_id, field_id, status, available_from, available_to, hours,
+                                           mandatory_for_university, submitted_at, decided_at, decided_by_id)
+          VALUES ('${application}', '${trainee}', '${field}', 'Accepted', '2026-01-01', '2026-03-01', 1, false, now(), now(), '${hr}');
+        INSERT INTO assignments (id, application_id, employee_id, start_date, end_date, status, created_at)
+          VALUES ('${assignment}', '${application}', '${mentor}', '2026-01-01', '2026-03-01', 'Completed', now());
+      `),
+    );
+    return { mentor, hr, application, assignment };
+  }
+  const refusal = async (sql: string) => {
+    const error = (await refused(sql)) as { code: string; constraint?: string };
+    return [error.code, error.constraint ?? null];
+  };
+
+  it('creates a tracking record and records levels and results with only its granted columns', async () => {
+    const t = await ended();
+    const reminder = crypto.randomUUID();
+    await connect(async (db) => {
+      await db.query('BEGIN');
+      await db.query(
+        `INSERT INTO evaluation_reminders (id, application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at,
+                                           created_at, updated_at)
+         VALUES ($1, $2, $3, '2027-01-10T09:00:00Z', 3, 0, '2027-01-13T09:00:00Z', now(), now())`,
+        [reminder, t.application, t.assignment],
+      );
+      await db.query('COMMIT');
+      // A later run: the row is locked, levels elapse (also unsent ones), level 3 is attempted with the HR copy.
+      await db.query('BEGIN');
+      await db.query('SELECT id FROM evaluation_reminders WHERE id = $1 FOR UPDATE', [reminder]);
+      await db.query(
+        `UPDATE evaluation_reminders SET due_level = 3, current_level_due_at = '2027-01-19T09:00:00Z',
+                next_due_at = '2027-01-22T09:00:00Z', updated_at = now() WHERE id = $1`,
+        [reminder],
+      );
+      await db.query(
+        `INSERT INTO evaluation_reminder_attempts (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome,
+                                                   hr_copy_recipient_id, hr_copy_outcome)
+         VALUES (gen_random_uuid(), $1, 3, now(), $2, 'FinalMentor', 'Attempting', $3, 'Attempting')`,
+        [reminder, t.mentor, t.hr],
+      );
+      await db.query('COMMIT');
+      // The results, once: the primary accepted, the HR copy failed; the level counts as sent (AD-74 edge 3).
+      await db.query('BEGIN');
+      await db.query(
+        `UPDATE evaluation_reminder_attempts SET outcome = 'Accepted', hr_copy_outcome = 'Failed', completed_at = now()
+          WHERE reminder_id = $1 AND level = 3`,
+        [reminder],
+      );
+      await db.query(
+        "UPDATE evaluation_reminders SET last_success_at = '2027-01-19T09:00:05Z', last_success_level = 3, updated_at = now() WHERE id = $1",
+        [reminder],
+      );
+      await db.query('COMMIT');
+    });
+    const stored = await withDb((db) =>
+      db.query(
+        `SELECT r.due_level, r.last_success_level, a.outcome, a.hr_copy_outcome
+           FROM evaluation_reminders r JOIN evaluation_reminder_attempts a ON a.reminder_id = r.id WHERE r.id = $1`,
+        [reminder],
+      ),
+    );
+    expect(stored.rows).toEqual([
+      { due_level: 3, last_success_level: 3, outcome: 'Accepted', hr_copy_outcome: 'Failed' },
+    ]);
+
+    // As ims_app the guards still hold: no second attempt of the level, no rewrite, no going back.
+    expect(
+      await refusal(
+        `INSERT INTO evaluation_reminder_attempts (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome)
+         VALUES (gen_random_uuid(), '${reminder}', 3, now(), '${t.mentor}', 'FinalMentor', 'Attempting')`,
+      ),
+    ).toEqual(['23505', 'ux_evaluation_reminder_attempts_reminder_id_level']);
+    expect(
+      await refusal(
+        `UPDATE evaluation_reminder_attempts SET hr_copy_outcome = 'Accepted' WHERE reminder_id = '${reminder}'`,
+      ),
+    ).toEqual(['23001', 'evaluation_reminder_attempts_completed_immutable']);
+    expect(await refusal(`UPDATE evaluation_reminders SET due_level = 2 WHERE id = '${reminder}'`)).toEqual([
+      '23001',
+      'evaluation_reminders_due_level_monotonic',
+    ]);
+    expect(
+      await refusal(
+        `UPDATE evaluation_reminders SET last_success_at = NULL, last_success_level = NULL WHERE id = '${reminder}'`,
+      ),
+    ).toEqual(['23001', 'evaluation_reminders_success_monotonic']);
+    // The current level's due moment is stored and moves only with a new level, only forward (owner option 1).
+    for (const change of [
+      "current_level_due_at = '2027-01-16T09:00:00Z'", // back, without a new level
+      "current_level_due_at = '2027-01-20T09:00:00Z'", // forward, without a new level (an interval change)
+      "due_level = 4, next_due_at = '2027-01-25T09:00:00Z'", // a new level without its due moment
+      'current_level_due_at = NULL',
+    ]) {
+      expect(await refusal(`UPDATE evaluation_reminders SET ${change} WHERE id = '${reminder}'`), change).toEqual([
+        '23001',
+        'evaluation_reminders_level_due_monotonic',
+      ]);
+    }
+  });
+
+  it('cannot create a second tracking record for a training, nor copy the HR before the third level', async () => {
+    const t = await ended();
+    const reminder = crypto.randomUUID();
+    const insert = (id: string) =>
+      `INSERT INTO evaluation_reminders (id, application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at, created_at, updated_at)
+       VALUES ('${id}', '${t.application}', '${t.assignment}', now(), 3, 0, now() + interval '3 days', now(), now())`;
+    await connect((db) => db.query(insert(reminder)));
+    expect(await refusal(insert(crypto.randomUUID()))).toEqual(['23505', 'ux_evaluation_reminders_application_id']);
+    expect(
+      await refusal(
+        `INSERT INTO evaluation_reminder_attempts (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome,
+                                                   hr_copy_recipient_id, hr_copy_outcome)
+         VALUES (gen_random_uuid(), '${reminder}', 2, now(), '${t.mentor}', 'FinalMentor', 'Attempting', '${t.hr}', 'Attempting')`,
+      ),
+    ).toEqual(['23514', 'ck_evaluation_reminder_attempts_hr_copy']);
   });
 });

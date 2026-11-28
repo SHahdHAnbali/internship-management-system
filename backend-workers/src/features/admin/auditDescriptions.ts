@@ -24,6 +24,8 @@ export const AUDITED_TABLES = [
   'employees',
   'evaluation_corrections',
   'evaluation_criteria',
+  'evaluation_reminder_attempts',
+  'evaluation_reminders',
   'evaluation_scores',
   'evaluations',
   'fields',
@@ -46,9 +48,17 @@ export type AuditedTable = (typeof AUDITED_TABLES)[number];
  * Audited tables whose entries the Admin viewer never shows (owner decision of 2026-11-22, AD-68 G4): the final
  * evaluation's status, scores, comments, recommendations and corrections are for its evaluators only. Their audit rows
  * are recorded like every other; the viewer's query leaves them out and its table filter does not know them. An explicit
- * list, not a prefix: `evaluation_criteria` (the Admin's own criteria) stays visible.
+ * list, not a prefix: `evaluation_criteria` (the Admin's own criteria) stays visible. The R28 reminder tracking records
+ * and attempts are left out too (owner decision AD-74 B3, 2026-11-24): they would show whether an evaluation is still
+ * unsubmitted.
  */
-export const ADMIN_EXCLUDED_AUDIT_TABLES = ['evaluations', 'evaluation_scores', 'evaluation_corrections'] as const;
+export const ADMIN_EXCLUDED_AUDIT_TABLES = [
+  'evaluations',
+  'evaluation_scores',
+  'evaluation_corrections',
+  'evaluation_reminders',
+  'evaluation_reminder_attempts',
+] as const;
 
 /** The audited tables the Admin viewer shows and filters by. */
 export const ADMIN_VISIBLE_AUDIT_TABLES = AUDITED_TABLES.filter(

@@ -21,7 +21,9 @@ import {
  *
  * Owner decisions of 2026-11-22 (S2.1): the final evaluation tables (`ADMIN_EXCLUDED_AUDIT_TABLES`) are recorded like
  * every table but never returned: the query leaves them out before ordering and limiting, so pages stay full and
- * `hasMore` is exact, and the table filter refuses them exactly like a table that does not exist (AD-68 G4). The audit
+ * `hasMore` is exact, and the table filter refuses them exactly like a table that does not exist (AD-68 G4). R28 (AD-74
+ * B3): the R28 reminder tables are excluded the same way, and so is every audit entry of an `EvaluationRequested`
+ * notification, its creation and its reading alike (by the notification's type, also before ordering and limiting); the recipients still see their notifications. The audit
  * log's own sequential number is not returned either (option A): Load More uses `nextCursor`, an encrypted cursor bound
  * to the Admin and the filters (`auditCursor.ts`); the former `before` number is refused.
  *
@@ -140,6 +142,10 @@ export const auditLogRoutes: Route[] = [
             AND ($6::timestamptz IS NULL OR a.occurred_at >= $6)
             AND ($7::timestamptz IS NULL OR a.occurred_at < $7)
             AND a.table_name <> ALL($10::text[])
+            AND NOT (a.table_name = 'notifications'
+                     AND EXISTS (SELECT 1 FROM notifications n
+                                  WHERE n.id = CASE WHEN a.table_name = 'notifications' THEN a.entity_id::uuid END
+                                    AND n.type = 'EvaluationRequested'))
           ORDER BY a.id DESC
           LIMIT $8`,
         [

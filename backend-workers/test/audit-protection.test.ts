@@ -16,6 +16,8 @@ const BUSINESS_TABLES = [
   'employees',
   'evaluation_corrections',
   'evaluation_criteria',
+  'evaluation_reminder_attempts',
+  'evaluation_reminders',
   'evaluation_scores',
   'evaluations',
   'fields',
@@ -110,6 +112,28 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       level: 'ROW',
       events: ['INSERT'],
       fn: 'ims_evaluation_corrections_net_change',
+    },
+  ],
+  // R28 (AD-74): the anchor and identity never change, the due level and the last success never decrease; an attempt is
+  // completed once and its recipients never change (migration EvaluationReminders).
+  evaluation_reminders: [
+    {
+      name: 'evaluation_reminders_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_evaluation_reminders_guard',
+    },
+  ],
+  evaluation_reminder_attempts: [
+    {
+      name: 'evaluation_reminder_attempts_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_evaluation_reminder_attempts_guard',
     },
   ],
   evaluation_criteria: [

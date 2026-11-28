@@ -34,6 +34,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<EvaluationCorrection> EvaluationCorrections => Set<EvaluationCorrection>();
 
+    public DbSet<EvaluationReminder> EvaluationReminders => Set<EvaluationReminder>();
+
+    public DbSet<EvaluationReminderAttempt> EvaluationReminderAttempts => Set<EvaluationReminderAttempt>();
+
     public DbSet<NotificationSettings> NotificationSettings => Set<NotificationSettings>();
 
     public DbSet<PendingRequestReminder> PendingRequestReminders => Set<PendingRequestReminder>();

@@ -92,6 +92,22 @@ GRANT UPDATE (frozen_name_ar, frozen_name_en, frozen_sort_order) ON evaluation_s
 -- transaction, and refuse at commit a record without a net change of a score, the comment or the recommendation. The
 -- column grants above (comment, hiring_recommendation, version, updated_at; score) are the ones a correction writes.
 GRANT INSERT (id, evaluation_id, corrected_by_id, corrected_at, reason) ON evaluation_corrections TO ims_app;
+-- R28 evaluation reminders (owner decisions AD-74, 2026-11-24; migration EvaluationReminders): read access, and column-level
+-- writes only (never DELETE or TRUNCATE). A tracking record is created with its anchor and starting state; afterwards only the
+-- interval in force, the elapsed due level, its due moment, the next due time, the last successful send and the update
+-- time change (never the training, the assignment or the anchor; the database guard also keeps the due level, its due
+-- moment and the last success monotonic).
+-- An attempt is created Attempting with its level and recipients, and only its results and completion time are written
+-- afterwards, once (the guard refuses any later change). The successful-send columns cannot be set on creation, nor can
+-- the current level's due moment (a record starts at due level 0, where it is NULL; it is written with each new level).
+GRANT SELECT ON evaluation_reminders, evaluation_reminder_attempts TO ims_app;
+GRANT INSERT (id, application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at, created_at, updated_at)
+    ON evaluation_reminders TO ims_app;
+GRANT UPDATE (interval_days, due_level, next_due_at, current_level_due_at, last_success_at, last_success_level, updated_at)
+    ON evaluation_reminders TO ims_app;
+GRANT INSERT (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome, hr_copy_recipient_id, hr_copy_outcome)
+    ON evaluation_reminder_attempts TO ims_app;
+GRANT UPDATE (outcome, hr_copy_outcome, completed_at) ON evaluation_reminder_attempts TO ims_app;
 
 -- Only the schema owner sets up audit protection on a table.
 REVOKE EXECUTE ON FUNCTION ims_protect_table(regclass) FROM PUBLIC;

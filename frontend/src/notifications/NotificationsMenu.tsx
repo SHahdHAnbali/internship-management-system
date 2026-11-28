@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { useAuth } from '../auth/context';
 import { useI18n } from '../i18n/context';
 import {
   notificationLink,
@@ -17,6 +18,7 @@ import {
 export function NotificationsMenu() {
   const { t, language } = useI18n();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const panelId = useId();
   const container = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -107,7 +109,7 @@ export function NotificationsMenu() {
         // Still open the record; the notification stays unread and can be opened again.
       }
     }
-    navigate(notificationLink(n));
+    navigate(notificationLink(n, user?.role === 'HR' ? 'HR' : 'Employee'));
   };
 
   return (

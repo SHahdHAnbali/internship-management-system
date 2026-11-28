@@ -4,21 +4,45 @@ import { DomainError, NotFoundError } from '../../domain/errors';
 import { parseGuid } from '../../domain/uuid';
 import { json, statusProblem } from '../../http/problems';
 import { routeId, type Route } from '../../http/routes';
+import { evaluableTrainings } from '../evaluation/access';
 import { TYPES_BY_ROLE, type NotificationType } from './notify';
 
 /** How many notifications one page holds (newest first; "load more" asks for the next page). */
 const PAGE_SIZE = 20;
 
+/** The types whose entity is the training application itself (the others are about a mentor request). */
+const APPLICATION_TYPES = "('ApplicationSubmitted', 'TraineeDirectlyAssigned', 'EvaluationRequested')";
+
 /**
  * `/api/notifications`: the signed-in staff member's own in-app notifications, newest first in pages, and marking one
  * read (PDF §8: read or not). Owner decisions 2026-10-31: each role sees only the types addressed to that role, so after
  * a role change the previous role's notifications are hidden (kept in the database) (C2); every notification, read or
- * not, is reachable through "load more" (C3); only HR and Employee have notifications (C4).
+ * not, is reachable through "load more" (C3); only HR and Employee have notifications (C4). `EvaluationRequested` follows
+ * the recipient's current right to evaluate instead (R28, below).
  */
-function visibleTypes(c: Context<AppEnv>): readonly NotificationType[] | null {
-  const role = c.var.user!.role;
-  return role === 'HR' || role === 'Employee' ? TYPES_BY_ROLE[role] : null;
+interface Visibility {
+  types: readonly NotificationType[];
+  /** The trainings the user may evaluate now (R27 rules), for the `EvaluationRequested` notifications. */
+  evaluable: string[];
 }
+
+/**
+ * Owner decision (R28/C2, option 2): an `EvaluationRequested` notification is shown only while its recipient may evaluate
+ * that training now, by the R27 evaluator rules read at this request (`evaluableTrainings`: the final mentor, or the
+ * current responsible HR holding the HR role; the role is re-read on every request, AD-33). A recipient who loses that
+ * right no longer sees it (the record stays); an employee who became HR and is still the final mentor keeps it; an Admin
+ * has no notifications at all (C4). The same rule applies to the list, the unread count and marking read.
+ */
+async function visibility(c: Context<AppEnv>): Promise<Visibility | null> {
+  const user = c.var.user!;
+  if (user.role !== 'HR' && user.role !== 'Employee') return null;
+  const trainings = await evaluableTrainings(c.var.db, { id: user.id, role: user.role }, null);
+  return { types: TYPES_BY_ROLE[user.role], evaluable: trainings.map((t) => t.application_id) };
+}
+
+/** The visibility condition on a notification row (`p` = the parameter number of the evaluable training ids). */
+const visibleRequest = (column: string, p: number) =>
+  `(${column}type <> 'EvaluationRequested' OR ${column}entity_id = ANY($${p}::uuid[]))`;
 
 interface NotificationRow {
   id: string;
@@ -38,8 +62,9 @@ export const notificationRoutes: Route[] = [
     path: '/api/notifications',
     policy: 'authenticated',
     async handle(c) {
-      const types = visibleTypes(c);
-      if (!types) return statusProblem(403, c.var.traceId, true);
+      const visible = await visibility(c);
+      if (!visible) return statusProblem(403, c.var.traceId, true);
+      const { types, evaluable } = visible;
       const userId = c.var.user!.id;
 
       // Keyset pagination: `before` is the last notification of the previous page. Ordering by (created_at, id) is
@@ -48,39 +73,39 @@ export const notificationRoutes: Route[] = [
       const before = beforeParam === undefined ? null : parseGuid(beforeParam);
       if (beforeParam !== undefined) {
         const { rows: cursor } = before
-          ? await c.var.db.query('SELECT 1 FROM notifications WHERE id = $1 AND recipient_id = $2 AND type = ANY($3)', [
-              before,
-              userId,
-              types,
-            ])
+          ? await c.var.db.query(
+              `SELECT 1 FROM notifications WHERE id = $1 AND recipient_id = $2 AND type = ANY($3) AND ${visibleRequest('', 4)}`,
+              [before, userId, types, evaluable],
+            )
           : { rows: [] };
         if (cursor.length === 0) throw new DomainError('validation.invalid', 'The page position is not valid.');
       }
 
-      // What the event is about, read from the records themselves (the application for a new application or a direct
-      // assignment, AD-67; otherwise the mentor request and its application).
+      // What the event is about, read from the records themselves (the application for a new application, a direct
+      // assignment, AD-67, or a final-evaluation request, R28; otherwise the mentor request and its application).
       const { rows } = await c.var.db.query<NotificationRow>(
         `SELECT n.id, n.type, n.entity_id, n.is_read, n.created_at, a.id AS application_id,
                 t.full_name AS trainee_name, f.name AS field_name, e.full_name AS employee_name
            FROM notifications n
            LEFT JOIN mentor_requests r
-                  ON n.type NOT IN ('ApplicationSubmitted', 'TraineeDirectlyAssigned') AND r.id = n.entity_id
+                  ON n.type NOT IN ${APPLICATION_TYPES} AND r.id = n.entity_id
            LEFT JOIN employees e ON e.id = r.employee_id
            LEFT JOIN training_applications a
-                  ON a.id = CASE WHEN n.type IN ('ApplicationSubmitted', 'TraineeDirectlyAssigned') THEN n.entity_id
+                  ON a.id = CASE WHEN n.type IN ${APPLICATION_TYPES} THEN n.entity_id
                                  ELSE r.application_id END
            LEFT JOIN trainees t ON t.id = a.trainee_id
            LEFT JOIN fields f ON f.id = a.field_id
-          WHERE n.recipient_id = $1 AND n.type = ANY($2)
+          WHERE n.recipient_id = $1 AND n.type = ANY($2) AND ${visibleRequest('n.', 4)}
             AND ($3::uuid IS NULL OR (n.created_at, n.id) < (SELECT p.created_at, p.id FROM notifications p WHERE p.id = $3))
           ORDER BY n.created_at DESC, n.id DESC
           LIMIT ${PAGE_SIZE + 1}`,
-        [userId, types, before],
+        [userId, types, before, evaluable],
       );
       const page = rows.slice(0, PAGE_SIZE);
       const { rows: unread } = await c.var.db.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM notifications WHERE recipient_id = $1 AND type = ANY($2) AND NOT is_read',
-        [userId, types],
+        `SELECT count(*)::int AS count FROM notifications
+          WHERE recipient_id = $1 AND type = ANY($2) AND NOT is_read AND ${visibleRequest('', 3)}`,
+        [userId, types, evaluable],
       );
       return json({
         unreadCount: unread[0]!.count,
@@ -104,19 +129,20 @@ export const notificationRoutes: Route[] = [
     path: '/api/notifications/:id/read',
     policy: 'authenticated',
     async handle(c) {
-      const types = visibleTypes(c);
-      if (!types) return statusProblem(403, c.var.traceId, true);
+      const visible = await visibility(c);
+      if (!visible) return statusProblem(403, c.var.traceId, true);
       const id = routeId(c);
-      const params = [id, c.var.user!.id, types];
+      const params = [id, c.var.user!.id, visible.types, visible.evaluable];
       const { rowCount } = await c.var.db.transaction(c.var.actor, (tx) =>
         tx.query(
-          'UPDATE notifications SET is_read = true WHERE id = $1 AND recipient_id = $2 AND type = ANY($3) AND NOT is_read',
+          `UPDATE notifications SET is_read = true
+            WHERE id = $1 AND recipient_id = $2 AND type = ANY($3) AND ${visibleRequest('', 4)} AND NOT is_read`,
           params,
         ),
       );
       if (rowCount === 0) {
         const { rows } = await c.var.db.query(
-          'SELECT 1 FROM notifications WHERE id = $1 AND recipient_id = $2 AND type = ANY($3)',
+          `SELECT 1 FROM notifications WHERE id = $1 AND recipient_id = $2 AND type = ANY($3) AND ${visibleRequest('', 4)}`,
           params,
         );
         if (rows.length === 0) throw NotFoundError.for('Notification', id);

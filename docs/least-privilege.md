@@ -39,6 +39,17 @@ submitted evaluation or its scores and the clearing of a saved score; their pare
 UPDATE grant, so the migration and these grants are applied together. The table above stays the production state until
 the owner authorizes that release.
 
+*Not applied on Neon (R28, AD-74; local worktree only, uncommitted, 2026-11-28):* `scripts/ims-app-grants.sql` also grants
+SELECT on `evaluation_reminders` and `evaluation_reminder_attempts`, and **column-level** writes only: INSERT (id,
+application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at, created_at, updated_at) and UPDATE
+(interval_days, due_level, next_due_at, current_level_due_at, last_success_at, last_success_level, updated_at) on
+`evaluation_reminders`; INSERT (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome,
+hr_copy_recipient_id, hr_copy_outcome) and UPDATE (outcome, hr_copy_outcome, completed_at) on
+`evaluation_reminder_attempts`. Never the anchor, the identity or a successful send on INSERT, never
+`current_level_due_at` on INSERT (a record starts at due level 0), never DELETE or TRUNCATE; the guards of migration
+`EvaluationReminders` keep the due level, its due moment and the last success monotonic and a completed attempt
+unchanged, for every role. To be applied right after that migration, in a separately authorized release.
+
 The list comes from every SQL statement in `backend-workers/src`. No sequence grant is needed: `audit_logs.id` is an
 identity column (no privilege check) and every other id is made by the Worker. Trigger functions are not
 privilege-checked when they fire.

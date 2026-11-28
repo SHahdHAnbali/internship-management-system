@@ -166,8 +166,15 @@ describe('audit log viewer: what it returns', () => {
       ),
     );
     expect([...AUDITED_TABLES]).toEqual(tables.rows.map((r) => r.relname));
-    // Owner decision of 2026-11-22 (AD-68 G4): evaluation events are recorded but never shown to the Admin.
-    expect([...ADMIN_EXCLUDED_AUDIT_TABLES]).toEqual(['evaluations', 'evaluation_scores', 'evaluation_corrections']);
+    // Owner decision of 2026-11-22 (AD-68 G4): evaluation events are recorded but never shown to the Admin; and the R28
+    // reminder tracking records and attempts (AD-74 B3, 2026-11-24), which would show an evaluation is still unsubmitted.
+    expect([...ADMIN_EXCLUDED_AUDIT_TABLES]).toEqual([
+      'evaluations',
+      'evaluation_scores',
+      'evaluation_corrections',
+      'evaluation_reminders',
+      'evaluation_reminder_attempts',
+    ]);
     expect([...ADMIN_VISIBLE_AUDIT_TABLES]).toEqual(
       AUDITED_TABLES.filter((t) => !(ADMIN_EXCLUDED_AUDIT_TABLES as readonly string[]).includes(t)),
     );
@@ -185,6 +192,69 @@ describe('audit log viewer: what it returns', () => {
       expect(response.status, table).toBe(400);
       expect(await problem(response), table).toEqual(unknown);
     }
+  });
+
+  it('records the R28 reminder tracking records and attempts internally but never returns them (AD-74 B3)', async () => {
+    const admin = await signInStaff(api, 'Admin');
+    const started = new Date(Date.now() - 1000).toISOString();
+    const [hr, trainee, field, application, assignment, reminder] = Array.from({ length: 6 }, () =>
+      crypto.randomUUID(),
+    );
+    // Synthetic rows written as this Admin's actor, so the viewer can be asked for exactly this actor's entries.
+    await withDb(async (db) => {
+      await db.query('BEGIN');
+      await db.query("SELECT set_config('ims.actor_type', 'Staff', true), set_config('ims.actor_id', $1, true)", [
+        admin.user.id,
+      ]);
+      await db.query(`INSERT INTO employees (id, full_name, email, role) VALUES ($1, 'Synthetic HR', $2, 'HR')`, [
+        hr,
+        `${hr}@company.example`,
+      ]);
+      await db.query(`INSERT INTO trainees (id, email) VALUES ($1, $2)`, [trainee, `${trainee}@example.com`]);
+      await db.query(`INSERT INTO fields (id, name, is_active) VALUES ($1, $2, true)`, [field, `Field ${field}`]);
+      await db.query(
+        `INSERT INTO training_applications (id, trainee_id, field_id, status, available_from, available_to, hours,
+                                           mandatory_for_university, submitted_at, decided_at, decided_by_id)
+         VALUES ($1, $2, $3, 'Accepted', '2026-01-01', '2026-03-01', 120, false, now(), now(), $4)`,
+        [application, trainee, field, hr],
+      );
+      await db.query(
+        `INSERT INTO assignments (id, application_id, employee_id, start_date, end_date, status, created_at)
+         VALUES ($1, $2, $3, '2026-01-01', '2026-03-01', 'Completed', now())`,
+        [assignment, application, hr],
+      );
+      await db.query(
+        `INSERT INTO evaluation_reminders (id, application_id, assignment_id, anchor_at, interval_days, due_level, next_due_at,
+                                           created_at, updated_at)
+         VALUES ($1, $2, $3, now(), 3, 0, now() + interval '3 days', now(), now())`,
+        [reminder, application, assignment],
+      );
+      await db.query(
+        `INSERT INTO evaluation_reminder_attempts (id, reminder_id, level, attempted_at, primary_recipient_id, primary_basis, outcome)
+         VALUES (gen_random_uuid(), $1, 1, now(), $2, 'ResponsibleHr', 'Attempting')`,
+        [reminder, hr],
+      );
+      await db.query('COMMIT');
+    });
+
+    // Recorded like every write (two INSERTs by this actor) ...
+    const recorded = await withDb((db) =>
+      db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM audit_logs
+          WHERE table_name IN ('evaluation_reminders', 'evaluation_reminder_attempts') AND actor_id = $1`,
+        [admin.user.id],
+      ),
+    );
+    expect(recorded.rows[0]!.n).toBe(2);
+    // ... but never returned: the same actor's other rows of that transaction are visible, the R28 ones are not.
+    const entries = (
+      await readAll(admin.client, `?actorId=${admin.user.id}&from=${encodeURIComponent(started)}`)
+    ).flatMap((page) => page.entries);
+    expect(entries.map((e) => e.table)).toEqual(
+      expect.arrayContaining(['employees', 'trainees', 'fields', 'training_applications', 'assignments']),
+    );
+    expect(entries.filter((e) => e.table.startsWith('evaluation_reminder'))).toEqual([]);
+    expect(entries.filter((e) => e.entityId === reminder)).toEqual([]);
   });
 });
 

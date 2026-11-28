@@ -788,7 +788,11 @@ describe('the Cron Trigger (0 6,7 * * *) and the transfers trigger', () => {
     ]) {
       expect((await cron(PENDING_REMINDER_CRON, WINTER.acts, { activatedAt })).attempted, activatedAt).toEqual([]);
     }
-    expect(db).not.toHaveBeenCalled(); // not even the candidate query
+    // Not even the candidate query. The same daily run also starts the independent R28 evaluation reminders
+    // (evaluationReminders.ts), whose own queries are left out here.
+    expect(
+      db.mock.calls.filter(([sql]) => !/evaluation_reminder|late_evaluation_reminder_days/.test(String(sql))),
+    ).toEqual([]);
     expect(await requestReminders(p.requestId)).toEqual([]);
     expect(
       errors.mock.calls.filter((c) => String(c[0]).includes('PENDING_REMINDERS_ACTIVATED_AT is missing or invalid')),

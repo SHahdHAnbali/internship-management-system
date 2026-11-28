@@ -35,6 +35,7 @@ import {
   sendEventEmails,
   trainingTransferredEmails,
 } from '../notifications/eventEmails';
+import { startEvaluationTracking } from '../notifications/evaluationReminders';
 import { notifyEmployee } from '../notifications/notify';
 import { readableAttachment } from './access';
 import { fileLink } from './files';
@@ -1217,7 +1218,7 @@ async function endHrAssignment(c: Context<AppEnv>, kind: AssignmentEndingKind) {
     calendarDate(c.var.deps.now()),
   );
   const now = c.var.deps.now();
-  await c.var.db.transaction(c.var.actor, async (tx) => {
+  const requestEmails = await c.var.db.transaction(c.var.actor, async (tx) => {
     await updateOrConflict(
       tx,
       `UPDATE assignments SET status = $2, end_date = $3, end_reason = $4
@@ -1228,6 +1229,10 @@ async function endHrAssignment(c: Context<AppEnv>, kind: AssignmentEndingKind) {
     // date can no longer happen, so its decision is voided (kept, with the reason code).
     await assertNoDueTransfer(tx, id, now);
     await voidPendingTransfer(tx, id, now);
+    // R28 (AD-66, AD-74): a Completed or EndedEarly ending anchors the evaluation reminders at this moment and requests
+    // the final evaluation (in-app now; the e-mail after the commit). A withdrawal has no evaluation.
+    return ending.status === 'Withdrawn' ? [] : startEvaluationTracking(tx, id, now);
   });
+  await sendEventEmails(c, async () => requestEmails); // best effort, after the commit
   return json((await hrAssignments(c, id))[0]);
 }

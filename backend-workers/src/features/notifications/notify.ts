@@ -15,13 +15,15 @@ export const NOTIFICATION_TYPES = [
   'MentorRequestApproved',
   'MentorRequestRejected',
   'TraineeDirectlyAssigned',
+  'EvaluationRequested',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 /** Who receives each type (PDF §7 "المستلم"). */
 export const TYPES_BY_ROLE: Record<'HR' | 'Employee', readonly NotificationType[]> = {
-  HR: ['ApplicationSubmitted', 'MentorRequestSubmitted'],
-  Employee: ['MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned'],
+  // R28 (AD-66, AD-74): the initial final-evaluation request goes to its recipient in either role.
+  HR: ['ApplicationSubmitted', 'MentorRequestSubmitted', 'EvaluationRequested'],
+  Employee: ['MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested'],
 };
 
 /**

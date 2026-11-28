@@ -955,7 +955,8 @@
       "MentorRequestSubmitted": "{{employee}} asked to train {{trainee}}",
       "MentorRequestApproved": "HR approved your request to train {{trainee}}",
       "MentorRequestRejected": "HR rejected your request to train {{trainee}}",
-      "TraineeDirectlyAssigned": "HR assigned {{trainee}} to you directly"
+      "TraineeDirectlyAssigned": "HR assigned {{trainee}} to you directly",
+      "EvaluationRequested": "Final evaluation requested for {{trainee}} ({{field}})"
     }
   },
   "reports": {

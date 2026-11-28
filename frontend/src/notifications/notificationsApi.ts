@@ -6,7 +6,8 @@ export type NotificationType =
   | 'MentorRequestSubmitted'
   | 'MentorRequestApproved'
   | 'MentorRequestRejected'
-  | 'TraineeDirectlyAssigned';
+  | 'TraineeDirectlyAssigned'
+  | 'EvaluationRequested';
 
 export interface AppNotification {
   id: string;
@@ -34,9 +35,14 @@ export const notificationsApi = {
   markRead: (id: string) => apiRequest<void>('POST', `/notifications/${id}/read`),
 };
 
-/** Where each notification leads: the record it is about, in the recipient's own area. */
-export function notificationLink(n: AppNotification): string {
+/** Where each notification leads: the record it is about, in the recipient's own area (`role`: HR or Employee). */
+export function notificationLink(n: AppNotification, role: 'HR' | 'Employee'): string {
   switch (n.type) {
+    case 'EvaluationRequested': {
+      // R28: the final evaluation of that training, in the recipient's own evaluations area.
+      const base = role === 'HR' ? '/hr/evaluations' : '/employee/evaluations';
+      return n.applicationId ? `${base}/${n.applicationId}` : base;
+    }
     case 'ApplicationSubmitted':
       return n.applicationId ? `/hr/applications/${n.applicationId}` : '/hr/applications';
     case 'MentorRequestSubmitted':

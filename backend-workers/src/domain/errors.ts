@@ -55,9 +55,14 @@ export class EmailNotConfiguredError extends Error {
   }
 }
 
-/** The e-mail provider did not accept the message (HTTP 503). The cause is logged by its code only. */
+/**
+ * The e-mail provider did not accept the message (HTTP 503). The cause is logged by its code only. `outcome` says whether
+ * the message was certainly not accepted (`FAILED`: an explicit SMTP refusal, failed authentication, rejected recipient,
+ * unknown host, refused connection) or may have been (`UNKNOWN`: a timeout, a dropped connection), for the callers that
+ * must not resend a message the server may already hold (R28, AD-74 edge 2 and B2).
+ */
 export class EmailSendError extends Error {
-  constructor() {
+  constructor(readonly outcome: 'FAILED' | 'UNKNOWN' = 'UNKNOWN') {
     super('The e-mail could not be sent.');
     this.name = 'EmailSendError';
   }

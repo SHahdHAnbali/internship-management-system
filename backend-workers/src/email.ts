@@ -116,12 +116,25 @@ export function smtpEmailSender(
             responseCode: typeof responseCode === 'number' ? responseCode : null,
           }),
         );
-        throw new EmailSendError();
+        throw new EmailSendError(smtpFailureOutcome(code, responseCode));
       } finally {
         transport.close();
       }
     },
   };
+}
+
+// Refused before any message could be handed over: wrong login, rejected recipient, unknown host, connection refused.
+const DEFINITE_FAILURE_CODES = new Set(['EAUTH', 'EENVELOPE', 'EDNS', 'ECONNREFUSED']);
+
+/**
+ * Whether a failed send certainly left the message unaccepted (an SMTP reply 4xx/5xx or a definite refusal) or may have
+ * delivered it (anything else: a timeout or a dropped connection). Same rule as the transfer catch-up's classifier.
+ */
+export function smtpFailureOutcome(code: unknown, responseCode: unknown): 'FAILED' | 'UNKNOWN' {
+  if (typeof responseCode === 'number' && responseCode >= 400 && responseCode < 600) return 'FAILED';
+  if (typeof code === 'string' && DEFINITE_FAILURE_CODES.has(code)) return 'FAILED';
+  return 'UNKNOWN';
 }
 
 export function emailSenderFor(settings: Settings): EmailSender {

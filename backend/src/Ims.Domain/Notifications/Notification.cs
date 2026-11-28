@@ -54,4 +54,10 @@ public enum NotificationType
 
     /// <summary>HR assigned an accepted trainee directly to this employee (direct assignment, AD-67).</summary>
     TraineeDirectlyAssigned,
+
+    /// <summary>
+    /// The final evaluation of an ended training is requested (R28; AD-66, AD-74): to the final mentor, or to the
+    /// responsible HR when the final mentor holds the Admin role (Q-C). Written by the Worker when HR records the ending.
+    /// </summary>
+    EvaluationRequested,
 }

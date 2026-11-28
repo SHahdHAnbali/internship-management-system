@@ -604,6 +604,168 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationReminder", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AnchorAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("anchor_at");
+
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<Guid>("AssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assignment_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("CurrentLevelDueAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("current_level_due_at");
+
+                    b.Property<int>("DueLevel")
+                        .HasColumnType("integer")
+                        .HasColumnName("due_level");
+
+                    b.Property<int>("IntervalDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("interval_days");
+
+                    b.Property<DateTimeOffset?>("LastSuccessAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_success_at");
+
+                    b.Property<int?>("LastSuccessLevel")
+                        .HasColumnType("integer")
+                        .HasColumnName("last_success_level");
+
+                    b.Property<DateTimeOffset>("NextDueAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_due_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_evaluation_reminders");
+
+                    b.HasIndex("ApplicationId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_evaluation_reminders_application_id");
+
+                    b.HasIndex("AssignmentId")
+                        .HasDatabaseName("ix_evaluation_reminders_assignment_id");
+
+                    b.ToTable("evaluation_reminders", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_evaluation_reminders_current_level_due", "(current_level_due_at IS NULL) = (due_level = 0) AND (current_level_due_at IS NULL OR (current_level_due_at > anchor_at AND current_level_due_at < next_due_at))");
+
+                            t.HasCheckConstraint("ck_evaluation_reminders_due_level", "due_level >= 0");
+
+                            t.HasCheckConstraint("ck_evaluation_reminders_interval", "interval_days >= 1");
+
+                            t.HasCheckConstraint("ck_evaluation_reminders_last_success", "(last_success_at IS NULL) = (last_success_level IS NULL) AND (last_success_level IS NULL OR (last_success_level >= 1 AND last_success_level <= due_level)) AND (last_success_at IS NULL OR last_success_at >= anchor_at)");
+
+                            t.HasCheckConstraint("ck_evaluation_reminders_next_due", "next_due_at > anchor_at");
+                        });
+                });
+
+            modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationReminderAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("attempted_at");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<string>("HrCopyOutcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("hr_copy_outcome");
+
+                    b.Property<Guid?>("HrCopyRecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("hr_copy_recipient_id");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("integer")
+                        .HasColumnName("level");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome");
+
+                    b.Property<string>("PrimaryBasis")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("primary_basis");
+
+                    b.Property<Guid>("PrimaryRecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("primary_recipient_id");
+
+                    b.Property<Guid>("ReminderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reminder_id");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_evaluation_reminder_attempts");
+
+                    b.HasIndex("HrCopyRecipientId")
+                        .HasDatabaseName("ix_evaluation_reminder_attempts_hr_copy_recipient_id");
+
+                    b.HasIndex("PrimaryRecipientId")
+                        .HasDatabaseName("ix_evaluation_reminder_attempts_primary_recipient_id");
+
+                    b.HasIndex("ReminderId", "Level")
+                        .IsUnique()
+                        .HasDatabaseName("ux_evaluation_reminder_attempts_reminder_id_level");
+
+                    b.ToTable("evaluation_reminder_attempts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_hr_copy", "(hr_copy_recipient_id IS NULL) = (hr_copy_outcome IS NULL) AND (hr_copy_recipient_id IS NULL OR (primary_basis = 'FinalMentor' AND level >= 3 AND hr_copy_recipient_id <> primary_recipient_id))");
+
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_hr_copy_outcome", "hr_copy_outcome IN ('Attempting', 'Accepted', 'Failed', 'Unknown')");
+
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_level", "level >= 1");
+
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_outcome", "outcome IN ('Attempting', 'Accepted', 'Failed', 'Unknown')");
+
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_primary_basis", "primary_basis IN ('FinalMentor', 'ResponsibleHr')");
+
+                            t.HasCheckConstraint("ck_evaluation_reminder_attempts_result", "(completed_at IS NULL) = (outcome = 'Attempting') AND (completed_at IS NULL OR completed_at >= attempted_at) AND (hr_copy_outcome IS NULL OR (hr_copy_outcome = 'Attempting') = (completed_at IS NULL))");
+                        });
+                });
+
             modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationScore", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1133,7 +1295,7 @@ namespace Ims.Infrastructure.Persistence.Migrations
 
                     b.ToTable("notifications", null, t =>
                         {
-                            t.HasCheckConstraint("ck_notifications_type", "type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned')");
+                            t.HasCheckConstraint("ck_notifications_type", "type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested')");
                         });
                 });
 
@@ -1645,6 +1807,46 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_evaluation_corrections_evaluations_evaluation_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationReminder", b =>
+                {
+                    b.HasOne("Ims.Domain.Applications.TrainingApplication", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_evaluation_reminders_training_applications_application_id");
+
+                    b.HasOne("Ims.Domain.Mentoring.Assignment", null)
+                        .WithMany()
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_evaluation_reminders_assignments_assignment_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationReminderAttempt", b =>
+                {
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("HrCopyRecipientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_evaluation_reminder_attempts_employees_hr_copy_recipient_id");
+
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("PrimaryRecipientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_evaluation_reminder_attempts_employees_primary_recipient_id");
+
+                    b.HasOne("Ims.Domain.Evaluations.EvaluationReminder", null)
+                        .WithMany()
+                        .HasForeignKey("ReminderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_evaluation_reminder_attempts_evaluation_reminders_reminder_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Evaluations.EvaluationScore", b =>
