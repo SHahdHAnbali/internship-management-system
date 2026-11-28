@@ -4,7 +4,9 @@ The Admin designs the certificate at `/admin/certificate` (AD-43). The template 
 
 > *Future design (owner decisions in AD-75, not implemented):* inline editing on the certificate (C5), the trainer's
 > name always shown (C7), the responsible HR's signature (C8), and one language per certificate, Arabic or English,
-> with no Bilingual option (C25). This page describes the editor as it is implemented today.
+> with no Bilingual option (C25); the Admin's template language is frozen on each certificate at issuance, and
+> dynamic values appear in their original language, never translated (C27, C28). This page describes the editor as
+> it is implemented today.
 
 - API: `GET`/`PUT /api/admin/certificate-template`, plus `GET`/`PUT`/`DELETE …/logo` and `…/signature` (Admin only, Workers API).
 - Settings schema: `backend-workers/src/domain/certificateTemplate.ts` (`CERTIFICATE_SCHEMA_VERSION = 2`). Version 1 templates (three combined fonts: `sans`, `serif`, `elegant`) are upgraded on read and on save to the same fonts.
