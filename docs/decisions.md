@@ -260,7 +260,10 @@ mentor's name always shown in the template (C7) and the Arabic-or-English templa
 300-character comment limit and the eligibility and readiness rules. Phase 2B (committed, not deployed; migration
 `CertificatePreparation` local, not applied on Neon) creates the certificate record `Preparing` automatically when a
 submission or a correction before issuance makes a training eligible (C1–C4, C42), with the missing item identifiers;
-nothing is issued, generated, stored or sent. Every other decision below is still not built.
+nothing is issued, generated, stored or sent. Phase 2C (committed, not deployed) adds a dry-run-first historical backfill
+(no entry point), the refresh of `Preparing` records from their sources and the revalidating PDF handoff; the
+Preparing → Valid transition is designed in [certificate-lifecycle.md](certificate-lifecycle.md) and stays disabled.
+Every other decision below is still not built.
 
 **Eligibility and issuance**
 

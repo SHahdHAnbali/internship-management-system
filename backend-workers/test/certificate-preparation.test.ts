@@ -2,7 +2,7 @@ import pg from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Queryable } from '../src/db';
 import { calendarDate } from '../src/domain/training';
-import { prepareCertificate, readyForGeneration } from '../src/features/certificates/preparation';
+import { prepareCertificate, revalidatePreparing } from '../src/features/certificates/preparation';
 import { body, signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
@@ -28,6 +28,17 @@ const owner = <T>(work: (c: pg.Client) => Promise<T>) => withDb(work, isolated.o
 /** The Worker's least-privilege role (`ims_app`) on this database. */
 const asWorker = <T>(work: (q: Queryable & pg.Client) => Promise<T>) =>
   withDb((c) => work(c as Queryable & pg.Client), isolated.appUrl);
+/** The PDF handoff as the future phase will call it: revalidated from the sources, in a System-audited transaction. */
+const ready = () =>
+  asWorker(async (q) => {
+    await q.query('BEGIN');
+    await q.query("SELECT set_config('ims.actor_type', 'System', true)");
+    try {
+      return (await revalidatePreparing(q, new Date(), 10_000)).ready;
+    } finally {
+      await q.query('COMMIT');
+    }
+  });
 const today = () => calendarDate(new Date());
 const addDays = (date: string, days: number) => {
   const d = new Date(`${date}T00:00:00Z`);
@@ -181,7 +192,7 @@ describe('automatic preparation on submission', () => {
       for (const call of spy.mock.calls) expect(JSON.stringify(call)).not.toContain('SECRET-CERTIFICATE-COMMENT');
     }
     // Ready for the future PDF phase (ids only).
-    expect(await asWorker((q) => readyForGeneration(q))).toContainEqual({
+    expect(await ready()).toContainEqual({
       id: rows[0]!.id,
       applicationId: t.applicationId,
     });
@@ -227,7 +238,7 @@ describe('automatic preparation on submission', () => {
     expect((await submit(t, ids, [5])).status).toBe(200);
     const [row] = await certificates(t.applicationId);
     expect(row).toMatchObject({ status: 'Preparing', eligible: true, missing_items: ['university'] });
-    expect(await asWorker((q) => readyForGeneration(q))).not.toContainEqual(expect.objectContaining({ id: row!.id }));
+    expect(await ready()).not.toContainEqual(expect.objectContaining({ id: row!.id }));
     const stored = await owner((c) =>
       c.query(
         'SELECT university FROM trainees WHERE id = (SELECT trainee_id FROM training_applications WHERE id = $1)',
@@ -251,9 +262,7 @@ describe('authorized corrections before issuance (C42)', () => {
 
     expect((await correctScores(t, ids, [1])).status).toBe(200); // Poor: kept, never deleted, marked not eligible
     expect(await certificates(t.applicationId)).toEqual([{ ...created, eligible: false }]);
-    expect(await asWorker((q) => readyForGeneration(q))).not.toContainEqual(
-      expect.objectContaining({ id: created!.id }),
-    );
+    expect(await ready()).not.toContainEqual(expect.objectContaining({ id: created!.id }));
 
     expect((await correctScores(t, ids, [5])).status).toBe(200); // eligible again: the same record (same id)
     expect(await certificates(t.applicationId)).toEqual([{ ...created, eligible: true }]);
