@@ -1,13 +1,30 @@
+/// <reference types="vite/client" />
 import { env } from 'cloudflare:workers';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import arMessages from '../../frontend/public/i18n/ar.json';
 import enMessages from '../../frontend/public/i18n/en.json';
-import { DEFAULT_CERTIFICATE_SETTINGS, type CertificateSettings } from '../src/domain/certificateTemplate';
-import type { CertificateAssetSource } from '../src/features/certificates/pdf/assets';
-import { pdfOptions, renderPdf, type BrowserRunBinding } from '../src/features/certificates/pdf/browserRun';
+import {
+  ARABIC_FONTS,
+  DEFAULT_CERTIFICATE_SETTINGS,
+  ENGLISH_FONTS,
+  type CertificateSettings,
+} from '../src/domain/certificateTemplate';
+import { BUNDLED_CERTIFICATE_ASSETS, type CertificateAssetSource } from '../src/features/certificates/pdf/assets';
+import { BUNDLED_FONTS } from '../src/features/certificates/pdf/bundled/fonts/index.generated';
+import {
+  pdfOptions,
+  renderPdf,
+  type BrowserRunBinding,
+  type CertificatePdfRequest,
+} from '../src/features/certificates/pdf/browserRun';
 import { CertificatePdfError } from '../src/features/certificates/pdf/errors';
 import { generateCertificatePdf } from '../src/features/certificates/pdf/generate';
-import { buildCertificateHtml } from '../src/features/certificates/pdf/html';
+import {
+  buildCertificateHtml,
+  certificateFontFaces,
+  resetCertificateAssetCache,
+  warmUpCertificateRenderer,
+} from '../src/features/certificates/pdf/html';
 import { checkPdf } from '../src/features/certificates/pdf/pdfCheck';
 import { GRADE_LABELS, validateSnapshot, type CertificateSnapshot } from '../src/features/certificates/pdf/snapshot';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex, storeCertificatePdf } from '../src/features/certificates/pdf/storage';
@@ -20,6 +37,8 @@ import { createTestApi } from './helpers';
  */
 const bucket = (env as unknown as { FILES: R2Bucket }).FILES;
 afterEach(() => vi.restoreAllMocks());
+// The page builder caches public assets per isolate: every test starts without that cache.
+beforeEach(() => resetCertificateAssetCache());
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
 /** A fake WOFF2 file per font and weight (the browser double never reads it). */
@@ -27,12 +46,12 @@ const assets = (missing: string[] = []): CertificateAssetSource & { requested: s
   const requested: string[] = [];
   return {
     requested,
-    async font(id, weight) {
+    font(id, weight) {
       requested.push(`${id}/${weight}`);
-      return missing.includes(id) ? null : new TextEncoder().encode(`wOF2${id}${weight}`);
+      return missing.includes(id) ? null : [{ unicodeRange: 'U+0000-00FF', base64: btoa(`wOF2${id}${weight}`) }];
     },
-    async defaultLogo() {
-      return PNG;
+    defaultLogoPngBase64() {
+      return btoa(String.fromCharCode(...PNG));
     },
   };
 };
@@ -107,10 +126,8 @@ function pdf(orientation: 'landscape' | 'portrait' = 'landscape', pages = 1): Ui
 }
 
 /** A Browser Run binding double answering `respond` and recording the options it received. */
-function browser(
-  respond: () => Response | Promise<Response>,
-): BrowserRunBinding & { calls: Record<string, unknown>[] } {
-  const calls: Record<string, unknown>[] = [];
+function browser(respond: () => Response | Promise<Response>): BrowserRunBinding & { calls: CertificatePdfRequest[] } {
+  const calls: CertificatePdfRequest[] = [];
   return {
     calls,
     async quickAction(action, options) {
@@ -229,15 +246,14 @@ describe('the certificate page (shared renderer)', () => {
     expect(svg![0]).toContain('width="80"');
   });
 
-  it('embeds every font it uses, from the private assets only, and refuses to render without one', async () => {
+  it('embeds exactly the font faces it draws, from the private assets only, and refuses to render without one', async () => {
     const source = assets();
     const s = snapshot({ settings: preset('elegant', 'portrait') });
     const html = await build(s, source);
+    // Headings are always bold (title, name); body text regular and bold: no regular heading face is embedded.
     expect(source.requested.sort()).toEqual(
       [
-        'amiri/400',
         'amiri/700',
-        'cormorant-garamond/400',
         'cormorant-garamond/700',
         'noto-naskh-arabic/400',
         'noto-naskh-arabic/700',
@@ -245,10 +261,59 @@ describe('the certificate page (shared renderer)', () => {
         'noto-serif/700',
       ].sort(),
     );
-    expect(html.match(/@font-face\{/g)).toHaveLength(8);
-    expect(html).toContain("font-family:'Cormorant Garamond'");
+    expect(html.match(/@font-face\{/g)).toHaveLength(6);
+    expect(html).toContain("font-family:'Cormorant Garamond';font-style:normal;font-weight:700");
+    expect(html).not.toContain("font-family:'Cormorant Garamond';font-style:normal;font-weight:400");
     expect(html).toContain("format('woff2')");
+    resetCertificateAssetCache();
     await expect(build(s, assets(['amiri']))).rejects.toMatchObject({ code: 'assets.font_unavailable' });
+  });
+
+  it('lists the faces per design: a family used for headings and body text is embedded once per weight', () => {
+    const faces = (name: 'classic' | 'modern' | 'elegant') =>
+      certificateFontFaces(preset(name, 'landscape'))
+        .map((f) => `${f.id}/${f.weight}`)
+        .sort();
+    expect(faces('modern')).toEqual(['inter/400', 'inter/700', 'noto-sans-arabic/400', 'noto-sans-arabic/700']);
+    expect(faces('classic')).toEqual([
+      'inter/400',
+      'inter/700',
+      'noto-naskh-arabic/700',
+      'noto-sans-arabic/400',
+      'noto-sans-arabic/700',
+      'noto-serif/700',
+    ]);
+  });
+
+  it('prepares the public assets once per isolate, never the certificate’s own data', async () => {
+    const source = assets();
+    const logoReads = vi.spyOn(source, 'defaultLogoPngBase64');
+    const first = await build(snapshot(), source);
+    const requested = source.requested.length;
+    const second = await build(snapshot({}, { traineeName: 'سارة (اسم آخر تجريبي)' }), source);
+    expect(source.requested).toHaveLength(requested); // no font read the second time
+    expect(logoReads).toHaveBeenCalledTimes(1);
+    expect(second).toContain('سارة (اسم آخر تجريبي)'); // the data are always this certificate's
+    expect(second).not.toContain('عبد الرحمن بن محمد');
+    expect(first).not.toBe(second);
+
+    // An uploaded logo is the template's, read for each certificate: never cached.
+    const uploaded = preset('classic', 'landscape');
+    uploaded.logo.source = 'uploaded';
+    const logoA = { contentType: 'image/png' as const, bytes: new Uint8Array([...PNG, 1, 2, 3]) };
+    const logoB = { contentType: 'image/png' as const, bytes: new Uint8Array([...PNG, 9, 9, 9]) };
+    const a = await build(snapshot({ settings: uploaded, logo: logoA }), source);
+    const b = await build(snapshot({ settings: uploaded, logo: logoB }), source);
+    expect(a).toContain(btoa(String.fromCharCode(...logoA.bytes)));
+    expect(b).toContain(btoa(String.fromCharCode(...logoB.bytes)));
+  });
+
+  it('never caches a missing font: it is read again until it exists', async () => {
+    const s = snapshot();
+    await expect(build(s, assets(['noto-serif']))).rejects.toMatchObject({ code: 'assets.font_unavailable' });
+    const later = assets();
+    await build(s, later);
+    expect(later.requested).toContain('noto-serif/700');
   });
 
   it('loads nothing from the network: data URIs only, a strict policy, and one script allowed by its hash', async () => {
@@ -319,7 +384,31 @@ describe('Browser Run', () => {
     expect(b.calls[0]).toMatchObject({
       pdfOptions: { format: 'a4', landscape: true, printBackground: true, preferCSSPageSize: true },
       waitForSelector: { selector: 'body[data-ready]' },
+      cacheTTL: 0, // a private PDF is never kept in Browser Run's response cache
     });
+  });
+
+  it('accepts only a PDF response, as the binding contract states (200, application/pdf)', async () => {
+    const asText = browser(() => new Response(pdf(), { headers: { 'content-type': 'text/plain' } }));
+    await expect(renderPdf(asText, '<html></html>', 'landscape', now)).rejects.toMatchObject({ code: 'pdf.invalid' });
+    // The documented error body of the binding (BrowserRunErrorResponse) with a 422 is a rendering refusal.
+    const refused = browser(
+      () =>
+        new Response(JSON.stringify({ success: false, errors: [{ message: 'Invalid options', code: 2002 }] }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await expect(renderPdf(refused, '<html></html>', 'landscape', now)).rejects.toMatchObject({
+      code: 'render.failed',
+      retryable: false,
+    });
+  });
+
+  it('can warm the renderer up synchronously, with no I/O and no real data', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    expect(() => warmUpCertificateRenderer(preset('elegant', 'landscape'))).not.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('maps the daily quota, the rate limit, outages and refusals to structured, retry-aware failures', async () => {
@@ -444,7 +533,7 @@ describe('generating a certificate PDF', () => {
     expect(await objectsOf(s.certificateId)).toHaveLength(1);
     expect(result.pdf.key.startsWith(`certificates/${s.certificateId}/`)).toBe(true);
     expect(b.calls).toHaveLength(1);
-    expect(String(b.calls[0]!['html'])).toContain(s.data.finalMentorName);
+    expect(b.calls[0]!.html).toContain(s.data.finalMentorName);
   });
 
   it('a failure stores nothing, never retries by itself, and says whether the caller may retry', async () => {
@@ -456,6 +545,7 @@ describe('generating a certificate PDF', () => {
     });
     expect(limited.calls).toHaveLength(1);
     const noFont = browser(() => pdfResponse());
+    resetCertificateAssetCache(); // the first call above cached the fonts
     expect(await generateCertificatePdf(deps(noFont, assets(['noto-serif'])), s)).toMatchObject({
       ok: false,
       error: { code: 'assets.font_unavailable', retryable: false },
@@ -486,5 +576,103 @@ describe('generating a certificate PDF', () => {
         expect((await api.client().request(method, path)).status, `${method} ${path}`).toBe(401); // signed out
       }
     }
+  });
+});
+
+describe('the bundled font catalogue (Phase 2E)', () => {
+  const licenses = import.meta.glob('../src/features/certificates/pdf/bundled/licenses/*-OFL.txt', {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+  }) as Record<string, string>;
+  const decodedHead = (base64: string) =>
+    String.fromCharCode(...Uint8Array.from(atob(base64.slice(0, 8)), (c) => c.charCodeAt(0)).subarray(0, 4));
+
+  it('bundles every catalogue font, regular and bold, as WOFF2, each under its own SIL OFL 1.1 license', () => {
+    expect(BUNDLED_FONTS.map((f) => f.id).sort()).toEqual([...ENGLISH_FONTS, ...ARABIC_FONTS].sort());
+    for (const font of BUNDLED_FONTS) {
+      expect(font.license, font.id).toBe('OFL-1.1');
+      const license = licenses[`../src/features/certificates/pdf/bundled/licenses/${font.id}-OFL.txt`];
+      expect(license, font.id).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/i);
+      for (const weight of [400, 700] as const) {
+        const files = font.faces[weight];
+        expect(files.length, `${font.id} ${weight}`).toBeGreaterThan(0);
+        for (const file of files) expect(decodedHead(file.base64), `${font.id} ${weight}`).toBe('wOF2');
+      }
+    }
+  });
+
+  it('carries the Latin subsets of the English fonts and the Arabic subset of the Arabic fonts', () => {
+    for (const font of BUNDLED_FONTS) {
+      const subsets = font.faces[400].map((f) => f.subset).sort();
+      const arabic = (ARABIC_FONTS as readonly string[]).includes(font.id);
+      expect(subsets, font.id).toEqual(arabic ? ['arabic'] : ['latin', 'latin-ext']);
+      const ranges = font.faces[700].map((f) => f.unicodeRange).join(',');
+      expect(ranges, font.id).toContain(arabic ? 'U+0600-06FF' : 'U+0000-00FF');
+    }
+    expect(BUNDLED_CERTIFICATE_ASSETS.font('comic-sans', 400)).toBeNull();
+    expect(BUNDLED_CERTIFICATE_ASSETS.defaultLogoPngBase64()!.startsWith('iVBORw0KGgo')).toBe(true); // a PNG
+  });
+
+  it('embeds, from the bundle, exactly the subset files of the faces each design draws', async () => {
+    for (const name of ['classic', 'modern', 'elegant'] as const) {
+      const settings = preset(name, 'landscape');
+      const s = snapshot({ settings });
+      const html = await buildCertificateHtml(s, validateSnapshot(s), BUNDLED_CERTIFICATE_ASSETS);
+      const expected = certificateFontFaces(settings).reduce(
+        (sum, face) => sum + BUNDLED_CERTIFICATE_ASSETS.font(face.id, face.weight)!.length,
+        0,
+      );
+      expect(html.match(/@font-face\{/g), name).toHaveLength(expected);
+      expect(html.match(/unicode-range:/g), name).toHaveLength(expected);
+    }
+  });
+
+  it('renders with every catalogue font in the heading and the body role', async () => {
+    for (const en of ENGLISH_FONTS) {
+      for (const ar of ARABIC_FONTS) {
+        const settings = preset('classic', 'portrait');
+        settings.typography.headingFont = { en, ar };
+        settings.typography.bodyFont = { en, ar };
+        const s = snapshot({ settings, language: 'en' });
+        await expect(
+          buildCertificateHtml(s, validateSnapshot(s), BUNDLED_CERTIFICATE_ASSETS),
+          `${en}+${ar}`,
+        ).resolves.toContain(`font-family:'${BUNDLED_FONTS.find((f) => f.id === ar)!.family}'`);
+      }
+    }
+  });
+
+  it('generates without reading any font or logo from R2', async () => {
+    const noReads = { ...bucket, put: bucket.put.bind(bucket), head: bucket.head.bind(bucket) } as R2Bucket;
+    noReads.get = async () => {
+      throw new Error('R2 read');
+    };
+    const result = await generateCertificatePdf(
+      {
+        browser: browser(() => pdfResponse()),
+        bucket: noReads,
+        assets: BUNDLED_CERTIFICATE_ASSETS,
+        now: () => new Date(),
+      },
+      snapshot(),
+    );
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it('wraps every dynamic value, even one very long unbroken word, without cutting it', async () => {
+    const word = 'x'.repeat(300);
+    const build = (s: CertificateSnapshot) => buildCertificateHtml(s, validateSnapshot(s), BUNDLED_CERTIFICATE_ASSETS);
+    const html = await build(snapshot({ language: 'en' }, { mentorComment: word, traineeName: 'N'.repeat(150) }));
+    const dynamic = [...html.matchAll(/<[^>]+data-dynamic="([^"]+)"[^>]*style="([^"]*)"/g)];
+    expect(dynamic.map((m) => m[1]).sort()).toEqual(
+      ['field', 'grade', 'trainer', 'trainerComment', 'traineeName', 'university'].sort(),
+    );
+    for (const [, name, style] of dynamic) {
+      expect(style, name).toContain('overflow-wrap:anywhere');
+      expect(style, name).toContain('unicode-bidi:plaintext');
+    }
+    expect(html).toContain(`“${word}”`); // whole, never shortened
+    expect(html).toMatch(/data-dynamic="trainerComment"[^>]*white-space:pre-line/);
   });
 });

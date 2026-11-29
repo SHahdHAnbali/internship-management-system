@@ -4,13 +4,33 @@ import { checkPdf, type PdfFacts } from './pdfCheck';
 /**
  * Certificates Phase 2D: PDF rendering with Cloudflare Browser Run (Free plan, C53) through the Workers `browser`
  * binding's PDF quick action (`env.BROWSER.quickAction('pdf', …)`, compatibility date 2026-03-24 or later; no API token).
- * The binding's return type and error behaviour are not documented; this adapter accepts only a PDF `Response` and maps
- * everything else to a structured failure. One call per invocation: retries are the caller's decision.
+ * Contract (the runtime's own type definitions, `wrangler types` 4.153 for compatibility date 2026-10-01, `BrowserRun`):
+ * `quickAction(action: 'pdf', options: BrowserRunPDFOptions): Promise<Response>`: 200 with `application/pdf`, or a
+ * `BrowserRunErrorResponse` JSON (`{ success: false, errors: [{ message, code?, ... }] }`) with status 400, 422, 429, 500
+ * or 503; `X-Browser-Ms-Used` when the status is below 500. This adapter accepts only a PDF `Response` and maps
+ * everything else (a thrown call included) to a structured failure. One call per invocation: retries are the caller's.
  *
  * The binding is not configured yet (wrangler.jsonc): adding it, and verifying the call live, belong to the activation.
+ * `BrowserRunBinding` is the subset of the runtime's `BrowserRun` type this adapter uses (the binding is assignable to it).
  */
 export interface BrowserRunBinding {
-  quickAction(action: 'pdf', options: Record<string, unknown>): Promise<Response>;
+  quickAction(action: 'pdf', options: CertificatePdfRequest): Promise<Response>;
+}
+
+/** The PDF request this adapter sends: a subset of the runtime's `BrowserRunPDFOptions` (checked against it). */
+export interface CertificatePdfRequest {
+  html: string;
+  pdfOptions: {
+    format: 'a4';
+    landscape: boolean;
+    printBackground: boolean;
+    preferCSSPageSize: boolean;
+    margin: { top: string; right: string; bottom: string; left: string };
+  };
+  gotoOptions: { waitUntil: 'load'; timeout: number };
+  waitForSelector: { selector: string; timeout: number };
+  rejectResourceTypes: ('media' | 'websocket' | 'eventsource' | 'xhr' | 'fetch' | 'manifest' | 'texttrack')[];
+  cacheTTL: number;
 }
 
 export interface RenderedPdf extends PdfFacts {
@@ -21,7 +41,7 @@ export interface RenderedPdf extends PdfFacts {
 
 const RENDER_TIMEOUT_MS = 30_000;
 
-export function pdfOptions(html: string, orientation: 'landscape' | 'portrait'): Record<string, unknown> {
+export function pdfOptions(html: string, orientation: 'landscape' | 'portrait'): CertificatePdfRequest {
   return {
     html,
     pdfOptions: {
@@ -36,6 +56,8 @@ export function pdfOptions(html: string, orientation: 'landscape' | 'portrait'):
     waitForSelector: { selector: 'body[data-ready]', timeout: RENDER_TIMEOUT_MS },
     // Defence in depth with the page's content security policy: no network resource is ever needed.
     rejectResourceTypes: ['media', 'websocket', 'eventsource', 'xhr', 'fetch', 'manifest', 'texttrack'],
+    // A certificate PDF is private: never kept in Browser Run's response cache (the default keeps it 5 s).
+    cacheTTL: 0,
   };
 }
 
@@ -72,6 +94,9 @@ export async function renderPdf(
   if (response.status >= 500) throw new CertificatePdfError('browser.unavailable', `status ${response.status}`);
   if (!response.ok) throw new CertificatePdfError('render.failed', `status ${response.status}`);
 
+  if (!(response.headers.get('content-type') ?? '').toLowerCase().startsWith('application/pdf')) {
+    throw new CertificatePdfError('pdf.invalid', 'not a PDF response');
+  }
   const bytes = new Uint8Array(await response.arrayBuffer());
   return { bytes, browserMs, ...checkPdf(bytes, orientation) };
 }

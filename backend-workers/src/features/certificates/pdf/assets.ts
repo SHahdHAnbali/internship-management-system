@@ -1,45 +1,34 @@
-import { CertificatePdfError } from './errors';
+import { BUNDLED_FONTS } from './bundled/fonts/index.generated';
+import { DEFAULT_LOGO_PNG_BASE64 } from './bundled/logo.generated';
 
 /**
- * Certificates Phase 2D: the static files a certificate PDF embeds (fonts, the default company logo). They are read from
- * the private R2 bucket under `certificate-assets/` (never from the internet at render time), so the rendered page
- * makes no network request. Uploading them (the SIL OFL font files of the catalogue, weights 400 and 700, and the
- * ProGineer logo) is a setup step of the activation, not done in this phase.
+ * Certificates Phase 2E: the static files a certificate PDF embeds. The whole font catalogue (18 families, weights 400
+ * and 700, SIL Open Font License 1.1, see bundled/licenses) and the default company logo are bundled with the Worker as
+ * generated modules (scripts/generate-certificate-fonts.mjs), already base64-encoded: generating a PDF reads nothing from
+ * R2 or the internet for them and decodes nothing. English fonts carry their `latin` and `latin-ext` subsets, Arabic
+ * fonts their `arabic` subset, each with its `unicode-range`. The files are never served to anyone: they are only
+ * embedded, as fonts, in the PDF a certificate's own trainee receives.
  */
+export interface CertificateFontFile {
+  /** CSS `unicode-range` of this subset file. */
+  unicodeRange: string;
+  /** The WOFF2 file, base64. */
+  base64: string;
+}
+
 export interface CertificateAssetSource {
-  /** The font file (WOFF2, WOFF, TTF or OTF) of a catalogue font id at a weight, or null when missing. */
-  font(id: string, weight: 400 | 700): Promise<Uint8Array | null>;
-  /** The default ProGineer logo (PNG), or null when missing. */
-  defaultLogo(): Promise<Uint8Array | null>;
+  /** The subset files of a catalogue font at a weight, or null when the font or weight is not available. */
+  font(id: string, weight: 400 | 700): readonly CertificateFontFile[] | null;
+  /** The default ProGineer logo (PNG), base64, or null when not available. */
+  defaultLogoPngBase64(): string | null;
 }
 
-export const CERTIFICATE_ASSETS_PREFIX = 'certificate-assets/';
-const FONT_ID = /^[a-z0-9-]{1,40}$/;
+const byId = new Map(BUNDLED_FONTS.map((font) => [font.id, font]));
 
-export class R2CertificateAssets implements CertificateAssetSource {
-  constructor(private readonly bucket: R2Bucket) {}
-
-  font(id: string, weight: 400 | 700): Promise<Uint8Array | null> {
-    if (!FONT_ID.test(id)) throw new CertificatePdfError('assets.font_unavailable', 'font id');
-    return this.#read(`${CERTIFICATE_ASSETS_PREFIX}fonts/${id}/${weight}`);
-  }
-
-  defaultLogo(): Promise<Uint8Array | null> {
-    return this.#read(`${CERTIFICATE_ASSETS_PREFIX}brand/progineer-logo.png`);
-  }
-
-  async #read(key: string): Promise<Uint8Array | null> {
-    const object = await this.bucket.get(key);
-    return object ? new Uint8Array(await object.arrayBuffer()) : null;
-  }
-}
-
-/** The font format from the file's signature, or null when it is not a font file. */
-export function fontFormat(bytes: Uint8Array): { mime: string; format: string } | null {
-  const tag = String.fromCharCode(...bytes.subarray(0, 4));
-  if (tag === 'wOF2') return { mime: 'font/woff2', format: 'woff2' };
-  if (tag === 'wOFF') return { mime: 'font/woff', format: 'woff' };
-  if (tag === 'OTTO') return { mime: 'font/otf', format: 'opentype' };
-  if (tag === '\u0000\u0001\u0000\u0000' || tag === 'true') return { mime: 'font/ttf', format: 'truetype' };
-  return null;
-}
+export const BUNDLED_CERTIFICATE_ASSETS: CertificateAssetSource = {
+  font(id, weight) {
+    const files = byId.get(id)?.faces[weight];
+    return files && files.length > 0 ? files : null;
+  },
+  defaultLogoPngBase64: () => DEFAULT_LOGO_PNG_BASE64,
+};

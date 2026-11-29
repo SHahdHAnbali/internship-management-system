@@ -55,8 +55,11 @@ const LABELS: Record<string, LocalizedText> = {
   },
 };
 
-/** A trainee's value: shown as entered, its direction taken from its own text (C28). */
-const DYNAMIC: CSSProperties = { unicodeBidi: 'plaintext' };
+/**
+ * A trainee's value: shown as entered, its direction taken from its own text (C28), and wrapped even inside a very long
+ * unbroken word, so nothing ever runs past the page (it is never cut or shortened).
+ */
+const DYNAMIC: CSSProperties = { unicodeBidi: 'plaintext', overflowWrap: 'anywhere' };
 
 export interface CertificateImages {
   /** Company logo URL (the default ProGineer logo, an uploaded one), or null for none. */

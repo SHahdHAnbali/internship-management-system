@@ -137,6 +137,25 @@ describe('CertificateView', () => {
     expect(paragraph.textContent).toBe(`“${comment}”`); // not truncated, line breaks kept
   });
 
+  it('wraps a very long unbroken word in any dynamic value instead of letting it run off the page', () => {
+    const word = 'x'.repeat(300);
+    render(
+      <CertificateView
+        settings={{ ...defaults(), language: 'en' }}
+        images={images}
+        data={arabicData({ trainerComment: word, traineeName: 'N'.repeat(120) })}
+      />,
+    );
+    const dynamic = [
+      ...screen.getByTestId('certificate').querySelectorAll<HTMLElement>('[data-dynamic]'),
+    ];
+    expect(dynamic).toHaveLength(6);
+    for (const element of dynamic) expect(element.style.overflowWrap).toBe('anywhere');
+    const comment = dynamic.find((e) => e.dataset['dynamic'] === 'trainerComment')!;
+    expect(comment.textContent).toBe(`“${word}”`); // whole
+    expect(comment.style.whiteSpace).toBe('pre-line');
+  });
+
   it('shows dynamic values as entered, each in its own direction, on a certificate of the other language (C28)', () => {
     render(
       <CertificateView

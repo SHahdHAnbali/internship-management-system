@@ -47,9 +47,8 @@ Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business
   `@ims/certificate-renderer`): same component, same styles, same fit-to-page function (serialized from
   `fit.ts`). The page adds only the A4 frame, the fonts as `data:` URIs, a content security policy that allows `data:`
   images and fonts and one script by its hash, and nothing from the network. React escapes every value.
-- `assets.ts`: fonts and the default logo from the private bucket under `certificate-assets/` (WOFF2/WOFF/TTF/OTF by
-  signature). **Uploading these files is an activation step** (the catalogue's SIL OFL fonts, weights 400 and 700, and
-  the ProGineer logo); a missing file fails with `assets.font_unavailable`/`assets.image_unavailable`.
+- `assets.ts`: the catalogue's fonts and the default logo, **bundled with the Worker** (Phase 2E, below): nothing is
+  read from R2 or the network for them. A font missing from the bundle fails with `assets.font_unavailable`.
 - `browserRun.ts`: the PDF quick action through the Workers `browser` binding (`quickAction('pdf', …)`, no API
   token). The binding is **not configured** yet: its return type and error behaviour are undocumented, so it is added
   and verified live at activation. 429 with "time limit" → `browser.quota_exhausted` (retry after the next UTC day);
@@ -67,6 +66,75 @@ no grade), each one A4 page with embedded fonts and a QR code that decodes; Brow
 options, 2 requests, both 200, 555 and 416 browser-ms, checked the same way. Measured CPU (Node, same engine): page
 about 2 ms and PDF check + hash about 2 ms when warm, about 20 ms on a cold first run; the Workers Free limit is 10 ms
 of CPU per invocation, so a cold invocation may exceed it: **to be measured in the Workers runtime at activation**.
+
+## Phase 2E: integration feasibility (2026-11-29; isolated, nothing activated)
+
+- **Binding contract** (the runtime's type definitions from `wrangler types`, compatibility date 2026-10-01, not the web
+  pages, which leave it undocumented): `quickAction(action: 'pdf', options: BrowserRunPDFOptions): Promise<Response>`;
+  200 `application/pdf`, or `BrowserRunErrorResponse` JSON with 400, 422, 429, 500 or 503; `X-Browser-Ms-Used` below 500.
+  The adapter's request type is checked (outside the repository) to be assignable to `BrowserRunPDFOptions`, and the
+  `BrowserRun` binding to the adapter's interface, without casts.
+- **`cacheTTL: 0`** is sent so Browser Run never caches a private PDF (the default caches 5 s). It is an option of the
+  binding's type, but the REST API refuses it in the body (400, code 7001 "Unrecognized key", live, 0 browser-ms): in
+  REST it is a query parameter. **First check at activation:** that the binding accepts it.
+- **CPU in workerd** (local runtime, synthetic Elegant certificate with 600 KB of fonts, 1 ms timer resolution): first
+  render in an isolate 17–18 ms, then 1–2 ms; request body 1 ms; PDF check and SHA-256 under 1 ms; R2 store and verify
+  8–10 ms, mostly I/O wait. The cold first render can exceed the Free 10 ms CPU limit. A synchronous warm-up render at
+  module load (`warmUpCertificateRenderer`) moves it there (first real render 1–2 ms), but whether global-scope CPU
+  counts toward the per-request limit is not documented (startup has its own 1 s limit; "some built-in flexibility" for
+  infrequent overruns is documented, error 1102 otherwise): **to be measured on Cloudflare at activation.**
+- **R2 conditional write:** the S3 API documents `If-None-Match: *` on PutObject as atomic (412 when the key exists);
+  the Workers binding's `onlyIf` with that header is not documented: honoured by the local runtime, **not verified on
+  Cloudflare** (it needs an account bucket).
+
+## Phase 2E.2: CPU on Workers Free (2026-11-29; isolated live tests, temporary resources deleted)
+
+Measured with `wrangler tail` (`cpuTime` per invocation) on temporary Workers, synthetic data. Baseline (Phase 2E.1): page
+build 15 ms cold, 6–8 ms warm; full pipeline 12–15 ms. Causes: reading every font face from R2 and base64-encoding it
+on each request, embedding unused faces (a 620 KB page handed to Browser Run), and compiling the renderer on the first
+request.
+
+Implemented in `html.ts` (pixel-identical output: 15 locally rendered cases, 0 differing pixels):
+
+- Only the faces the certificate draws: headings bold only (title and name are weight 700), body text regular and
+  bold. Page size: Elegant 637 → 436 KB, Classic 498 → 380 KB.
+- A per-isolate cache of the public, immutable static assets: each finished `@font-face` rule, the default logo's data
+  URI and the script hash. Never the trainee's data, the uploaded logo or a signature; a missing font is never cached.
+
+Live results: warm isolate, full pipeline **6 ms** (page 1–2 ms); fresh isolate with fonts read from R2, first request
+**13 ms** (the font reads); with the font files bundled into the Worker and decoded at module load (startup, which the
+live tests show is not charged to the request), first request on a fresh isolate **8 ms** (Classic, English, portrait)
+and **7 ms** (Elegant, after a page build). A split into several invocations was therefore not needed. The Browser Run
+rate limit (one request per 10 s, counted from the end of the previous one) applies to the binding too: a second request
+got 429, mapped to `browser.rate_limited` (retry after 10 s), with nothing stored.
+
+## Phase 2E finalization (2026-11-29; implemented, not activated, nothing deployed)
+
+- **Bundled font catalogue.** `backend-workers/scripts/generate-certificate-fonts.mjs` writes
+  `src/features/certificates/pdf/bundled/`: one module per catalogue font (all 18 ids of `ENGLISH_FONTS` and
+  `ARABIC_FONTS`, which the script checks), weights 400 and 700, WOFF2 from Google Fonts with each subset's
+  `unicode-range` (English fonts `latin` + `latin-ext`, Arabic fonts `arabic`; Latin text in an Arabic certificate is
+  drawn by the English font of the pair); `licenses/<id>-OFL.txt`, each family's license from github.com/google/fonts
+  (all SIL Open Font License 1.1, which allows embedding and redistribution with the license); and the default logo.
+  The script writes nothing unless every file is WOFF2 and every license is the OFL 1.1. Size: 2.08 MiB of base64.
+- **Page building** (`html.ts`): one `@font-face` rule per subset file of the faces used, cached per isolate with the
+  default logo and the script hash; a warm-up render of the default design at module load. The R2 font reader is gone.
+- **Bundle and startup** (`wrangler deploy --dry-run` on an entry with the PDF pipeline, never deployed): 2,894 KiB
+  (gzip 1,800 KiB) against the 64 MiB limit (Workers documentation: uncompressed size only, no compressed limit).
+  Local startup profile (`wrangler check startup`, warm-up included): 32–82 ms against the 1 s limit. The production
+  bundle (`ims-api`) does not include the pipeline yet (nothing imports it): 1,002 KiB, unchanged.
+- **CPU:** measured live in Phase 2E.2 with 10 bundled faces (7–8 ms first request, 6 ms warm). With the whole catalogue
+  bundled the request work is the same (only the used faces are embedded), but **this build is not measured live**:
+  to be confirmed at activation. Risks: the 10 ms margin is about 2 ms; the Browser Run rate limit (one request per
+  10 s) means bulk issuance must be spaced; a fresh isolate pays the startup (not the request) for decoding.
+- **Long unbroken values:** the six dynamic values (name, university, field, mentor, grade, comment) wrap with
+  `overflow-wrap: anywhere` (`pre-line` and `unicode-bidi: plaintext` kept; the 300-character comment is never cut).
+- **Local visual matrix** (real Chrome, synthetic data, bundled fonts): 35 cases (3 designs × 2 orientations ×
+  2 languages with typical and long values and 300-character comments; no grade; mixed-language values; 80-character
+  unbroken words): every case one A4 page, nothing outside the page or clipped, no dynamic value overflowing; the 15
+  approved cases pixel-identical to the approved renders. QR at 150 dpi decodes in 34 of 35 full pages; the exception
+  (Modern, landscape, English, 80-character words and a URL as the university) is scaled to 0.78 and its QR (13 mm)
+  decodes only from a crop of the QR area. This extreme case is a known limitation, not changed by a new design rule.
 
 ## Designed, not implemented: Preparing → Valid (PDF phase)
 
