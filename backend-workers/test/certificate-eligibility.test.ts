@@ -288,6 +288,7 @@ describe('certificate assessment (database)', () => {
     const result = await assess(t.applicationId);
     expect(result).toEqual({
       applicationId: t.applicationId,
+      evaluationId: expect.any(String),
       eligibility: { eligible: true, reasons: [], grade: 'VeryGood', commentOnly: false },
       readiness: { ready: true, missing: [] },
     });

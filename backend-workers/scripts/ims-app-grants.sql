@@ -109,5 +109,15 @@ GRANT INSERT (id, reminder_id, level, attempted_at, primary_recipient_id, primar
     ON evaluation_reminder_attempts TO ims_app;
 GRANT UPDATE (outcome, hr_copy_outcome, completed_at) ON evaluation_reminder_attempts TO ims_app;
 
+-- Certificates Phase 2B (AD-75 C1–C4; migration CertificatePreparation): the certificate record, prepared automatically.
+-- Read access, and column-level writes only (never DELETE or TRUNCATE). A record is created Preparing for an eligible
+-- training with its submitted final evaluation (the database guard checks both); afterwards only the latest eligibility,
+-- the missing item identifiers and the update time change. The status is not updatable: the Worker cannot issue (or
+-- otherwise change the state of) a certificate until a later phase grants it.
+GRANT SELECT ON certificates TO ims_app;
+GRANT INSERT (id, application_id, evaluation_id, status, eligible, missing_items, created_at, updated_at)
+    ON certificates TO ims_app;
+GRANT UPDATE (eligible, missing_items, updated_at) ON certificates TO ims_app;
+
 -- Only the schema owner sets up audit protection on a table.
 REVOKE EXECUTE ON FUNCTION ims_protect_table(regclass) FROM PUBLIC;

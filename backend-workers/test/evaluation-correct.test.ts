@@ -441,11 +441,13 @@ describe('final evaluation correction (S2.4): successful corrections through HTT
         [s.applicationId],
       ),
     );
-    // The real audit: the record, the changed score, and one evaluations UPDATE (comment, counter and time in one statement).
+    // The real audit: the record, the changed score, and one evaluations UPDATE (comment, counter and time in one statement);
+    // the grade went from Pass to Good, so the certificate record is prepared in the same transaction (Phase 2B, C42).
     expect(audit.rows.map((r) => `${r.table_name}:${r.operation}`)).toEqual([
       'evaluation_corrections:INSERT',
       'evaluation_scores:UPDATE',
       'evaluations:UPDATE',
+      'certificates:INSERT',
     ]);
     expect(new Set(audit.rows.map((r) => `${r.actor_type}:${r.actor_id}`))).toEqual(
       new Set([`Staff:${s.mentor.user.id}`]),

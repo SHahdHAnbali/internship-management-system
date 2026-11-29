@@ -256,8 +256,11 @@ no training status or status transition. **Status: decided, not implemented, not
 AD-43 (R09) is in production unchanged; nothing below is built. *Implementation status (2026-11-29):* Certificates
 Phase 1 (committed; not deployed: production still runs the AD-43 editor) implements the inline template editor (C5), the
 mentor's name always shown in the template (C7) and the Arabic-or-English template language without a bilingual option
-(C25, C27 for the template only); see [certificate-template.md](certificate-template.md). Every other decision below
-is still not built.
+(C25, C27 for the template only); see [certificate-template.md](certificate-template.md). Phase 2A (committed) adds the
+300-character comment limit and the eligibility and readiness rules. Phase 2B (committed, not deployed; migration
+`CertificatePreparation` local, not applied on Neon) creates the certificate record `Preparing` automatically when a
+submission or a correction before issuance makes a training eligible (C1–C4, C42), with the missing item identifiers;
+nothing is issued, generated, stored or sent. Every other decision below is still not built.
 
 **Eligibility and issuance**
 

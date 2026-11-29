@@ -1,3 +1,4 @@
+import { prepareCertificate } from '../certificates/preparation';
 import { sqlState, type Queryable } from '../../db';
 import { ConcurrencyError, StateConflictError } from '../../domain/errors';
 import { correctionDiff, type CorrectionInput, hasChanges } from '../../domain/evaluation';
@@ -175,6 +176,10 @@ export async function correctEvaluation(
       [evaluationId, input.comment, input.hiringRecommendation, now],
     );
     if (updated.rowCount !== 1) throw new Error('The corrected evaluation could not be updated.');
+
+    // Certificates Phase 2B: a correction before issuance can make the training eligible (C42) or change its data; the
+    // certificate record follows in the same transaction (never issued).
+    await prepareCertificate(tx, applicationId, now);
     return training;
   } catch (error) {
     throw correctionRefusal(error);

@@ -12,6 +12,7 @@ const BUSINESS_TABLES = [
   'assignment_transfers',
   'assignments',
   'certificate_templates',
+  'certificates',
   'contact_logs',
   'employees',
   'evaluation_corrections',
@@ -116,6 +117,18 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
   ],
   // R28 (AD-74): the anchor and identity never change, the due level and the last success never decrease; an attempt is
   // completed once and its recipients never change (migration EvaluationReminders).
+  // Certificates Phase 2B: created only for an eligible training with its own submitted evaluation; the training,
+  // evaluation and creation time never change (migration CertificatePreparation).
+  certificates: [
+    {
+      name: 'certificates_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_certificates_guard',
+    },
+  ],
   evaluation_reminders: [
     {
       name: 'evaluation_reminders_guard',

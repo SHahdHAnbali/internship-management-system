@@ -1226,3 +1226,58 @@ VALUES ('20261124195830_EvaluationReminders', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+CREATE TABLE certificates (
+    id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    evaluation_id uuid NOT NULL,
+    status character varying(32) NOT NULL,
+    eligible boolean NOT NULL,
+    missing_items text[] NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_certificates PRIMARY KEY (id),
+    CONSTRAINT ck_certificates_missing_items CHECK (missing_items <@ ARRAY['traineeName', 'university', 'field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName', 'grade', 'mentorComment']::text[]),
+    CONSTRAINT ck_certificates_status CHECK (status IN ('Preparing')),
+    CONSTRAINT fk_certificates_evaluations_evaluation_id FOREIGN KEY (evaluation_id) REFERENCES evaluations (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_certificates_training_applications_application_id FOREIGN KEY (application_id) REFERENCES training_applications (id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX ux_certificates_application_id ON certificates (application_id);
+
+CREATE UNIQUE INDEX ux_certificates_evaluation_id ON certificates (evaluation_id);
+
+CREATE FUNCTION ims_certificates_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        -- Created only for an eligible training (C1–C3), with that training's own submitted evaluation.
+        IF NOT NEW.eligible THEN
+            RAISE EXCEPTION 'A certificate is created only for an eligible training.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_created_eligible';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM evaluations e
+                        WHERE e.id = NEW.evaluation_id AND e.application_id = NEW.application_id
+                          AND e.status = 'Submitted') THEN
+            RAISE EXCEPTION 'A certificate belongs to its training''s submitted final evaluation.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_submitted_evaluation';
+        END IF;
+    ELSIF NEW.id IS DISTINCT FROM OLD.id OR NEW.application_id IS DISTINCT FROM OLD.application_id
+          OR NEW.evaluation_id IS DISTINCT FROM OLD.evaluation_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        -- Permanent: the certificate keeps its training, evaluation and creation time (C10: same id).
+        RAISE EXCEPTION 'A certificate''s training, evaluation and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_identity_immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER certificates_guard BEFORE INSERT OR UPDATE ON certificates
+    FOR EACH ROW EXECUTE FUNCTION ims_certificates_guard();
+
+SELECT ims_protect_table('certificates');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261129144711_CertificatePreparation', '10.0.13');
+
+COMMIT;
+

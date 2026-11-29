@@ -18,6 +18,8 @@ import {
  */
 export interface CertificateAssessment {
   applicationId: string;
+  /** The training's final evaluation (any status), or null when none was started. */
+  evaluationId: string | null;
   eligibility: Eligibility;
   readiness: Readiness;
 }
@@ -32,6 +34,7 @@ interface Row {
   end_date: string | null;
   final_assignment_status: string | null;
   final_mentor_name: string | null;
+  evaluation_id: string | null;
   evaluation_status: 'Draft' | 'Submitted' | null;
   mentor_comment: string | null;
   score_sum: number;
@@ -45,7 +48,7 @@ export async function assessCertificate(q: Queryable, applicationId: string): Pr
             a.hours AS agreed_hours,
             (SELECT min(p.start_date) FROM assignments p WHERE p.application_id = a.id)::text AS start_date,
             s.end_date::text AS end_date, s.status AS final_assignment_status, m.full_name AS final_mentor_name,
-            ev.status AS evaluation_status,
+            ev.id AS evaluation_id, ev.status AS evaluation_status,
             CASE WHEN ev.status = 'Submitted' THEN ev.comment END AS mentor_comment,
             coalesce(sc.total, 0) AS score_sum, coalesce(sc.scored, 0) AS score_count
        FROM training_applications a
@@ -83,5 +86,10 @@ export async function assessCertificate(q: Queryable, applicationId: string): Pr
     finalMentorName: row.final_mentor_name,
     mentorComment: row.mentor_comment,
   };
-  return { applicationId, eligibility, readiness: certificateReadiness(facts, eligibility) };
+  return {
+    applicationId,
+    evaluationId: row.evaluation_id,
+    eligibility,
+    readiness: certificateReadiness(facts, eligibility),
+  };
 }

@@ -47,6 +47,8 @@ public interface IAppDbContext
 
     DbSet<CertificateTemplate> CertificateTemplates { get; }
 
+    DbSet<Certificate> Certificates { get; }
+
     DbSet<UserSession> UserSessions { get; }
 
     DbSet<TrainingApplication> TrainingApplications { get; }

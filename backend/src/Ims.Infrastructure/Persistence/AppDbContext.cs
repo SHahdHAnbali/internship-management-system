@@ -44,6 +44,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<CertificateTemplate> CertificateTemplates => Set<CertificateTemplate>();
 
+    public DbSet<Certificate> Certificates => Set<Certificate>();
+
     public DbSet<UserSession> UserSessions => Set<UserSession>();
 
     public DbSet<TrainingApplication> TrainingApplications => Set<TrainingApplication>();

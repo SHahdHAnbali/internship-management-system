@@ -1,3 +1,4 @@
+import { prepareCertificate } from '../certificates/preparation';
 import { sqlState, type Queryable } from '../../db';
 import { ConcurrencyError, StateConflictError } from '../../domain/errors';
 import {
@@ -115,6 +116,9 @@ export async function submitEvaluation(
       [evaluation.id, submitterId, now],
     );
     if (submitted.rowCount !== 1) throw new Error('The evaluation could not be marked as submitted.');
+
+    // Certificates Phase 2B: an eligible training's certificate is prepared in the same transaction (never issued).
+    await prepareCertificate(tx, training.application_id, now);
   } catch (error) {
     // A database guard that means "submitted" becomes the same 409; any other guard or error stays an error (500).
     const constraint = (error as { constraint?: string } | null)?.constraint;
