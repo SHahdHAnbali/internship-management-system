@@ -3,7 +3,8 @@ import { Link } from 'react-router';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { openFileLink } from '../../lib/fileLinks';
-import type { MyApplication } from './models';
+import { CertificatePanel } from './CertificatePanel';
+import type { MyApplication, MyCertificate } from './models';
 import { traineeApi } from './traineeApi';
 
 /**
@@ -15,9 +16,19 @@ export function TraineeHome() {
   const toast = useToast();
   const [applications, setApplications] = useState<MyApplication[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [certificates, setCertificates] = useState<MyCertificate[]>([]);
 
   useEffect(() => {
-    traineeApi.applications().then(setApplications, () => setFailed(true));
+    traineeApi.applications().then(
+      (list) => {
+        setApplications(list);
+        // Certificates exist only for accepted trainings; the board works without them if they cannot be read.
+        if (list.some((a) => a.status === 'Accepted')) {
+          traineeApi.certificates().then(setCertificates, () => undefined);
+        }
+      },
+      () => setFailed(true),
+    );
   }, []);
 
   const date = (value: string) => new Date(value).toLocaleDateString(language);
@@ -95,6 +106,11 @@ export function TraineeHome() {
                     </dl>
                   </div>
                 )}
+                {certificates
+                  .filter((c) => c.applicationId === a.id)
+                  .map((c) => (
+                    <CertificatePanel key={c.id} certificate={c} />
+                  ))}
                 {a.attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {a.attachments.map((file) => (

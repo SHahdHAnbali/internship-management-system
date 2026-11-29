@@ -136,3 +136,8 @@ GRANT INSERT (id, certificate_id, storage_key, status, created_at) ON certificat
 GRANT UPDATE (status, reason, pdf_sha256, pdf_size_bytes, resolved_at) ON certificate_pdf_attempts TO ims_app;
 REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
     FROM ims_app;
+-- Certificates Phase 2G (AD-75 C10–C12, C50, C63; migration CertificateVisibility; local only): the trainee's own
+-- Private ⇄ Public switch. Still no UPDATE on `visibility` (or any column of an issued certificate): only through
+-- ims_set_certificate_visibility (SECURITY DEFINER, EXECUTE revoked from PUBLIC by the migration), which changes nothing
+-- unless the given trainee owns the Valid certificate. The Worker passes the signed-in trainee's own id only.
+GRANT EXECUTE ON FUNCTION ims_set_certificate_visibility(uuid, uuid, text, timestamptz) TO ims_app;

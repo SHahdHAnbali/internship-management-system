@@ -44,3 +44,17 @@ export interface MyApplication {
 }
 
 export type VerbalGrade = 'Excellent' | 'VeryGood' | 'Good' | 'Pass' | 'Poor';
+
+/**
+ * One of the trainee's own issued certificates (Certificates Phase 2G, `GET /api/trainee/certificates`): identifiers,
+ * its public verification code and URL, the trainee's visibility choice and the issue date. Its content is the PDF.
+ */
+export interface MyCertificate {
+  id: string;
+  applicationId: string;
+  code: string;
+  url: string;
+  visibility: 'Private' | 'Public';
+  issuedAt: string;
+  language: 'ar' | 'en';
+}

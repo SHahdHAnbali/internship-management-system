@@ -1,4 +1,5 @@
 import qrcode from 'qrcode-generator';
+import { VERIFICATION_CODE_LENGTH, verificationUrl } from '../../../domain/verificationCode';
 
 /**
  * Certificates Phase 2F: the certificate's verification code and its QR code (AD-8, AD-75 C13; owner decision C79). The
@@ -14,13 +15,16 @@ import qrcode from 'qrcode-generator';
  * - The QR code encodes exactly the approved public URL `https://progineer-ims.pages.dev/c/:code` (60 bytes: version 4,
  *   error correction M, 33 modules, the same size as before C79).
  */
-export const VERIFICATION_URL_BASE = 'https://progineer-ims.pages.dev/c/';
+export {
+  isVerificationCode,
+  VERIFICATION_CODE_LENGTH,
+  VERIFICATION_CODE_PATTERN,
+  VERIFICATION_URL_BASE,
+  verificationUrl,
+} from '../../../domain/verificationCode';
 /** Random bytes per code (128 bits, C79). */
 export const VERIFICATION_CODE_RANDOM_BYTES = 16;
-export const VERIFICATION_CODE_LENGTH = 26;
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-/** The canonical form: 26 Crockford Base32 characters encoding a 128-bit number. */
-export const VERIFICATION_CODE_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
 /** `random`: the CSPRNG, replaceable in tests only. */
 export function newVerificationCode(
@@ -36,15 +40,6 @@ export function newVerificationCode(
     value >>= 5n;
   }
   return chars.join('');
-}
-
-export function isVerificationCode(value: unknown): value is string {
-  return typeof value === 'string' && VERIFICATION_CODE_PATTERN.test(value);
-}
-
-export function verificationUrl(code: string): string {
-  if (!isVerificationCode(code)) throw new Error('invalid verification code');
-  return `${VERIFICATION_URL_BASE}${code}`;
 }
 
 /** The QR code of the certificate's verification URL, as its module matrix (`modules[y][x]`, dark = true). */

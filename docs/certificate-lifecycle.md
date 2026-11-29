@@ -149,7 +149,7 @@ schema: migration `CertificateIssuance` (local only, **not applied on Neon**); g
 id, a person, a date or a counter; assigned once before the first PDF because its QR code is printed on it, then
 immutable, so corrections and reactivation keep it) and the issuance columns, all
 NULL while Preparing and all set together at issuance (CHECK `ck_certificates_issuance`): `language` (frozen, C27),
-`visibility` (`Private` only: issuance never publishes, C10), `template_settings` (the design the PDF was rendered with,
+`visibility` (`Private` at issuance: issuance never publishes, C10; Phase 2G adds `Public`, set by the trainee only), `template_settings` (the design the PDF was rendered with,
 C15), `template_logo_sha256` (the uploaded logo, by hash), `final_assignment_id` (the final mentor's assignment, AD-65),
 `pdf_storage_key` (unique, must be `certificates/<this id>/<uuid>.pdf`), `pdf_sha256`, `pdf_size_bytes` (1 KB–20 MB),
 `issued_at`. Still no names, grade or comment: those are only in the PDF. New table `certificate_pdf_attempts`: one row
@@ -257,6 +257,83 @@ whose CPU is not measured; one Quick Action per 10 s; extreme
 unbroken long words can shrink the QR code (about 13 mm at 0.78 scale) below reliable decoding at 150 dpi. Free-tier
 compatibility of the complete issuance is therefore **not** claimed; it is to be measured at activation.
 
+## Phase 2G: public verification, visibility and PDF access (implemented and tested locally; not deployed)
+
+Code: `backend-workers/src/features/certificates/access.ts` (routes), `src/domain/verificationCode.ts` (code format);
+frontend `features/public/CertificateVerificationPage.tsx` (`/c/:code`) and `features/trainee/CertificatePanel.tsx`;
+migration `CertificateVisibility` (local only, **not applied on Neon**). The issuance stays disabled, so no certificate
+is Valid anywhere yet: these routes have nothing to show until it is activated.
+
+**Privacy-response matrix** (`GET /api/public/certificate-verification?code=…` and `…/pdf?code=…[&download=1]`;
+anonymous, and exactly the same for a signed-in Admin, HR, mentor or another trainee: nobody overrides the trainee):
+
+| Certificate | Verification | PDF |
+|---|---|---|
+| Valid + Public | `valid`: code, verification URL, issue date, language | the current PDF only |
+| Invalid + Public (*no such state yet*, see below) | `invalid`: code only | 404 |
+| Private (any state), Preparing, unknown or malformed code | `{ "state": "unavailable" }`: identical body, status (200) and every header (tested) | 404, identical |
+
+No answer contains the trainee's name, university, training, grade, comment, a storage key, a hash or a record id: the
+certificate's content is its PDF, so the electronic page and the PDF can never disagree (nothing is read from source
+records that may have changed after issuance). The code is case-insensitive (Crockford Base32) and never expires (C59).
+
+**Trainee visibility (C10–C12, C50, C63).** `GET /api/trainee/certificates` (the signed-in trainee's own Valid
+certificates: ids, code, URL, visibility, issue date, language), `PUT /api/trainee/certificates/:id/visibility`
+(`Private` or `Public`, reversible; repeating the current value changes nothing), `GET /api/trainee/certificates/:id/pdf`
+(the owner's PDF, Private or Public). Trainee role only (staff 403); another trainee's or an unissued certificate gets the
+same 404 as an unknown one. In the database the change goes only through `ims_set_certificate_visibility`
+(SECURITY DEFINER, fixed search path, EXECUTE for `ims_app` only, not `ims_issuer` or PUBLIC): it changes nothing unless
+the given trainee owns the Valid certificate, requires that trainee as the audit actor (audit correctness; the Worker
+passes the session's trainee id, so a compromised `ims_app` could still act for any trainee, as it can for every other
+trainee action), and writes only `visibility` and `updated_at`. The trainee id it receives comes only from the session (the
+route never reads an id, role or owner from the body, query or headers: the body accepts `visibility` alone and any other
+property is refused; tested with forged ids in all three, forged/expired/revoked sessions and staff roles). PostgreSQL does
+not authenticate that id independently: `ims_app` is the shared application trust boundary. The guard still freezes an issued certificate: inside
+that function, every other column (status, code, PDF, design, language, issuance data) must stay identical, even with
+the function's transaction setting set by hand (tested). Audit: one row per change, actor the trainee, columns
+`visibility` and `updated_at` only; hidden from the Admin viewer like every certificate row.
+
+**PDF access.** Authorization first, then R2: the key always comes from the record (never from the request), so earlier
+or unreferenced objects are unreachable; the stored object must still have the recorded size and R2's SHA-256 checksum,
+otherwise 503 `certificate.pdf_unavailable` and nothing is sent. Headers: `application/pdf`, `inline` or `attachment` with
+the fixed name `certificate-<code>.pdf` (no personal data), a sandboxing CSP, `nosniff`, `no-referrer`, no
+`ETag`/`Last-Modified`. No signed URLs: the visibility is checked again on every request, so Public → Private stops the
+next view or download at once (C63). IMS cannot recall copies that browsers or third parties already saved.
+
+**Caching (final security review).** Every response under `/api/public/certificate-verification` and
+`/api/trainee/certificates`, success or denial (401, 403, 404, 405, 400, 503 and unexpected errors included), carries
+`Cache-Control: private, no-store, max-age=0`, `CDN-Cache-Control: no-store`, `Cloudflare-CDN-Cache-Control: no-store`
+(RFC 9213), `Pragma: no-cache` and `Expires: 0`, set by the outermost middleware (`certificateNoStore`), so no other layer
+can weaken them (tested for every outcome; a test without the middleware fails). Today nothing in front of the Worker
+caches it: the Worker has no route or `workers.dev` URL and is reached only through the Pages Function's service binding
+(`frontend/functions/api/[[path]].ts`, which returns the response unchanged), Pages Functions responses are not cached by
+Cloudflare unless the code uses the Cache API (it does not), and `_headers` applies only to the static site (the `/c/:code`
+page itself holds no certificate data). Origin headers do not bind a Cloudflare Cache Rule configured to ignore them:
+**at deployment, verify that no Cache Rule or custom-domain caching applies to `/api/*`** (read-only; nothing was
+changed or checked live in this phase).
+
+**Invalid (C16–C17, C64–C65): contract only, inactive.** The database has no Invalid state (a later, separately authorized
+revocation migration; see *Future revocation…* below). The public contract and page already handle it: a Public,
+Invalid certificate answers `invalid` (code only, no PDF, no valid-looking content); a Private one stays `unavailable`
+(C16: revocation does not override C11). What an Invalid page may show beyond its status is not decided; it shows the
+status and code only.
+
+**Social previews.** None is generated. The site has no Open Graph tags, so a shared `/c/:code` link shows no
+certificate image (nothing for a Private or Invalid one). The approved preview of the actual certificate for a Public,
+Valid one needs a server-rendered `/c/:code` (a Pages Function) and an image of the certificate (Browser Run screenshot
+or similar, within the Free limits); neither exists, so it is activation work. Previews already cached by third parties
+(e.g. LinkedIn) are outside IMS's control.
+
+**Frontend.** `/c/:code` (public, signed in or not): loading, valid (status, code, date, language, "view PDF" and
+"download PDF" links; the PDF is linked, not embedded, because the site CSP allows no frames or objects), invalid,
+unavailable (one neutral message), error with retry; Arabic and English, `aria-live` status, the code shown
+left-to-right. The trainee's card of an accepted training shows its issued certificate: issue date, Private/Public
+badge, the visibility switch (`role="switch"`) with what each choice means, the PDF and the verification page.
+
+**Activation requirements** (none done): apply migrations `CertificateIssuance` and `CertificateVisibility` and the grants
+on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
+above; the per-certificate social preview; the Admin audit entry for publication (C23).
+
 ## Future revocation, correction and reactivation (C16–C19): compatibility review (Phase 2F.1; nothing implemented)
 
 What the later lifecycle needs and how the current schema relates to it. No Invalid state, revocation, correction or
@@ -267,7 +344,7 @@ reactivation entry point exists; none is activated.
 | Valid → Invalid by the responsible HR, with a mandatory reason | `ck_certificates_status` allows Preparing and Valid only; guard `certificates_valid_immutable` freezes an issued record, also for the owner (tested) | add `Invalid` to the status CHECK and to `ck_certificates_issuance` (Invalid keeps every issuance column); a revocation record table (reason, HR, time; insert-only) or columns; a SECURITY DEFINER function as the only way to Invalid, called by an HR-authorized path; replace the guard so that only that function changes the status |
 | Invalid kept on record | records are never deleted (protection triggers) | — |
 | Corrections while Invalid; a new PDF version | attempts are created only for a Preparing record (`certificate_pdf_attempts_certificate_preparing`); the certificate holds one current PDF (key, hash, size) | allow attempts for an Invalid record (with a purpose, e.g. issuance or correction); the correction function moves the current PDF columns to the new verified object; which design a corrected PDF uses is open (Deferred 2) |
-| Historical PDF versions kept privately | every key ever written is in `certificate_pdf_attempts`, resolved rows immutable, objects never deleted or overwritten (unique keys, `If-None-Match: *`) | — (a later download route serves only the certificate's current key while Valid, C17) |
+| Historical PDF versions kept privately | every key ever written is in `certificate_pdf_attempts`, resolved rows immutable, objects never deleted or overwritten (unique keys, `If-None-Match: *`); the Phase 2G routes serve only the certificate's current key, only while Valid (C17) | — |
 | Reactivation keeps the code and QR | the code is set once and immutable (guard; unique index); the QR code is derived from it only (tested) | a reactivation function Invalid → Valid |
 | Current responsible HR manages; Private content stays hidden from HR/Admin | no management path exists; the certificate tables are hidden from the Admin audit viewer | the C24 boundary for corrections (Deferred 5) |
 

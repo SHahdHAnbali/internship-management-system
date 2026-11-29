@@ -1,0 +1,748 @@
+import { env } from 'cloudflare:workers';
+import pg from 'pg';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Queryable } from '../src/db';
+import { DEFAULT_CERTIFICATE_SETTINGS } from '../src/domain/certificateTemplate';
+import { calendarDate } from '../src/domain/training';
+import { CERTIFICATE_NO_STORE, publicState } from '../src/features/certificates/access';
+import { newVerificationCode } from '../src/features/certificates/issuance/verification';
+import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
+import { prepareCertificate } from '../src/features/certificates/preparation';
+import { signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
+import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
+import { newField, seedAssignment, submitApplication } from './seed';
+
+/**
+ * Certificates Phase 2G: public verification, the trainee's Private ⇄ Public switch and PDF access, on a database of
+ * its own with synthetic people only. Certificates are issued through the database path of the issuance (Phase 2F):
+ * the claim as ims_app, a synthetic PDF stored in the test runtime's local R2 bucket (never Production) with its
+ * checksum, and ims_issue_certificate as ims_issuer. The renderer itself is tested in the Phase 2D–2F files. Every privacy rule is checked through the API, and the
+ * database protections as the real least-privilege roles.
+ */
+let isolated: IsolatedDatabase;
+let api: TestApi;
+let admin: { client: TestClient; user: { id: string } };
+const bucket = (env as unknown as { FILES: R2Bucket }).FILES;
+const VERIFY = '/api/public/certificate-verification';
+
+beforeAll(async () => {
+  isolated = await createIsolatedDatabase();
+  api = isolated.api();
+  admin = await signInStaff(api, 'Admin');
+});
+
+const owner = <T>(work: (c: pg.Client) => Promise<T>) => withDb(work, isolated.ownerUrl);
+const ownerWrite = (sql: string, params: unknown[] = []) =>
+  owner(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    await c.query(sql, params);
+    await c.query('COMMIT');
+  });
+async function attempt(url: string, sql: string, params: unknown[], actor: [string, string] = ['System', '']) {
+  try {
+    await withDb(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', $1, true), set_config('ims.actor_id', $2, true)", actor);
+      await c.query(sql, params);
+      await c.query('COMMIT');
+    }, url);
+    return 'accepted';
+  } catch (error) {
+    const e = error as { code?: string; constraint?: string };
+    return `${e.code}${e.constraint ? ` ${e.constraint}` : ''}`;
+  }
+}
+const today = () => calendarDate(new Date());
+const addDays = (date: string, days: number) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+interface Issued {
+  id: string;
+  applicationId: string;
+  code: string;
+  trainee: { client: TestClient; user: { id: string } };
+  mentor: { client: TestClient; user: { id: string } };
+  hr: { client: TestClient; user: { id: string } };
+}
+
+/** An eligible training with a submitted evaluation and its Preparing certificate (synthetic people). */
+async function prepared(name = 'Synthetic Trainee PRIVATE-NAME') {
+  const hr = await signInStaff(api, 'HR');
+  const mentor = await signInStaff(api, 'Employee');
+  const trainee = await signInTrainee(api);
+  const applicationId = await submitApplication(trainee.client, (await newField(admin.client)).id, name);
+  expect((await hr.client.post(`/api/hr/applications/${applicationId}/accept`)).status).toBe(200);
+  const assignmentId = await seedAssignment(
+    applicationId,
+    mentor.user.id,
+    addDays(today(), -30),
+    addDays(today(), 30),
+    'Active',
+    isolated.ownerUrl,
+  );
+  expect(
+    (await hr.client.post(`/api/hr/assignments/${assignmentId}/complete`, { endDate: today(), reason: 'Synthetic' }))
+      .status,
+  ).toBe(200);
+  await ownerWrite("UPDATE employees SET full_name = 'Synthetic Mentor' WHERE id = $1", [mentor.user.id]);
+  const evaluationId = crypto.randomUUID();
+  await owner(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    await c.query(
+      `INSERT INTO evaluations (id, application_id, assignment_id, status, comment, hiring_recommendation, version, created_at, updated_at)
+       VALUES ($1, $2, $3, 'Draft', 'PRIVATE-COMMENT synthetic', 'Yes', 1, now(), now())`,
+      [evaluationId, applicationId, assignmentId],
+    );
+    await c.query(
+      "UPDATE evaluations SET status = 'Submitted', submitted_by_id = $2, submitted_at = now() WHERE id = $1",
+      [evaluationId, mentor.user.id],
+    );
+    await c.query('COMMIT');
+  });
+  await withDb(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    expect(await prepareCertificate(c as unknown as Queryable, applicationId, new Date())).toBe('created');
+    await c.query('COMMIT');
+  }, isolated.appUrl);
+  return { applicationId, assignmentId, trainee, mentor, hr };
+}
+
+/** A small synthetic one-page PDF (its content does not matter here: access is what is tested). */
+const pdf = (marker: string) =>
+  new TextEncoder().encode(`%PDF-1.4\n% synthetic certificate ${marker}\n${'x'.repeat(2048)}\n%%EOF`);
+
+/** Issues a prepared certificate through the database path of the issuance, with its PDF in the local R2 bucket. */
+async function issueDirect(t: { applicationId: string; assignmentId: string }): Promise<string> {
+  const { rows } = await owner((c) =>
+    c.query<{ id: string }>('SELECT id FROM certificates WHERE application_id = $1', [t.applicationId]),
+  );
+  const id = rows[0]!.id;
+  const attemptId = crypto.randomUUID();
+  const key = `${CERTIFICATE_PDF_PREFIX}${id}/${crypto.randomUUID()}.pdf`;
+  const as = (url: string, work: (c: pg.Client) => Promise<unknown>) =>
+    withDb(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+      await work(c);
+      await c.query('COMMIT');
+    }, url);
+  await as(isolated.appUrl, async (c) => {
+    await c.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [id, newVerificationCode()]);
+    await c.query(
+      `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+       VALUES ($1, $2, $3, 'Pending', now())`,
+      [attemptId, id, key],
+    );
+  });
+  const bytes = pdf(id);
+  const sha256 = await sha256Hex(bytes);
+  await bucket.put(key, bytes, {
+    onlyIf: new Headers({ 'If-None-Match': '*' }),
+    sha256,
+    httpMetadata: { contentType: 'application/pdf' },
+    customMetadata: { certificateId: id, sha256 },
+  });
+  await as(isolated.issuerUrl, async (c) => {
+    const { rows: outcome } = await c.query<{ o: string }>(
+      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now()) AS o',
+      [id, attemptId, 'ar', JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS), t.assignmentId, sha256, bytes.length],
+    );
+    expect(outcome[0]!.o).toBe('issued');
+  });
+  return id;
+}
+async function issued(name?: string): Promise<Issued> {
+  const t = await prepared(name);
+  const id = await issueDirect(t);
+  const { rows } = await owner((c) =>
+    c.query<{ verification_code: string }>('SELECT verification_code FROM certificates WHERE id = $1', [id]),
+  );
+  return {
+    id,
+    applicationId: t.applicationId,
+    code: rows[0]!.verification_code,
+    trainee: t.trainee,
+    mentor: t.mentor,
+    hr: t.hr,
+  };
+}
+const record = (id: string) =>
+  owner((c) => c.query('SELECT * FROM certificates WHERE id = $1', [id])).then(
+    (r) => r.rows[0] as Record<string, unknown>,
+  );
+const setVisibility = (client: TestClient, id: string, visibility: unknown) =>
+  client.put(`/api/trainee/certificates/${id}/visibility`, { visibility });
+
+/** A response's status, body and privacy-relevant headers (the trace id, random per request, left out). */
+async function shape(response: Response) {
+  const text = await response.text();
+  let body: unknown = text;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    delete parsed['traceId'];
+    body = parsed;
+  } catch {
+    // not JSON
+  }
+  return {
+    status: response.status,
+    body,
+    cacheControl: response.headers.get('cache-control'),
+    contentType: response.headers.get('content-type'),
+    headers: Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie')),
+  };
+}
+
+describe('the privacy-response matrix (pure)', () => {
+  it('only Public certificates are visible; Valid shows, Invalid shows as Invalid, everything else is unavailable', () => {
+    expect(publicState(null)).toBe('unavailable');
+    for (const status of ['Preparing', 'Valid', 'Invalid', 'Unknown']) {
+      expect(publicState({ status, visibility: 'Private' })).toBe('unavailable');
+      expect(publicState({ status, visibility: null })).toBe('unavailable');
+    }
+    expect(publicState({ status: 'Valid', visibility: 'Public' })).toBe('valid');
+    expect(publicState({ status: 'Invalid', visibility: 'Public' })).toBe('invalid');
+    expect(publicState({ status: 'Preparing', visibility: 'Public' })).toBe('unavailable');
+  });
+});
+
+describe('public verification and PDF (API)', () => {
+  let a: Issued;
+  let other: Awaited<ReturnType<typeof signInTrainee>>;
+  beforeAll(async () => {
+    a = await issued();
+    other = await signInTrainee(api);
+  });
+
+  it('a new certificate is Private (C50): anonymous, staff and other trainees get the same answer as for an unknown code', async () => {
+    expect((await record(a.id))['visibility']).toBe('Private');
+    const anonymous = api.client();
+    const unknown = await shape(await anonymous.get(`${VERIFY}?code=${'0'.repeat(26)}`));
+    expect(unknown).toMatchObject({
+      status: 200,
+      body: { state: 'unavailable' },
+      cacheControl: 'private, no-store, max-age=0',
+      contentType: expect.stringContaining('application/json'),
+    });
+    for (const client of [anonymous, admin.client, a.hr.client, a.mentor.client, other.client]) {
+      expect(await shape(await client.get(`${VERIFY}?code=${a.code}`))).toEqual(unknown);
+    }
+    for (const code of ['', 'x', 'I'.repeat(26), `8${'Z'.repeat(25)}`, 'A'.repeat(200), `${a.code}0`]) {
+      expect(await shape(await anonymous.get(`${VERIFY}?code=${encodeURIComponent(code)}`))).toEqual(unknown);
+    }
+    expect(await shape(await anonymous.get(VERIFY))).toEqual(unknown);
+    // The PDF: the same 404 for a Private certificate and for an unknown code, for everyone.
+    const missing = await shape(await anonymous.get(`${VERIFY}/pdf?code=${'0'.repeat(26)}`));
+    expect(missing.status).toBe(404);
+    for (const client of [anonymous, admin.client, a.hr.client, a.mentor.client, other.client]) {
+      expect(await shape(await client.get(`${VERIFY}/pdf?code=${a.code}`))).toEqual(missing);
+    }
+  });
+
+  it('the owner reads their Private PDF; staff and other trainees cannot use the trainee routes', async () => {
+    const own = await a.trainee.client.get(`/api/trainee/certificates/${a.id}/pdf`);
+    expect(own.status).toBe(200);
+    const stored = (await record(a.id)) as { pdf_sha256: string; pdf_storage_key: string };
+    expect(await sha256Hex(new Uint8Array(await own.arrayBuffer()))).toBe(stored.pdf_sha256);
+    expect(own.headers.get('cache-control')).toBe('private, no-store, max-age=0');
+    for (const client of [admin.client, a.hr.client, a.mentor.client]) {
+      expect((await client.get(`/api/trainee/certificates/${a.id}/pdf`)).status).toBe(403);
+      expect((await client.get('/api/trainee/certificates')).status).toBe(403);
+      expect((await setVisibility(client, a.id, 'Public')).status).toBe(403);
+    }
+    // Another trainee: not listed, and the same 404 as for a certificate that does not exist.
+    expect(await (await other.client.get('/api/trainee/certificates')).json()).toEqual([]);
+    const none = await shape(await other.client.get(`/api/trainee/certificates/${crypto.randomUUID()}/pdf`));
+    expect(await shape(await other.client.get(`/api/trainee/certificates/${a.id}/pdf`))).toEqual(none);
+    expect(await shape(await setVisibility(other.client, a.id, 'Public'))).toEqual(
+      await shape(await setVisibility(other.client, crypto.randomUUID(), 'Public')),
+    );
+    expect((await record(a.id))['visibility']).toBe('Private');
+    expect((await api.client().get('/api/trainee/certificates')).status).toBe(401);
+  });
+
+  it('the owner lists their certificate: identifiers, code, URL, visibility and issue date only', async () => {
+    const list = (await (await a.trainee.client.get('/api/trainee/certificates')).json()) as Record<string, unknown>[];
+    expect(list).toEqual([
+      {
+        id: a.id,
+        applicationId: a.applicationId,
+        code: a.code,
+        url: `https://progineer-ims.pages.dev/c/${a.code}`,
+        visibility: 'Private',
+        issuedAt: expect.any(String),
+        language: 'ar',
+      },
+    ]);
+  });
+
+  it('Private → Public: anyone verifies it and gets the current PDF; nothing else of the certificate changes', async () => {
+    const before = await record(a.id);
+    const { rows: attemptsBefore } = await owner((c) =>
+      c.query('SELECT count(*)::int AS n FROM certificate_pdf_attempts'),
+    );
+    const response = await setVisibility(a.trainee.client, a.id, 'Public');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: a.id, visibility: 'Public' });
+    const after = await record(a.id);
+    expect({ ...after, visibility: before['visibility'], updated_at: before['updated_at'] }).toEqual(before);
+    expect(after['visibility']).toBe('Public');
+    const { rows: attemptsAfter } = await owner((c) =>
+      c.query('SELECT count(*)::int AS n FROM certificate_pdf_attempts'),
+    );
+    expect(attemptsAfter).toEqual(attemptsBefore); // nothing rendered or issued
+
+    for (const client of [api.client(), admin.client, a.hr.client, other.client]) {
+      const verification = await client.get(`${VERIFY}?code=${a.code}`);
+      expect(verification.status).toBe(200);
+      expect(verification.headers.get('cache-control')).toBe('private, no-store, max-age=0');
+      const body = (await verification.json()) as Record<string, unknown>;
+      expect(body).toEqual({
+        state: 'valid',
+        code: a.code,
+        url: `https://progineer-ims.pages.dev/c/${a.code}`,
+        issuedAt: (after['issued_at'] as Date).toISOString(),
+        language: 'ar',
+      });
+      expect(JSON.stringify(body)).not.toMatch(/PRIVATE|Synthetic|certificates\/|[0-9a-f]{64}/);
+    }
+    // Lower case is the same code (Crockford Base32 is case-insensitive).
+    expect(
+      ((await (await api.client().get(`${VERIFY}?code=${a.code.toLowerCase()}`)).json()) as { state: string }).state,
+    ).toBe('valid');
+
+    const inline = await api.client().get(`${VERIFY}/pdf?code=${a.code}`);
+    expect(inline.status).toBe(200);
+    expect(inline.headers.get('content-type')).toBe('application/pdf');
+    expect(inline.headers.get('content-disposition')).toBe(`inline; filename="certificate-${a.code}.pdf"`);
+    expect(inline.headers.get('cache-control')).toBe('private, no-store, max-age=0');
+    expect(inline.headers.get('cdn-cache-control')).toBe('no-store');
+    expect(inline.headers.get('pragma')).toBe('no-cache');
+    expect(inline.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(inline.headers.get('content-security-policy')).toMatch(/^sandbox;/);
+    expect(inline.headers.get('etag')).toBeNull();
+    expect(inline.headers.get('last-modified')).toBeNull();
+    expect(await sha256Hex(new Uint8Array(await inline.arrayBuffer()))).toBe(after['pdf_sha256']);
+    const download = await api.client().get(`${VERIFY}/pdf?code=${a.code}&download=1`);
+    expect(download.headers.get('content-disposition')).toBe(`attachment; filename="certificate-${a.code}.pdf"`);
+    await download.arrayBuffer();
+    // Repeating the same choice changes nothing.
+    expect((await setVisibility(a.trainee.client, a.id, 'Public')).status).toBe(200);
+    expect((await record(a.id))['updated_at']).toEqual(after['updated_at']);
+  });
+
+  it('only the current PDF: an earlier object under the same certificate can never be reached', async () => {
+    const current = (await record(a.id)) as { pdf_storage_key: string };
+    const earlierKey = `${CERTIFICATE_PDF_PREFIX}${a.id}/${crypto.randomUUID()}.pdf`;
+    const earlier = new TextEncoder().encode('%PDF-1.4 EARLIER-VERSION');
+    await bucket.put(earlierKey, earlier);
+    for (const query of [
+      `key=${encodeURIComponent(earlierKey)}`,
+      `version=1`,
+      `object=${encodeURIComponent(earlierKey)}`,
+    ]) {
+      const response = await api.client().get(`${VERIFY}/pdf?code=${a.code}&${query}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      expect(new TextDecoder().decode(bytes)).not.toContain('EARLIER-VERSION');
+    }
+    expect(current.pdf_storage_key).not.toBe(earlierKey);
+  });
+
+  it('Public → Private takes effect on the very next request (C63): nothing public remains', async () => {
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+    const anonymous = api.client();
+    expect(await (await anonymous.get(`${VERIFY}?code=${a.code}`)).json()).toEqual({ state: 'unavailable' });
+    expect((await anonymous.get(`${VERIFY}/pdf?code=${a.code}`)).status).toBe(404);
+    expect((await a.trainee.client.get(`/api/trainee/certificates/${a.id}/pdf`)).status).toBe(200); // still the owner's
+  });
+
+  it('a stored PDF that no longer matches the issued one is never served', async () => {
+    const b = await issued();
+    expect((await setVisibility(b.trainee.client, b.id, 'Public')).status).toBe(200);
+    const key = ((await record(b.id)) as { pdf_storage_key: string }).pdf_storage_key;
+    await bucket.put(key, new TextEncoder().encode('%PDF-1.4 TAMPERED'.padEnd(2048, ' ')));
+    const response = await api.client().get(`${VERIFY}/pdf?code=${b.code}`);
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain('TAMPERED');
+    expect((await b.trainee.client.get(`/api/trainee/certificates/${b.id}/pdf`)).status).toBe(503);
+  });
+
+  it('visibility values are validated; the request body cannot carry anything else', async () => {
+    for (const value of ['public', 'Hidden', '', null, 1]) {
+      expect((await setVisibility(a.trainee.client, a.id, value)).status).toBe(400);
+    }
+    const extra = await a.trainee.client.put(`/api/trainee/certificates/${a.id}/visibility`, {
+      visibility: 'Public',
+      status: 'Invalid',
+    });
+    expect(extra.status).toBe(400);
+    expect((await record(a.id))['visibility']).toBe('Private');
+  });
+});
+
+describe('Preparing certificates and the inactive Invalid state', () => {
+  it('a Preparing certificate is unavailable publicly and has no trainee action', async () => {
+    const t = await prepared();
+    const { rows } = await owner((c) =>
+      c.query<{ id: string }>('SELECT id FROM certificates WHERE application_id = $1', [t.applicationId]),
+    );
+    const id = rows[0]!.id;
+    expect(await (await t.trainee.client.get('/api/trainee/certificates')).json()).toEqual([]);
+    expect((await setVisibility(t.trainee.client, id, 'Public')).status).toBe(404);
+    expect((await t.trainee.client.get(`/api/trainee/certificates/${id}/pdf`)).status).toBe(404);
+    const after = await record(id);
+    expect(after).toMatchObject({ status: 'Preparing', visibility: null, verification_code: null });
+    // Issued afterwards: from then on it is listed (the Preparing state showed nothing).
+    await issueDirect(t);
+    expect(await (await t.trainee.client.get('/api/trainee/certificates')).json()).toHaveLength(1);
+  });
+
+  it('no certificate can be Invalid yet (a later, separately authorized phase): the state is refused, even for the owner', async () => {
+    const b = await issued();
+    expect(await attempt(isolated.ownerUrl, "UPDATE certificates SET status = 'Invalid' WHERE id = $1", [b.id])).toBe(
+      '23001 certificates_valid_immutable',
+    );
+    const { rows } = await owner((c) =>
+      c.query<{ def: string }>(
+        "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'ck_certificates_status'",
+      ),
+    );
+    expect(rows[0]!.def).not.toContain('Invalid');
+  });
+});
+
+describe('database protections of the visibility change', () => {
+  let a: Issued;
+  beforeAll(async () => {
+    a = await issued();
+  });
+  const call = 'SELECT ims_set_certificate_visibility($1, $2, $3, now()) AS o';
+
+  it('ims_app cannot write a visibility (or anything of an issued certificate) directly', async () => {
+    for (const sql of [
+      "UPDATE certificates SET visibility = 'Public' WHERE id = $1",
+      "UPDATE certificates SET status = 'Preparing' WHERE id = $1",
+    ]) {
+      expect(await attempt(isolated.appUrl, sql, [a.id], ['Trainee', a.trainee.user.id])).toBe('42501');
+    }
+    // The schema owner neither, outside the function; and not even with the function's flag set for another column.
+    expect(
+      await attempt(isolated.ownerUrl, "UPDATE certificates SET visibility = 'Public' WHERE id = $1", [a.id]),
+    ).toBe('23001 certificates_valid_immutable');
+    const withFlag = await owner(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+        await c.query("SELECT set_config('ims.certificate_visibility', $1::text, true)", [a.id]);
+        await c.query("UPDATE certificates SET visibility = 'Public', language = 'en' WHERE id = $1", [a.id]);
+        return 'accepted';
+      } catch (error) {
+        return (error as { constraint?: string }).constraint;
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+    expect(withFlag).toBe('certificates_valid_immutable');
+    expect((await record(a.id))['language']).toBe('ar');
+  });
+
+  it('the function: only for the owner trainee as actor, only Valid, never another column; ims_issuer cannot call it', async () => {
+    const owner_ = ['Trainee', a.trainee.user.id] as [string, string];
+    const someone = await signInTrainee(api);
+    // Another trainee (as themselves, or claiming the owner's id with their own actor): nothing changes.
+    expect(await attempt(isolated.appUrl, call, [a.id, someone.user.id, 'Public'], ['Trainee', someone.user.id])).toBe(
+      'accepted',
+    );
+    expect((await record(a.id))['visibility']).toBe('Private');
+    expect(
+      await attempt(isolated.appUrl, call, [a.id, a.trainee.user.id, 'Public'], ['Trainee', someone.user.id]),
+    ).toBe('42501 certificates_visibility_by_trainee');
+    for (const actor of [
+      ['Staff', admin.user.id],
+      ['System', ''],
+      ['Anonymous', ''],
+    ] as [string, string][]) {
+      expect(await attempt(isolated.appUrl, call, [a.id, a.trainee.user.id, 'Public'], actor)).toBe(
+        '42501 certificates_visibility_by_trainee',
+      );
+    }
+    expect(await attempt(isolated.appUrl, call, [a.id, a.trainee.user.id, 'Invalid'], owner_)).toBe(
+      '23001 certificates_visibility_values',
+    );
+    expect(await attempt(isolated.issuerUrl, call, [a.id, a.trainee.user.id, 'Public'], owner_)).toBe('42501');
+    const { rows } = await owner((c) =>
+      c.query(
+        `SELECT p.prosecdef AS secdef, p.proconfig AS config,
+                has_function_privilege('ims_app', p.oid, 'EXECUTE') AS app,
+                has_function_privilege('ims_issuer', p.oid, 'EXECUTE') AS issuer,
+                EXISTS (SELECT 1 FROM aclexplode(p.proacl) x WHERE x.grantee = 0) AS public
+           FROM pg_proc p WHERE p.proname = 'ims_set_certificate_visibility'`,
+      ),
+    );
+    expect(rows).toEqual([
+      { secdef: true, config: ['search_path=pg_catalog, public, pg_temp'], app: true, issuer: false, public: false },
+    ]);
+    // The owner as actor: changed, audited as that trainee, with the visibility and time only.
+    const before = await record(a.id);
+    expect(await attempt(isolated.appUrl, call, [a.id, a.trainee.user.id, 'Public'], owner_)).toBe('accepted');
+    const after = await record(a.id);
+    expect({ ...after, visibility: before['visibility'], updated_at: before['updated_at'] }).toEqual(before);
+    const { rows: audit } = await owner((c) =>
+      c.query<{ actor_type: string; actor_id: string; changed: string[]; text: string }>(
+        `SELECT actor_type, actor_id::text, ARRAY(SELECT jsonb_object_keys(new_values) ORDER BY 1) AS changed,
+                coalesce(old_values::text, '') || new_values::text AS text
+           FROM audit_logs WHERE table_name = 'certificates' AND entity_id = $1 AND operation = 'UPDATE'
+          ORDER BY id DESC LIMIT 1`,
+        [a.id],
+      ),
+    );
+    expect(audit[0]).toMatchObject({
+      actor_type: 'Trainee',
+      actor_id: a.trainee.user.id,
+      changed: ['updated_at', 'visibility'],
+    });
+    expect(audit[0]!.text).not.toMatch(/PRIVATE|Synthetic/);
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+  });
+});
+
+describe('final security review: identity only from the session, never from the request', () => {
+  let a: Issued;
+  let b: Awaited<ReturnType<typeof signInTrainee>>;
+  beforeAll(async () => {
+    a = await issued();
+    b = await signInTrainee(api);
+  });
+  const FORGED_HEADERS = {
+    'x-user-id': '',
+    'x-trainee-id': '',
+    'x-role': 'Admin',
+    'x-ims-actor-id': '',
+    'x-forwarded-user': '',
+    authorization: 'Bearer forged',
+  };
+  const forged = () => Object.fromEntries(Object.entries(FORGED_HEADERS).map(([k, v]) => [k, v || a.trainee.user.id]));
+
+  it("another trainee cannot change A's certificate with A's id in the body, the query or headers", async () => {
+    const before = await record(a.id);
+    const path = `/api/trainee/certificates/${a.id}/visibility`;
+    // A body may carry only `visibility`: any other property is refused before anything is read.
+    for (const extra of [
+      { traineeId: a.trainee.user.id },
+      { userId: a.trainee.user.id },
+      { ownerId: a.trainee.user.id },
+      { role: 'Admin' },
+    ]) {
+      expect((await b.client.put(path, { visibility: 'Public', ...extra })).status).toBe(400);
+    }
+    const notFound = await shape(
+      await b.client.put(`/api/trainee/certificates/${crypto.randomUUID()}/visibility`, { visibility: 'Public' }),
+    );
+    expect(
+      await shape(
+        await b.client.put(
+          `${path}?traineeId=${a.trainee.user.id}&userId=${a.trainee.user.id}&as=${a.trainee.user.id}`,
+          { visibility: 'Public' },
+        ),
+      ),
+    ).toEqual(notFound);
+    expect(await shape(await b.client.request('PUT', path, { visibility: 'Public' }, forged()))).toEqual(notFound);
+    expect(await record(a.id)).toEqual(before);
+  });
+
+  it("lists and PDFs follow the session's trainee only; forged ids and headers change nothing", async () => {
+    expect(await (await b.client.get(`/api/trainee/certificates?traineeId=${a.trainee.user.id}`)).json()).toEqual([]);
+    expect(await (await b.client.request('GET', '/api/trainee/certificates', undefined, forged())).json()).toEqual([]);
+    const missing = await shape(await b.client.get(`/api/trainee/certificates/${crypto.randomUUID()}/pdf`));
+    for (const response of [
+      await b.client.get(`/api/trainee/certificates/${a.id}/pdf?traineeId=${a.trainee.user.id}`),
+      await b.client.request('GET', `/api/trainee/certificates/${a.id}/pdf`, undefined, forged()),
+    ]) {
+      expect(await shape(response)).toEqual(missing);
+    }
+    // Staff with forged trainee headers: still refused by role; anonymous with them: still 401.
+    for (const client of [admin.client, a.hr.client, a.mentor.client]) {
+      expect(
+        (
+          await client.request(
+            'PUT',
+            `/api/trainee/certificates/${a.id}/visibility`,
+            { visibility: 'Public' },
+            forged(),
+          )
+        ).status,
+      ).toBe(403);
+      expect((await client.request('GET', `/api/trainee/certificates/${a.id}/pdf`, undefined, forged())).status).toBe(
+        403,
+      );
+    }
+    expect(
+      (await api.client().request('GET', `/api/trainee/certificates/${a.id}/pdf`, undefined, forged())).status,
+    ).toBe(401);
+    // The public endpoints ignore every identity: a Private certificate stays unavailable even with A's headers.
+    expect(await (await api.client().request('GET', `${VERIFY}?code=${a.code}`, undefined, forged())).json()).toEqual({
+      state: 'unavailable',
+    });
+    expect((await api.client().request('GET', `${VERIFY}/pdf?code=${a.code}`, undefined, forged())).status).toBe(404);
+  });
+
+  it('a forged or expired session is no session: 401, and nothing changes', async () => {
+    const before = await record(a.id);
+    const fake = api.client();
+    fake.cookies.set('ims.session', 'forged-session-value');
+    expect((await fake.put(`/api/trainee/certificates/${a.id}/visibility`, { visibility: 'Public' })).status).toBe(401);
+    const stolen = api.client();
+    stolen.cookies.set('ims.session', `${a.trainee.client.cookies.get('ims.session')!.slice(0, -4)}AAAA`);
+    expect((await stolen.get(`/api/trainee/certificates/${a.id}/pdf`)).status).toBe(401);
+    // A signed-out session (revoked server-side) cannot be replayed either.
+    const t = await signInTrainee(api);
+    const cookie = t.client.cookies.get('ims.session')!;
+    expect((await t.client.post('/api/auth/sign-out')).status).toBeLessThan(300);
+    const replay = api.client();
+    replay.cookies.set('ims.session', cookie);
+    expect((await replay.get('/api/trainee/certificates')).status).toBe(401);
+    expect(await record(a.id)).toEqual(before);
+  });
+
+  it('the real chain: the route passes the session trainee to the database function, which refuses anyone else', async () => {
+    // A's own request through the API works (route → session → function), and is audited as A.
+    expect((await setVisibility(a.trainee.client, a.id, 'Public')).status).toBe(200);
+    const { rows } = await owner((c) =>
+      c.query<{ actor_type: string; actor_id: string }>(
+        `SELECT actor_type, actor_id::text FROM audit_logs WHERE table_name = 'certificates' AND entity_id = $1
+          AND operation = 'UPDATE' ORDER BY id DESC LIMIT 1`,
+        [a.id],
+      ),
+    );
+    expect(rows[0]).toEqual({ actor_type: 'Trainee', actor_id: a.trainee.user.id });
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+    // As ims_app with B's actor and A's id (what a forged request would need the route to do): refused.
+    expect(
+      await attempt(
+        isolated.appUrl,
+        'SELECT ims_set_certificate_visibility($1, $2, $3, now())',
+        [a.id, a.trainee.user.id, 'Public'],
+        ['Trainee', b.user.id],
+      ),
+    ).toBe('42501 certificates_visibility_by_trainee');
+    expect((await record(a.id))['visibility']).toBe('Private');
+  });
+});
+
+describe('final security review: caching and logs', () => {
+  let a: Issued;
+  beforeAll(async () => {
+    a = await issued();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('every certificate response, success or denial, is no-store for browsers, proxies and the CDN', async () => {
+    const other = await signInTrainee(api);
+    const unknownId = crypto.randomUUID();
+    const responses: [string, Response][] = [
+      ['verify unavailable', await api.client().get(`${VERIFY}?code=${a.code}`)],
+      ['verify malformed', await api.client().get(`${VERIFY}?code=bad`)],
+      ['pdf private 404', await api.client().get(`${VERIFY}/pdf?code=${a.code}`)],
+      ['list 401', await api.client().get('/api/trainee/certificates')],
+      ['list 403', await admin.client.get('/api/trainee/certificates')],
+      ['list 200', await a.trainee.client.get('/api/trainee/certificates')],
+      ['pdf owner 200', await a.trainee.client.get(`/api/trainee/certificates/${a.id}/pdf`)],
+      ['pdf other 404', await other.client.get(`/api/trainee/certificates/${a.id}/pdf`)],
+      ['pdf bad id', await other.client.get('/api/trainee/certificates/not-a-guid/pdf')],
+      [
+        'visibility 400',
+        await a.trainee.client.put(`/api/trainee/certificates/${a.id}/visibility`, { visibility: 'x' }),
+      ],
+      [
+        'visibility 404',
+        await other.client.put(`/api/trainee/certificates/${unknownId}/visibility`, { visibility: 'Public' }),
+      ],
+      ['visibility 405', await a.trainee.client.request('DELETE', `/api/trainee/certificates/${a.id}/visibility`)],
+      ['visibility 200', await setVisibility(a.trainee.client, a.id, 'Public')],
+      ['verify valid', await api.client().get(`${VERIFY}?code=${a.code}`)],
+      ['pdf public 200', await api.client().get(`${VERIFY}/pdf?code=${a.code}&download=1`)],
+      ['upper-case path', await api.client().get(`/API/PUBLIC/CERTIFICATE-VERIFICATION?code=${a.code}`)],
+    ];
+    for (const [name, response] of responses) {
+      for (const [header, value] of Object.entries(CERTIFICATE_NO_STORE)) {
+        expect(response.headers.get(header), `${name}: ${header}`).toBe(value);
+      }
+      expect(response.headers.get('etag'), name).toBeNull();
+      expect(response.headers.get('last-modified'), name).toBeNull();
+      await response.arrayBuffer();
+    }
+    // Public → Private: the very next anonymous request is refused (nothing cacheable was ever served).
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+    expect((await api.client().get(`${VERIFY}/pdf?code=${a.code}`)).status).toBe(404);
+  });
+
+  it('an unknown and a Private code are indistinguishable: status, body and every header', async () => {
+    const unknown = await shape(await api.client().get(`${VERIFY}?code=${'0'.repeat(26)}`));
+    const privateOne = await shape(await api.client().get(`${VERIFY}?code=${a.code}`));
+    expect(privateOne).toEqual(unknown);
+    const unknownPdf = await shape(await api.client().get(`${VERIFY}/pdf?code=${'0'.repeat(26)}`));
+    const privatePdf = await shape(await api.client().get(`${VERIFY}/pdf?code=${a.code}`));
+    expect(privatePdf).toEqual(unknownPdf);
+  });
+
+  it('nothing is logged for denials, forged requests or downloads; no code, id or name reaches a log', async () => {
+    const logs: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logs.push(args.map(String).join(' ')));
+    }
+    const other = await signInTrainee(api);
+    await (await api.client().get(`${VERIFY}?code=${a.code}`)).arrayBuffer();
+    await (await api.client().get(`${VERIFY}/pdf?code=${a.code}`)).arrayBuffer();
+    await (
+      await other.client.put(`/api/trainee/certificates/${a.id}/visibility`, {
+        visibility: 'Public',
+        traineeId: a.trainee.user.id,
+      })
+    ).arrayBuffer();
+    await (await other.client.get(`/api/trainee/certificates/${a.id}/pdf`)).arrayBuffer();
+    await (await a.trainee.client.get(`/api/trainee/certificates/${a.id}/pdf`)).arrayBuffer();
+    const text = logs.join('\n');
+    expect(text).not.toContain(a.code);
+    expect(text).not.toContain(a.id);
+    expect(text).not.toMatch(/PRIVATE|Synthetic/);
+  });
+
+  it('no issuance side effect: the certificate tables change only by the visibility switch', async () => {
+    const snapshot = () =>
+      owner((c) =>
+        c.query(`SELECT (SELECT count(*)::int FROM certificate_pdf_attempts) AS attempts,
+                        (SELECT count(*)::int FROM certificates WHERE status = 'Valid') AS valid,
+                        (SELECT count(*)::int FROM certificates WHERE status = 'Preparing') AS preparing`),
+      ).then((r) => r.rows[0]);
+    const before = await snapshot();
+    expect((await setVisibility(a.trainee.client, a.id, 'Public')).status).toBe(200);
+    await (await api.client().get(`${VERIFY}/pdf?code=${a.code}`)).arrayBuffer();
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+    expect(await snapshot()).toEqual(before);
+  });
+});
+
+describe('final security review: function privileges', () => {
+  it('beyond what PUBLIC may run, ims_app runs only the visibility switch and ims_issuer only the issuance', async () => {
+    const { rows } = await owner((c) =>
+      c.query<{ role: string; functions: string[] | null }>(
+        `SELECT r.role, (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM pg_proc p
+                           JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+                          WHERE has_function_privilege(r.role, p.oid, 'EXECUTE')
+                            AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x
+                                             WHERE x.grantee = 0 AND x.privilege_type = 'EXECUTE')) AS functions
+           FROM unnest(ARRAY['ims_app', 'ims_issuer']) AS r(role) ORDER BY 1`,
+      ),
+    );
+    expect(rows).toEqual([
+      { role: 'ims_app', functions: ['ims_set_certificate_visibility'] },
+      { role: 'ims_issuer', functions: ['ims_issue_certificate'] },
+    ]);
+  });
+});

@@ -504,7 +504,7 @@ namespace Ims.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_certificates_verification_code", "verification_code ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'");
 
-                            t.HasCheckConstraint("ck_certificates_visibility", "visibility IN ('Private')");
+                            t.HasCheckConstraint("ck_certificates_visibility", "visibility IN ('Private', 'Public')");
                         });
                 });
 

@@ -68,6 +68,30 @@ public sealed class CertificateIssuanceSchemaTests(ImsApiFactory factory) : ICla
     }
 
     [Fact]
+    public async Task The_visibility_function_is_a_hardened_security_definer_and_Public_is_allowed_only_once_issued()
+    {
+        await using var connection = await OpenAsync();
+        // Migration CertificateVisibility (Phase 2G): the trainee's Private ⇄ Public switch, never by PUBLIC.
+        Assert.Equal(
+            "true|search_path=pg_catalog, public, pg_temp|false",
+            await EvaluationSql.ScalarAsync(connection, """
+                SELECT p.prosecdef::text || '|' || array_to_string(p.proconfig, ',') || '|' ||
+                       EXISTS (SELECT 1 FROM aclexplode(p.proacl) x WHERE x.grantee = 0 AND x.privilege_type = 'EXECUTE')::text
+                  FROM pg_proc p WHERE p.proname = 'ims_set_certificate_visibility'
+                """));
+        Assert.Equal("CHECK (((visibility)::text = ANY ((ARRAY['Private'::character varying, 'Public'::character varying])::text[])))",
+            await EvaluationSql.ScalarAsync(connection,
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_certificates_visibility'"));
+
+        // A Preparing record has no visibility; only the function's trainee actor may call it.
+        var id = await PreparingAsync(connection);
+        Assert.Equal("ck_certificates_issuance", (await EvaluationSql.RefusedAsync(connection,
+            $"UPDATE certificates SET visibility = 'Public' WHERE id = '{id}'")).ConstraintName);
+        Assert.Equal("certificates_visibility_by_trainee", (await EvaluationSql.RefusedAsync(connection,
+            $"SELECT ims_set_certificate_visibility('{id}', gen_random_uuid(), 'Public', now())")).ConstraintName);
+    }
+
+    [Fact]
     public async Task A_pdf_attempt_is_created_pending_resolved_once_and_never_deleted()
     {
         await using var connection = await OpenAsync();

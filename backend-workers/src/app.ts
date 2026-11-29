@@ -26,6 +26,7 @@ import { emailSenderFor } from './email';
 import { auditLogRoutes } from './features/admin/auditLogRoutes';
 import { adminRoutes } from './features/admin/routes';
 import { certificateTemplateRoutes } from './features/admin/certificateTemplate';
+import { certificateAccessRoutes, certificateNoStore } from './features/certificates/access';
 import { authRoutes, isSecure } from './features/auth/routes';
 import { evaluationRoutes } from './features/evaluation/routes';
 import { notificationRoutes } from './features/notifications/routes';
@@ -62,6 +63,7 @@ export const routes: Route[] = [
   ...mentorProfileRoutes,
   ...fileRoutes,
   ...notificationRoutes,
+  ...certificateAccessRoutes,
 ];
 
 /**
@@ -88,6 +90,8 @@ export const productionDependencies: Dependencies = {
 export function createApp(dependencies: Dependencies = productionDependencies) {
   const app = new Hono<AppEnv>({ getPath: (request) => routingPath(new URL(request.url).pathname) });
 
+  // Certificates Phase 2G: the strict no-store headers of the certificate endpoints have the last word.
+  app.use(certificateNoStore);
   app.use(securityHeaders); // first, so it covers every response, errors included
   app.use(async (c, next) => {
     c.set('traceId', newTraceId());

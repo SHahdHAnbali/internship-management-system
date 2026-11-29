@@ -21,6 +21,14 @@ export const routes: RouteObject[] = [
     ],
   },
   {
+    // Public certificate verification (AD-75 C12, C13): for everyone, signed in or not; the QR code links here.
+    path: '/c/:code',
+    lazy: () =>
+      import('./features/public/CertificateVerificationPage').then((m) => ({
+        Component: m.CertificateVerificationPage,
+      })),
+  },
+  {
     path: '/sign-in/verify',
     lazy: () =>
       import('./features/public/VerifyLinkPage').then((m) => ({ Component: m.VerifyLinkPage })),

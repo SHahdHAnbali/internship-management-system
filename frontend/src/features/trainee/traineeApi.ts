@@ -1,5 +1,5 @@
-import { apiRequest } from '../../lib/api';
-import type { FieldOption, MyApplication, Profile } from './models';
+import { API_BASE_URL, apiRequest } from '../../lib/api';
+import type { FieldOption, MyApplication, MyCertificate, Profile } from './models';
 
 /** Trainee API (`/api/trainee/...`, Trainee role only, always the signed-in trainee's own data). */
 export const traineeApi = {
@@ -10,4 +10,15 @@ export const traineeApi = {
   submit: (form: FormData) => apiRequest<{ id: string }>('POST', '/trainee/applications', form),
   fileLink: (attachmentId: string) =>
     apiRequest<{ url: string }>('POST', `/trainee/attachments/${attachmentId}/link`),
+  /** The trainee's own issued certificates (Certificates Phase 2G). */
+  certificates: () => apiRequest<MyCertificate[]>('GET', '/trainee/certificates'),
+  /** The trainee's own Private ⇄ Public choice (AD-75 C10). */
+  setCertificateVisibility: (id: string, visibility: MyCertificate['visibility']) =>
+    apiRequest<{ id: string; visibility: MyCertificate['visibility'] }>(
+      'PUT',
+      `/trainee/certificates/${id}/visibility`,
+      { visibility },
+    ),
+  /** The trainee's own certificate PDF (same-origin, with the session; checked on every request). */
+  certificatePdfUrl: (id: string) => `${API_BASE_URL}/trainee/certificates/${id}/pdf`,
 };

@@ -510,12 +510,17 @@ describe('database protections', () => {
     expect(JSON.stringify(audit.rows[0])).not.toContain('SECRET-CERTIFICATE-COMMENT');
   });
 
-  it('adds no certificate API: nothing is exposed to any role or anonymously', async () => {
+  it('a Preparing record is exposed by no API, to any role or anonymously', async () => {
     const { t } = await preparedRow();
-    const paths = ['/api/certificates', `/api/certificates/${t.applicationId}`, '/api/trainee/certificates'];
+    const paths = ['/api/certificates', `/api/certificates/${t.applicationId}`];
     for (const path of paths) expect((await api.client().get(path)).status, path).toBe(401); // signed out
     for (const client of [t.trainee.client, t.hr.client, t.mentor.client, admin.client]) {
       for (const path of paths) expect((await client.get(path)).status, path).toBe(404);
+    }
+    // Phase 2G: the trainee's certificate list shows issued certificates only; staff cannot use it.
+    expect(await (await t.trainee.client.get('/api/trainee/certificates')).json()).toEqual([]);
+    for (const client of [t.hr.client, t.mentor.client, admin.client]) {
+      expect((await client.get('/api/trainee/certificates')).status).toBe(403);
     }
   });
 });

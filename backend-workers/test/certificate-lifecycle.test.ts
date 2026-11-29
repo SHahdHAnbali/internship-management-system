@@ -193,7 +193,11 @@ describe('no direct issuance (Phase 2C, issue 1; Phase 2F: only through ims_issu
           AND proname NOT IN ('ims_certificates_guard', 'ims_certificate_pdf_attempts_guard') ORDER BY 1`,
       ),
     );
-    expect(functions.rows).toEqual([{ proname: 'ims_issue_certificate' }]);
+    // Phase 2G adds the trainee's visibility switch, which never changes a status.
+    expect(functions.rows).toEqual([
+      { proname: 'ims_issue_certificate' },
+      { proname: 'ims_set_certificate_visibility' },
+    ]);
     expect((await certificate(t.applicationId))[0]!.status).toBe('Preparing');
   });
 });

@@ -682,6 +682,19 @@
         "invalid": "Please check the form: every field except the university letter is required."
       },
       "profileRecorded": "These details were recorded with your first application. Changing them is not available yet."
+    },
+    "certificate": {
+      "title": "Certificate",
+      "issuedAt": "Issued on",
+      "statePublic": "Public",
+      "statePrivate": "Private",
+      "makePublic": "Make my certificate public",
+      "publicHint": "Public: anyone with the link or the QR code can view and download your certificate. Making it private again stops new views in IMS; copies others already saved are not affected.",
+      "privateHint": "Private: only you can view and download your certificate.",
+      "viewPdf": "View certificate (PDF)",
+      "verificationPage": "Verification page",
+      "changed": "Certificate visibility updated.",
+      "changeFailed": "The certificate visibility could not be changed."
     }
   },
   "employee": {
@@ -1159,6 +1172,38 @@
       "uncertain": "The correction could not be confirmed. Load the latest version to check it before trying again.",
       "cancelEdit": "Back to the evaluation",
       "leaveText": "Your correction has not been saved and will be lost if you leave this page."
+    }
+  },
+  "certificateVerification": {
+    "title": "Certificate verification",
+    "checking": "Checking the certificate…",
+    "code": "Verification code",
+    "issuedAt": "Issued on",
+    "language": "Certificate language",
+    "languages": {
+      "ar": "Arabic",
+      "en": "English"
+    },
+    "viewPdf": "View certificate (PDF)",
+    "downloadPdf": "Download PDF",
+    "retry": "Try again",
+    "valid": {
+      "badge": "Valid",
+      "title": "This certificate is valid",
+      "description": "ProGineer Technologies issued this certificate. Its full content is in the PDF."
+    },
+    "invalid": {
+      "badge": "Invalid",
+      "title": "This certificate is not valid",
+      "description": "This certificate is no longer valid and cannot be viewed or downloaded."
+    },
+    "unavailable": {
+      "title": "Certificate not available",
+      "description": "No public certificate matches this link. The link may be incorrect, or the certificate may not be public."
+    },
+    "error": {
+      "title": "Verification could not be completed",
+      "description": "The certificate could not be checked right now. Please try again."
     }
   }
 }

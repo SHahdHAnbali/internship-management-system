@@ -264,10 +264,12 @@ nothing is issued, generated, stored or sent. Phase 2C (committed, not deployed)
 (no entry point), the refresh of `Preparing` records from their sources and the revalidating PDF handoff; the
 Preparing → Valid transition is designed in [certificate-lifecycle.md](certificate-lifecycle.md) and stays disabled.
 Phase 2D (committed, not deployed) adds the PDF rendering and private R2 storage services (not activated: no binding, route
-or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md. Phase 2F (local, **not committed, not deployed**; migration `CertificateIssuance` local only)
+or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md. Phase 2F (committed `77bc9fb`, **not deployed**; migration `CertificateIssuance` local only)
 implements the issuance Preparing → Valid with private PDF storage, verification, idempotency and stale-data checks,
-disabled until the HR signature (C8) and the certificate-ready e-mail (C9) are decided; Phase 2F.1 (local, not
-committed) adds C79's 128-bit verification codes and moves the issuance privilege to the separate role `ims_issuer`; trainings with a mentor
+disabled until the HR signature (C8) and the certificate-ready e-mail (C9) are decided; Phase 2F.1 (in the same commit) adds C79's 128-bit verification codes and moves the issuance privilege to the separate role `ims_issuer`;
+Phase 2G (local, **not committed, not deployed**; migration `CertificateVisibility` local only) adds the public
+verification `/c/:code`, the trainee's Private ⇄ Public switch and PDF access (C10–C13, C38, C50, C59, C63–C65); Invalid
+is handled by the public contract but no certificate can be Invalid yet; trainings with a mentor
 transfer (Deferred 6) and stored comments over 300 characters (Deferred 11) are blocked from issuance, not decided.
 Every other decision below is still not built.
 
@@ -475,7 +477,7 @@ These three decisions supplement C25 and C26 without changing C1–C26.
 - **C79 Verification code:** at least **128 bits of cryptographically secure randomness**, generated once per
   certificate and never regenerated (corrections and reactivation keep it), never derived from ids, people, dates,
   times or counters, unique, safe in URLs and QR codes, within the approved URL `https://progineer-ims.pages.dev/c/:code`.
-  *Implemented (local, not committed):* 16 bytes from `crypto.getRandomValues` (Web Crypto; no dependency) written as
+  *Implemented (committed `77bc9fb`, not deployed):* 16 bytes from `crypto.getRandomValues` (Web Crypto; no dependency) written as
   26 characters of Crockford Base32 (`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`, one to one with the 128 bits); supersedes the
   12-character, 60-bit code of the first Phase 2F draft (never committed or deployed). The issuance itself is restricted
   to a separate database role `ims_issuer` (see [certificate-lifecycle.md](certificate-lifecycle.md),

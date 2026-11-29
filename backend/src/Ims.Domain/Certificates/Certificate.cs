@@ -66,7 +66,7 @@ public sealed class Certificate : Entity
     /// <summary>The certificate's one language, frozen at issuance (C27). Null while Preparing.</summary>
     public string? Language { get; private set; }
 
-    /// <summary>Private at issuance (C10: issuance never publishes). Null while Preparing.</summary>
+    /// <summary>Private at issuance (C10: issuance never publishes); then the trainee's choice. Null while Preparing.</summary>
     public CertificateVisibility? Visibility { get; private set; }
 
     /// <summary>The template design the PDF was rendered with (C15: the original design is kept). Null while Preparing.</summary>
@@ -103,8 +103,12 @@ public enum CertificateStatus
     Valid,
 }
 
-/// <summary>Only Private exists so far: publication (C10, Public) is a later phase.</summary>
+/// <summary>
+/// Private at issuance (C10, C50); the certificate's trainee alone switches it to Public and back (C10–C12; Phase 2G),
+/// only through the database function <c>ims_set_certificate_visibility</c>.
+/// </summary>
 public enum CertificateVisibility
 {
     Private,
+    Public,
 }
