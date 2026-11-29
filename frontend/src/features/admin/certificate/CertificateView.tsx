@@ -8,12 +8,15 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
+import { fitToPage } from './fit';
 import { fontStack, loadFonts } from './fonts';
 import {
+  CERTIFICATE_PAGE as PAGE,
   sampleData,
   type CertificateData,
   type CertificateSettings,
   type CertificateTextKey,
+  type CertificateVerification,
   type LocalizedText,
   type Option,
 } from './model';
@@ -26,7 +29,6 @@ import {
  * values unless `data` is given: real certificates are issued in a later module. If a combination of settings makes
  * the content taller than the page, it is scaled down to fit, so every valid template prints on one page.
  */
-const PAGE = { landscape: { width: 1123, height: 794 }, portrait: { width: 794, height: 1123 } };
 
 const TITLE_SIZE = { small: 30, medium: 38, large: 46 };
 const NAME_SIZE = { small: 30, medium: 36, large: 44 };
@@ -144,12 +146,15 @@ export function CertificateView({
   images,
   data: given,
   editing,
+  verification,
 }: {
   settings: CertificateSettings;
   images: CertificateImages;
   /** The trainee's data; the sample data in the certificate's language when omitted. */
   data?: CertificateData;
   editing?: CertificateEditing;
+  /** An issued certificate's verification QR code; the visual placeholder when omitted (the template preview). */
+  verification?: CertificateVerification | null;
 }) {
   const page = PAGE[s.layout.orientation];
   // Arabic unless English (a template still marked bilingual by an older API is drawn in Arabic, as the API reads it).
@@ -234,7 +239,7 @@ export function CertificateView({
       data-testid="certificate"
     >
       <Frame settings={s} />
-      <div ref={content} style={column}>
+      <div ref={content} style={column} data-certificate-content="">
         {images.logo && (
           <div
             style={{
@@ -369,13 +374,16 @@ export function CertificateView({
                   label={staticText('signatureLabel')}
                 />
               )}
-              {s.qrCode.position === column && (
-                <QrPlaceholder
-                  size={QR_SIZE[s.qrCode.size]}
-                  color={s.colors.heading}
-                  caption={label('qrPlaceholder')}
-                />
-              )}
+              {s.qrCode.position === column &&
+                (verification ? (
+                  <VerificationQr size={QR_SIZE[s.qrCode.size]} modules={verification.modules} />
+                ) : (
+                  <QrPlaceholder
+                    size={QR_SIZE[s.qrCode.size]}
+                    color={s.colors.heading}
+                    caption={label('qrPlaceholder')}
+                  />
+                ))}
             </div>
           ))}
         </div>
@@ -572,6 +580,44 @@ function Signature({
   );
 }
 
+/**
+ * A verification QR code from its module matrix (dark = true), black on white with the standard 4-module quiet zone, at
+ * the placeholder's size and place. Drawn from booleans only: no markup from outside is inserted.
+ */
+function VerificationQr({
+  size,
+  modules,
+}: {
+  size: number;
+  modules: CertificateVerification['modules'];
+}) {
+  const total = modules.length + 8;
+  // One path for every dark module, a run of adjacent dark modules per row as one rectangle: one element, not hundreds
+  // (the PDF is rendered on the server, where each element costs CPU time).
+  let path = '';
+  modules.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (!row[x]) continue;
+      const start = x;
+      while (row[x + 1]) x++;
+      path += `M${start + 4} ${y + 4}h${x - start + 1}v1h-${x - start + 1}z`;
+    }
+  });
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${total} ${total}`}
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+      data-verification-qr=""
+    >
+      <rect width={total} height={total} fill="#ffffff" />
+      <path d={path} fill="#000000" />
+    </svg>
+  );
+}
+
 /** A visual stand-in for the future verification QR code: deliberately not scannable. */
 function QrPlaceholder({
   size,
@@ -624,18 +670,6 @@ function QrPlaceholder({
       <div style={{ fontSize: 11, lineHeight: 1.3, marginTop: 4 }}>{caption}</div>
     </div>
   );
-}
-
-/** Scales the content column down (never up) when it is taller than the page; 1 when it fits. */
-function fitToPage(element: HTMLDivElement | null) {
-  if (!element) return;
-  element.style.transform = '';
-  const available = element.clientHeight;
-  const needed = element.scrollHeight;
-  if (available > 0 && needed > available + 1) {
-    element.style.transformOrigin = 'top center';
-    element.style.transform = `scale(${Math.max(available / needed, 0.5)})`;
-  }
 }
 
 function background(s: CertificateSettings): string {

@@ -5,8 +5,14 @@ import { adminPreviewSeed } from '../preview/adminPreviewData';
 import { CertificateTemplatePage } from './CertificateTemplatePage';
 import { CertificateView } from './CertificateView';
 import {
+  certificateFonts,
+  FIT_TO_PAGE_SOURCE,
+  renderCertificateMarkup,
+} from './renderCertificateMarkup';
+import {
   CERTIFICATE_OPTIONS,
   PRESET_STYLES,
+  sampleData,
   validateSettings,
   withDefaultTexts,
   type CertificateData,
@@ -173,6 +179,70 @@ describe('CertificateView', () => {
 
     expect(PRESET_STYLES.elegant(defaults()).border.style).toBe('ornate');
     expect(PRESET_STYLES.modern(defaults()).background.style).toBe('tinted');
+  });
+});
+
+describe('certificate PDF rendering (shared with the Worker, Phase 2D)', () => {
+  const modules = Array.from({ length: 21 }, (_, y) =>
+    Array.from({ length: 21 }, (_, x) => (x + y) % 3 === 0),
+  );
+
+  it('draws a verification QR in the QR place instead of the placeholder, black on white', () => {
+    render(
+      <CertificateView
+        settings={{ ...defaults(), language: 'en' }}
+        images={images}
+        verification={{ modules }}
+      />,
+    );
+    const certificate = screen.getByTestId('certificate');
+    const qr = certificate.querySelector('svg[data-verification-qr]')!;
+    expect(qr.getAttribute('viewBox')).toBe('0 0 29 29');
+    // One path covering exactly the dark modules (runs of `h<length>` per row).
+    const d = qr.querySelector('path')!.getAttribute('d')!;
+    const covered = [...d.matchAll(/h(\d+)v1/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+    expect(covered).toBe(modules.flat().filter(Boolean).length);
+    expect(qr.querySelectorAll('rect')).toHaveLength(1); // the white background
+    expect(within(certificate).queryByText(/QR code placeholder/)).toBeNull();
+  });
+
+  it('renders the same component to static markup, with the fonts it uses listed once', () => {
+    const settings = { ...defaults(), language: 'en' as const };
+    const markup = renderCertificateMarkup({
+      settings,
+      images: { logo: null, signature: null },
+      data: { ...sampleData('en'), grade: null },
+      verification: null,
+    });
+    expect(markup).toContain('data-testid="certificate"');
+    expect(markup).toContain('data-certificate-content=""');
+    expect(markup).not.toContain('Overall grade');
+    expect(markup).not.toContain('contenteditable');
+    expect(certificateFonts(settings).map((f) => f.family)).toEqual([
+      'Noto Serif',
+      'Noto Naskh Arabic',
+      'Inter',
+      'Noto Sans Arabic',
+    ]);
+  });
+
+  it('serializes the fit-to-page function so it works alone, as in the PDF page', () => {
+    // Rebuilt from its source text only (no closure), exactly as the PDF page script uses it.
+    const fit = new Function(`return ${FIT_TO_PAGE_SOURCE}`)() as (e: unknown) => void;
+    const element = {
+      style: { transform: '', transformOrigin: '' },
+      clientHeight: 400,
+      scrollHeight: 500,
+    };
+    fit(element);
+    expect(element.style).toEqual({ transform: 'scale(0.8)', transformOrigin: 'top center' });
+    const fits = {
+      style: { transform: 'scale(0.5)', transformOrigin: '' },
+      clientHeight: 500,
+      scrollHeight: 500,
+    };
+    fit(fits);
+    expect(fits.style.transform).toBe('');
   });
 });
 

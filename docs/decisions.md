@@ -263,6 +263,8 @@ submission or a correction before issuance makes a training eligible (C1–C4, C
 nothing is issued, generated, stored or sent. Phase 2C (committed, not deployed) adds a dry-run-first historical backfill
 (no entry point), the refresh of `Preparing` records from their sources and the revalidating PDF handoff; the
 Preparing → Valid transition is designed in [certificate-lifecycle.md](certificate-lifecycle.md) and stays disabled.
+Phase 2D (committed, not deployed) adds the PDF rendering and private R2 storage services (not activated: no binding, route
+or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md.
 Every other decision below is still not built.
 
 **Eligibility and issuance**
@@ -733,6 +735,7 @@ Versions are pinned centrally in `backend/Directory.Packages.props` and `fronten
 | `vitest`, `@cloudflare/vitest-plugin` | 5.0.5, 1.4.8 | backend-workers (dev): tests inside the Workers runtime |
 | `@types/pg`, `@types/node` | 8.23.1, 24.19.2 | backend-workers (dev): types |
 | `nodemailer` | 10.2.1 | backend-workers: e-mail through Gmail SMTP (AD-58); no other dependency; its types are declared in `src/nodemailer.d.ts` |
+| `react`, `react-dom` (the frontend's copy) | 19.3.1 | backend-workers, Certificates Phase 2D (not activated): the certificate PDF page is rendered server-side with the frontend's own `CertificateView` through the shared module `frontend/src/features/admin/certificate/renderCertificateMarkup.ts` (alias `@ims/certificate-renderer`), so the PDF keeps the editor's design without a second copy of it. No package is added to backend-workers: React resolves from `frontend/node_modules` (one copy). Consequence at activation: building the Worker needs the frontend's dependencies installed, and the alias must be added to `wrangler.jsonc` (it is in `vitest.config.ts` only) |
 | `write-excel-file` | 4.1.1 | frontend: Excel export of reports (AD-55); depends only on `fflate` |
 | `pdf-lib`, `@pdf-lib/fontkit` | 1.17.1, 1.1.1 | frontend: PDF export of reports, Arabic shaping (AD-55) |
 | `bidi-js` | 1.1.0 | frontend: Unicode Bidirectional Algorithm for mixed Arabic/Latin lines in PDFs (AD-55) |

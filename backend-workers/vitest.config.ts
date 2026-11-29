@@ -1,4 +1,6 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 /**
@@ -32,6 +34,17 @@ export default defineConfig({
       },
     })),
   ],
+  // Certificates Phase 2D: the shared certificate renderer (the frontend's component, rendered server-side; see
+  // src/features/certificates/pdf/rendererModule.d.ts). It and React resolve from the frontend, one copy of React.
+  resolve: {
+    alias: {
+      '@ims/certificate-renderer': resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        '../frontend/src/features/admin/certificate/renderCertificateMarkup.ts',
+      ),
+    },
+  },
+  esbuild: { jsx: 'automatic' },
   test: {
     globalSetup: ['./test/global-setup.ts'],
     include: ['test/**/*.test.ts'],

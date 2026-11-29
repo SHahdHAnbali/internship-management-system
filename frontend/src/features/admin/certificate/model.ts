@@ -80,6 +80,20 @@ export const TEXT_LIMITS: Record<CertificateTextKey, { max: number; required: bo
 
 export type CertificateImageKind = 'logo' | 'signature';
 
+/** The certificate page at A4 size, 96 dpi (CSS pixels): 297 × 210 mm landscape, 210 × 297 mm portrait. */
+export const CERTIFICATE_PAGE = {
+  landscape: { width: 1123, height: 794 },
+  portrait: { width: 794, height: 1123 },
+} as const;
+
+/**
+ * An issued certificate's verification QR code, as its module matrix (`modules[y][x]`, dark = true). The code and its
+ * URL are produced by a later phase; the template preview has none.
+ */
+export interface CertificateVerification {
+  modules: readonly (readonly boolean[])[];
+}
+
 /** `GET/PUT /api/admin/certificate-template`. */
 export interface CertificateTemplate {
   settings: CertificateSettings;
