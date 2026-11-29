@@ -196,7 +196,7 @@ describe('final evaluation draft (S2.2): saving', () => {
       ['score null', { ...empty, scores: { [c.id]: null } }],
       ['not a criterion id', { ...empty, scores: { punctuality: 3 } }],
       ['negative revision', { ...empty, revision: -1 }],
-      ['comment too long', { ...empty, comment: 'ع'.repeat(4001) }],
+      ['comment too long', { ...empty, comment: 'ع'.repeat(301) }],
       ['unknown recommendation', { ...empty, hiringRecommendation: 'Perhaps' }],
       ['an extra field (status)', { ...empty, status: 'Submitted' }],
       ['an extra field (mean)', { ...empty, mean: 4.5 }],
@@ -210,11 +210,20 @@ describe('final evaluation draft (S2.2): saving', () => {
     expect(await stored(t.applicationId)).toEqual([]);
   });
 
-  it('accepts a comment of exactly 4,000 characters', async () => {
+  it('accepts a comment of exactly 300 characters, refuses 301 without saving or cutting it, and keeps paragraphs', async () => {
     const t = await endedTraining();
-    const response = await save(t.mentor.client, t.applicationId, { comment: 'ع'.repeat(4000) });
+    const response = await save(t.mentor.client, t.applicationId, { comment: '😀'.repeat(300) });
     expect(response.status).toBe(200);
-    expect((await body<Detail>(response)).draft!.comment).toHaveLength(4000);
+    expect([...(await body<Detail>(response)).draft!.comment!]).toHaveLength(300);
+
+    const tooLong = await save(t.mentor.client, t.applicationId, { revision: 1, comment: 'ع'.repeat(301) });
+    expect(tooLong.status).toBe(400);
+    expect((await body(tooLong)).code).toBe('validation.too_long');
+    expect([...(await stored(t.applicationId))[0]!.comment!]).toHaveLength(300); // unchanged
+
+    const paragraphs = 'السطر الأول.\nالسطر الثاني.\n\nفقرة ثانية.';
+    const saved = await save(t.mentor.client, t.applicationId, { revision: 1, comment: `  ${paragraphs}\n` });
+    expect((await body<Detail>(saved)).draft!.comment).toBe(paragraphs);
   });
 });
 

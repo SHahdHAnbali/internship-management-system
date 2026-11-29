@@ -42,8 +42,9 @@ The Admin designs the certificate at `/admin/certificate` (AD-43). The template 
 - *Compatibility:* a template saved with `language: "bilingual"` is read and saved as Arabic, and a saved
   `showTrainerName: false` as `true`, keeping every other setting (no migration; the row changes on the next save).
 - *Rendering:* the mentor's comment keeps its line breaks (`white-space: pre-line`) and is never truncated; dynamic
-  values use `unicode-bidi: plaintext`; the grade item is left out when there is no grade (`CertificateView`'s
-  `data.grade === null`); the QR code is still a placeholder.
+  values use `unicode-bidi: plaintext`; when the evaluation has no grade the grade item is left out entirely, with no
+  label or placeholder (owner, C37; `CertificateView`'s `data.grade === null`); the comment is at most 300 characters
+  (R27 validation, C26/C29 as superseded by the owner); the QR code is still a placeholder.
 
 - API: `GET`/`PUT /api/admin/certificate-template`, plus `GET`/`PUT`/`DELETE …/logo` and `…/signature` (Admin only, Workers API).
 - Settings schema: `backend-workers/src/domain/certificateTemplate.ts` (`CERTIFICATE_SCHEMA_VERSION = 2`). Version 1 templates (three combined fonts: `sans`, `serif`, `elegant`) are upgraded on read and on save to the same fonts.

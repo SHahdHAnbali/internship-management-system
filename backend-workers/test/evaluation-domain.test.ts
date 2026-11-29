@@ -13,7 +13,7 @@ import {
 
 /**
  * The shared draft's input rules (R27 S2.2; AD-66, AD-69, owner decisions of 2026-11-22, AD-70): every field present;
- * a revision of 0 or more; an optional comment (trimmed, blank = none) of at most 4,000 characters; an optional
+ * a revision of 0 or more; an optional comment (trimmed, blank = none) of at most 300 characters; an optional
  * recommendation Yes / Maybe / No; scores keyed by criterion id, each a whole number 1 to 5, never null (a saved score
  * is never cleared); an empty score map is a valid, incomplete draft.
  */
@@ -84,12 +84,25 @@ describe('draft input', () => {
     expect(refused({ ...valid, revision: -1 })).toBe('validation.range');
   });
 
-  it('counts the comment in characters (code points), up to 4,000', () => {
-    expect(EVALUATION_COMMENT_MAX_LENGTH).toBe(4000);
-    expect(draftInput({ ...valid, comment: 'ع'.repeat(4000) }, all).comment).toHaveLength(4000);
-    // 4,000 emoji are 8,000 UTF-16 units but 4,000 characters, as PostgreSQL counts them.
-    expect([...draftInput({ ...valid, comment: '😀'.repeat(4000) }, all).comment!]).toHaveLength(4000);
-    expect(refused({ ...valid, comment: 'ع'.repeat(4001) })).toBe('validation.too_long');
+  it('counts the comment in characters (code points) after trimming, up to 300, and never truncates it', () => {
+    expect(EVALUATION_COMMENT_MAX_LENGTH).toBe(300);
+    for (const n of [299, 300]) {
+      expect(draftInput({ ...valid, comment: 'ع'.repeat(n) }, all).comment).toHaveLength(n);
+    }
+    expect(refused({ ...valid, comment: 'ع'.repeat(301) })).toBe('validation.too_long');
+    // 300 emoji are 600 UTF-16 units but 300 characters, as PostgreSQL counts them; 301 are refused, not cut.
+    expect([...draftInput({ ...valid, comment: '😀'.repeat(300) }, all).comment!]).toHaveLength(300);
+    expect(refused({ ...valid, comment: '😀'.repeat(301) })).toBe('validation.too_long');
+    // Surrounding white space is not counted: 300 characters plus spaces and line breaks around them is accepted.
+    expect(draftInput({ ...valid, comment: `  \n${'é'.repeat(300)}\n  ` }, all).comment).toBe('é'.repeat(300));
+  });
+
+  it('keeps the inner line breaks and paragraphs of the comment; a blank comment is none', () => {
+    const comment = 'التزام واضح.\nعمل جيد على React 👍\n\nأتمنى لها التوفيق.';
+    expect(draftInput({ ...valid, comment: `\n ${comment} \n` }, all).comment).toBe(comment);
+    for (const blank of ['', '   ', '\n\t \n', '\u3000']) {
+      expect(draftInput({ ...valid, comment: blank }, all).comment).toBeNull();
+    }
   });
 
   it('accepts only Yes, Maybe or No as the recommendation (or none)', () => {
@@ -270,8 +283,12 @@ describe('what a draft lacks for submission', () => {
   it('names each missing part: comment (blank or too long), recommendation, unscored active criteria', () => {
     expect(missingForSubmission({ ...complete, comment: '  ' }, [C1]).comment).toBe(true);
     expect(missingForSubmission({ ...complete, comment: null }, [C1]).comment).toBe(true);
-    expect(missingForSubmission({ ...complete, comment: 'x'.repeat(4001) }, [C1]).comment).toBe(true);
-    expect(missingForSubmission({ ...complete, comment: '😀'.repeat(4000) }, [C1]).comment).toBe(false);
+    expect(missingForSubmission({ ...complete, comment: 'x'.repeat(301) }, [C1]).comment).toBe(true);
+    expect(missingForSubmission({ ...complete, comment: 'x'.repeat(4000) }, [C1]).comment).toBe(true); // an older draft
+    expect(missingForSubmission({ ...complete, comment: '😀'.repeat(300) }, [C1]).comment).toBe(false);
+    // A comment-only evaluation (no active criterion) still needs its comment.
+    expect(missingForSubmission({ ...complete, comment: ' \n ' }, []).comment).toBe(true);
+    expect(isComplete(missingForSubmission({ ...complete, scores: new Map() }, []))).toBe(true);
     expect(missingForSubmission({ ...complete, hiringRecommendation: null }, [C1]).hiringRecommendation).toBe(true);
     expect(missingForSubmission({ ...complete, hiringRecommendation: 'Perhaps' }, [C1]).hiringRecommendation).toBe(
       true,

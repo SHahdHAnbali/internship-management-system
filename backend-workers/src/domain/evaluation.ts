@@ -6,13 +6,14 @@ import { parseGuid } from './uuid';
  * The final evaluation's shared draft (R27 stage S2.2; AD-66, AD-69 and the owner decisions of 2026-11-22, AD-70):
  * - every field is sent (a missing field never means "clear");
  * - `revision`: the draft's change counter the editor last saw, 0 for a draft not started;
- * - `comment`: optional while drafting, trimmed, blank means none, at most 4,000 characters counted as PostgreSQL counts
- *   them (code points);
+ * - `comment`: optional while drafting, trimmed (its inner line breaks and paragraphs are kept), blank means none, at most
+ *   300 characters counted as PostgreSQL counts them (code points), never truncated (AD-75: the owner's 300-character
+ *   limit, which supersedes the 1,500 of C26/C29 and replaces the earlier 4,000 of AD-69 to AD-72);
  * - `hiringRecommendation`: optional while drafting, Yes / Maybe / No;
  * - `scores`: by criterion id, each a whole number from 1 to 5; never null: a saved score can change, never be cleared.
  *   An empty map is an incomplete draft; a criterion left out keeps whatever it has (a score, or none yet).
  */
-export const EVALUATION_COMMENT_MAX_LENGTH = 4000;
+export const EVALUATION_COMMENT_MAX_LENGTH = 300;
 export const MIN_SCORE = 1;
 export const MAX_SCORE = 5;
 export const HIRING_RECOMMENDATIONS = ['Yes', 'Maybe', 'No'] as const;
@@ -156,7 +157,11 @@ export function verbalGrade(sum: number, count: number): VerbalGrade | null {
   return 'Poor';
 }
 
-/** What a saved draft still lacks for submission (AD-66; AD-71 decision 9: comment and recommendation always required). */
+/**
+ * What a saved draft still lacks for submission (AD-66; AD-71 decision 9: comment and recommendation always required, also
+ * for a comment-only evaluation without active criteria). A saved comment that is blank or longer than the limit (a draft
+ * saved under the earlier 4,000 limit) cannot be submitted as it is: it counts as missing until it is edited.
+ */
 export interface MissingForSubmission {
   comment: boolean;
   hiringRecommendation: boolean;
@@ -186,7 +191,7 @@ export const isComplete = (missing: MissingForSubmission) =>
 /**
  * Stage S2.4, correcting a submitted evaluation (R27; owner decisions of 2026-11-23, AD-72). Every field is sent:
  * - `revision`: the evaluation's change counter the corrector last saw;
- * - `comment`: required, trimmed, at most 4,000 code points;
+ * - `comment`: required (never blank), trimmed, at most 300 code points (the whole comment is resent and checked);
  * - `hiringRecommendation`: required, Yes / Maybe / No;
  * - `scores`: by criterion id, a whole number from 1 to 5 for exactly the frozen criteria (`{}` when there are none):
  *   checked against the frozen set inside the transaction;

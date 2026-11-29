@@ -3,11 +3,10 @@ import { useBlocker } from 'react-router';
 import { Dialog } from '../../components/Dialog';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { COMMENT_MAX_LENGTH, commentLength } from './comment';
 import { evaluationApi } from './evaluationApi';
 import type { EvaluationDetail, HiringRecommendation } from './models';
 
-/** As PostgreSQL counts it (code points), like the server. */
-export const COMMENT_MAX_LENGTH = 4000;
 const SCORES = [1, 2, 3, 4, 5] as const;
 const RECOMMENDATIONS: HiringRecommendation[] = ['Yes', 'Maybe', 'No'];
 
@@ -66,7 +65,7 @@ export function DraftForm({
   const [submitProblem, setSubmitProblem] = useState<SubmitProblem | null>(null);
   const [criteriaChanged, setCriteriaChanged] = useState(false);
 
-  const commentLength = [...comment].length;
+  const length = commentLength(comment);
   const dirty =
     comment !== (baseline.comment ?? '') ||
     recommendation !== baseline.hiringRecommendation ||
@@ -75,8 +74,11 @@ export function DraftForm({
   // What the saved draft still lacks (the server checks again, under lock): a submission uses what is saved.
   const missingScores = evaluation.criteria.filter((c) => baseline.scores[c.id] === undefined);
   const missingComment = (baseline.comment ?? '').trim() === '';
+  // A draft saved under the earlier, longer limit: it must be shortened (and saved) before it can be submitted.
+  const savedCommentTooLong = commentLength(baseline.comment ?? '') > COMMENT_MAX_LENGTH;
   const missingRecommendation = baseline.hiringRecommendation === null;
-  const incomplete = missingComment || missingRecommendation || missingScores.length > 0;
+  const incomplete =
+    missingComment || savedCommentTooLong || missingRecommendation || missingScores.length > 0;
 
   // In-app navigation to another page while something is unsaved asks first (UAT 2026-11-22): stay, or leave and lose it.
   const blocker = useBlocker(
@@ -97,7 +99,7 @@ export function DraftForm({
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (commentLength > COMMENT_MAX_LENGTH) {
+    if (length > COMMENT_MAX_LENGTH) {
       setCommentTooLong(true);
       return;
     }
@@ -261,7 +263,7 @@ export function DraftForm({
           aria-describedby={`${id}-count${commentTooLong ? ` ${id}-comment-error` : ''}`}
         />
         <p id={`${id}-count`} className="text-small text-muted" dir="ltr">
-          {t('evaluation.draft.commentCount', { count: commentLength, max: COMMENT_MAX_LENGTH })}
+          {t('evaluation.draft.commentCount', { count: length, max: COMMENT_MAX_LENGTH })}
         </p>
         {commentTooLong && (
           <p id={`${id}-comment-error`} role="alert" className="ims-error">
@@ -357,6 +359,9 @@ export function DraftForm({
                     </li>
                   ))}
                   {missingComment && <li>{t('evaluation.submit.missingComment')}</li>}
+                  {savedCommentTooLong && (
+                    <li>{t('evaluation.submit.commentTooLong', { max: COMMENT_MAX_LENGTH })}</li>
+                  )}
                   {missingRecommendation && <li>{t('evaluation.submit.missingRecommendation')}</li>}
                 </ul>
               </>

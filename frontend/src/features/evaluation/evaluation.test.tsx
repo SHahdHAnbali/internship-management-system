@@ -457,12 +457,12 @@ describe('Draft form (S2.2: shared draft, no submission)', () => {
     expect(within(criterion('Attendance')).getByRole('radio', { name: '2' })).toBeChecked();
   });
 
-  it('refuses a comment over 4,000 characters next to the field and sends nothing', async () => {
+  it('refuses a comment over 300 characters next to the field, sends nothing and never cuts it', async () => {
     const fetchMock = open(() => [
       200,
       saved({
         draft: {
-          comment: 'ع'.repeat(4001),
+          comment: 'ع'.repeat(301),
           hiringRecommendation: null,
           scores: {},
           lastSavedAt: null,
@@ -471,11 +471,53 @@ describe('Draft form (S2.2: shared draft, no submission)', () => {
     ]);
     const user = userEvent.setup();
     const comment = await screen.findByRole('textbox', { name: /Comment/ });
-    expect(screen.getByText('4001 / 4000')).toBeInTheDocument();
+    expect(screen.getByText('301 / 300')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save draft' }));
     expect(comment).toHaveAttribute('aria-invalid', 'true');
-    expect(comment).toHaveAccessibleDescription(/at most 4000 characters/);
+    expect(comment).toHaveAccessibleDescription(/at most 300 characters/);
+    expect(comment).toHaveValue('ع'.repeat(301));
     expect(puts(fetchMock)).toEqual([]);
+  });
+
+  it('counts like the server (code points, after trimming): 300 emoji with line breaks around them are saved as written', async () => {
+    const fetchMock = open(() => [200, saved()]);
+    const user = userEvent.setup();
+    const comment = await screen.findByRole('textbox', { name: /Comment/ });
+    await user.clear(comment);
+    await user.click(comment);
+    await user.paste(`\n ${'😀'.repeat(300)} \n`);
+    expect(screen.getByText('300 / 300')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
+    expect(comment).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Paragraphs are sent as written (the server trims only the ends).
+    await user.clear(comment);
+    await user.click(comment);
+    await user.paste('First line.\nSecond line.\n\nNew paragraph.');
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(puts(fetchMock)).toHaveLength(2));
+    expect(puts(fetchMock)[1]![1].comment).toBe('First line.\nSecond line.\n\nNew paragraph.');
+  });
+
+  it('a draft saved with a comment over 300 characters says why it cannot be submitted yet', async () => {
+    open(() => [
+      200,
+      saved({
+        draft: {
+          comment: 'x'.repeat(301),
+          hiringRecommendation: 'Yes',
+          scores: { [C1]: 4, [C2]: 5 },
+          lastSavedAt: '2031-03-02T08:00:00Z',
+        },
+      }),
+    ]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Submit evaluation' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The comment is longer than 300 characters. Shorten it and save the draft before submitting.',
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('warns before leaving the page with unsaved changes only', async () => {

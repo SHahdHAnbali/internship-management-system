@@ -1113,7 +1113,8 @@
       "conflict": "Another evaluator saved changes to this draft. The evaluation was not submitted.",
       "alreadySubmitted": "This evaluation has already been submitted.",
       "uncertain": "The submission could not be confirmed. Reload the evaluation to check its status before trying again.",
-      "reload": "Reload the evaluation"
+      "reload": "Reload the evaluation",
+      "commentTooLong": "The comment is longer than {{max}} characters. Shorten it and save the draft before submitting."
     },
     "submitted": {
       "by": "Submitted by",

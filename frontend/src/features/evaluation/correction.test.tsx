@@ -273,7 +273,7 @@ describe('Correction page (S2.4)', () => {
     expect(posts(fetchMock)).toEqual([]);
   });
 
-  it('requires a comment and refuses a reason over 2,000 characters next to the field; nothing is sent', async () => {
+  it('requires a comment of at most 300 characters and refuses a reason over 2,000 next to the field; nothing is sent', async () => {
     const user = userEvent.setup();
     const { fetchMock } = openCorrection(() => [200, start()]);
     const comment = await screen.findByLabelText('Comment');
@@ -282,6 +282,22 @@ describe('Correction page (S2.4)', () => {
     expect(comment).toHaveAttribute('aria-invalid', 'true');
     expect(comment).toHaveAccessibleDescription(expect.stringContaining('Enter a comment.'));
 
+    // Over 300 characters (after trimming) is refused next to the field, never cut; 300 is accepted.
+    await user.click(comment);
+    await user.paste(` ${'ع'.repeat(301)} `);
+    await user.click(screen.getByRole('button', { name: 'Save Correction' }));
+    expect(comment).toHaveAttribute('aria-invalid', 'true');
+    expect(comment).toHaveAccessibleDescription(
+      expect.stringContaining('The comment must be at most 300 characters.'),
+    );
+    expect(comment).toHaveValue(` ${'ع'.repeat(301)} `);
+    expect(screen.getByText('301 / 300')).toBeInTheDocument();
+    await user.clear(comment);
+    await user.click(comment);
+    await user.paste(` ${'ع'.repeat(300)} `);
+    expect(screen.getByText('300 / 300')).toBeInTheDocument();
+
+    await user.clear(comment);
     await user.type(comment, 'Changed');
     const reason = screen.getByLabelText('Reason (optional)');
     await user.click(reason);

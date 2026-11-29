@@ -5,7 +5,7 @@ import { Dialog } from '../../components/Dialog';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
-import { COMMENT_MAX_LENGTH } from './DraftForm';
+import { COMMENT_MAX_LENGTH, commentLength } from './comment';
 import { evaluationApi } from './evaluationApi';
 import type { CorrectionStart, HiringRecommendation } from './models';
 
@@ -144,7 +144,7 @@ export function CorrectionPage({ base }: { base: string }) {
     const commentProblem =
       comment.trim() === ''
         ? 'required'
-        : length(comment.trim()) > COMMENT_MAX_LENGTH
+        : commentLength(comment) > COMMENT_MAX_LENGTH
           ? 'tooLong'
           : null;
     const reasonProblem = length(reason.trim()) > REASON_MAX_LENGTH;
@@ -275,7 +275,7 @@ export function CorrectionPage({ base }: { base: string }) {
           />
           <p id={`${id}-comment-count`} className="text-small text-muted" dir="ltr">
             {t('evaluation.draft.commentCount', {
-              count: length(comment),
+              count: commentLength(comment),
               max: COMMENT_MAX_LENGTH,
             })}
           </p>

@@ -473,6 +473,83 @@ describe('final evaluation correction (S2.4): successful corrections through HTT
   });
 });
 
+describe('final evaluation (Certificates Phase 2A): comments saved under the earlier 4,000 limit', () => {
+  /** A comment-only evaluation as R27 stored it before the 300 limit: a draft with `comment`, submitted if asked. */
+  async function historical(comment: string, submit: boolean) {
+    await freshCriteria(0);
+    const t = await endedTraining();
+    await db(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+      const id = crypto.randomUUID();
+      await c.query(
+        `INSERT INTO evaluations (id, application_id, assignment_id, status, comment, hiring_recommendation, version,
+                                  created_at, updated_at)
+         VALUES ($1, $2, $3, 'Draft', $4, 'Yes', 1, now(), now())`,
+        [id, t.applicationId, t.assignmentId, comment],
+      );
+      if (submit) {
+        await c.query(
+          "UPDATE evaluations SET status = 'Submitted', submitted_by_id = $2, submitted_at = now() WHERE id = $1",
+          [id, t.mentor.user.id],
+        );
+      }
+      await c.query('COMMIT');
+    });
+    return t;
+  }
+
+  it('a submitted long comment stays whole and is shown in full; a correction must bring it within 300', async () => {
+    const long = `${'ع'.repeat(250)}\n\n${'b'.repeat(248)}`;
+    const t = await historical(long, true);
+    const begin = await start(t.mentor.client, t.applicationId);
+    expect(begin.comment).toBe(long); // never truncated
+
+    // A correction resends the whole comment: the unchanged long comment is refused, and nothing changes.
+    expect(await code(await correct(t.mentor.client, t.applicationId, unchanged(begin)))).toEqual([
+      400,
+      'validation.too_long',
+    ]);
+    expect(await stored(t.applicationId)).toMatchObject({ comment: long, corrections: 0 });
+
+    const shortened = `${'ع'.repeat(150)}\n\n${'b'.repeat(148)}`;
+    const response = await correct(t.mentor.client, t.applicationId, { ...unchanged(begin), comment: shortened });
+    expect(response.status).toBe(200);
+    expect(await stored(t.applicationId)).toMatchObject({ comment: shortened, corrections: 1 });
+  });
+
+  it('a draft with a long comment cannot be submitted as it is, and is kept unchanged', async () => {
+    const long = 'x'.repeat(301);
+    const t = await historical(long, false);
+    const detail = await read(t.mentor.client, t.applicationId);
+    const refused = await t.mentor.client.post(`/api/evaluations/${t.applicationId}/submit`, {
+      revision: detail.revision,
+      criteriaVersion: detail.criteriaVersion,
+    });
+    expect(await code(refused)).toEqual([409, 'evaluation.incomplete']);
+    expect(await stored(t.applicationId)).toMatchObject({ status: 'Draft', comment: long });
+  });
+
+  it('a whitespace-only comment is never saved, so a comment-only evaluation without it cannot be submitted', async () => {
+    await freshCriteria(0);
+    const t = await endedTraining();
+    const saved = await t.mentor.client.put(`/api/evaluations/${t.applicationId}/draft`, {
+      revision: 0,
+      comment: ' \n\t ',
+      hiringRecommendation: 'Yes',
+      scores: {},
+    });
+    expect(saved.status).toBe(200);
+    const draft = await body<Detail>(saved);
+    const refused = await t.mentor.client.post(`/api/evaluations/${t.applicationId}/submit`, {
+      revision: draft.revision,
+      criteriaVersion: draft.criteriaVersion,
+    });
+    expect(await code(refused)).toEqual([409, 'evaluation.incomplete']);
+    expect(await stored(t.applicationId)).toMatchObject({ status: 'Draft', comment: null });
+  });
+});
+
 describe('final evaluation correction (S2.4): the latest correction', () => {
   it('two corrections with the same time: the latest is the one audited last', async () => {
     let fixed: Date | null = null; // frozen only for the corrections (sign-in checks the token times)
@@ -718,7 +795,7 @@ describe('final evaluation correction (S2.4): who may correct, and the refusals'
     ['a missing scores field', (r: Record<string, unknown>) => ({ ...r, scores: undefined })],
     ['a blank comment', (r: Record<string, unknown>) => ({ ...r, comment: '   ' })],
     ['no comment', (r: Record<string, unknown>) => ({ ...r, comment: null })],
-    ['a comment of 4,001 characters', (r: Record<string, unknown>) => ({ ...r, comment: 'ع'.repeat(4001) })],
+    ['a comment of 301 characters', (r: Record<string, unknown>) => ({ ...r, comment: 'ع'.repeat(301) })],
     ['no recommendation', (r: Record<string, unknown>) => ({ ...r, hiringRecommendation: null })],
     ['an unknown recommendation', (r: Record<string, unknown>) => ({ ...r, hiringRecommendation: 'Perhaps' })],
     [
