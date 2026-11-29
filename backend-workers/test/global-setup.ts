@@ -22,6 +22,11 @@ declare module 'vitest' {
     databaseUrl: string;
     /** The schema owner, for seeding and assertions. */
     ownerDatabaseUrl: string;
+    /**
+     * Certificates Phase 2F.1: the certificate issuance role `ims_issuer` (scripts/ims-issuer-grants.sql), for the
+     * issuance tests only; the owner's URL when the Worker runs as the owner.
+     */
+    issuerDatabaseUrl: string;
   }
 }
 
@@ -29,6 +34,7 @@ const IMAGE = 'postgres:18.6-alpine';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCHEMA = join(HERE, 'schema.sql');
 const APP_GRANTS = join(HERE, '../scripts/ims-app-grants.sql');
+const ISSUER_GRANTS = join(HERE, '../scripts/ims-issuer-grants.sql');
 const MIGRATIONS = join(HERE, '../../backend/src/Ims.Infrastructure/Persistence/Migrations');
 
 export default async function setup(project: TestProject) {
@@ -61,6 +67,7 @@ export default async function setup(project: TestProject) {
   await waitForDatabase(databaseUrl);
   const ownerUrl = databaseUrl;
   let appUrl = ownerUrl;
+  let issuerUrl = ownerUrl;
   const client = new pg.Client({ connectionString: ownerUrl });
   await client.connect();
   try {
@@ -76,6 +83,16 @@ export default async function setup(project: TestProject) {
       url.username = 'ims_app';
       url.password = appPassword;
       appUrl = url.toString();
+      // Certificates Phase 2F.1: the issuance role, also with a throwaway password for this container only.
+      const issuerPassword = randomBytes(18).toString('hex');
+      await client.query(
+        `CREATE ROLE ims_issuer LOGIN PASSWORD '${issuerPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION`,
+      );
+      await client.query(readFileSync(ISSUER_GRANTS, 'utf8'));
+      const issuer = new URL(ownerUrl);
+      issuer.username = 'ims_issuer';
+      issuer.password = issuerPassword;
+      issuerUrl = issuer.toString();
     }
   } finally {
     await client.end();
@@ -83,6 +100,7 @@ export default async function setup(project: TestProject) {
 
   project.provide('databaseUrl', appUrl);
   project.provide('ownerDatabaseUrl', ownerUrl);
+  project.provide('issuerDatabaseUrl', issuerUrl);
 
   return () => {
     if (container) docker('stop', container);

@@ -1,4 +1,4 @@
-using Ims.IntegrationTests.Infrastructure;
+﻿using Ims.IntegrationTests.Infrastructure;
 using Npgsql;
 
 namespace Ims.IntegrationTests;
@@ -39,9 +39,15 @@ public sealed class CertificatePreparationSchemaTests(ImsApiFactory factory) : I
     {
         await using var connection = await OpenAsync();
 
+        // Phase 2B columns, then the Phase 2F issuance columns (migration CertificateIssuance): still no names, grade or
+        // comment; the content is in the stored PDF only.
         Assert.Equal(
             "id uuid NO, application_id uuid NO, evaluation_id uuid NO, status character varying(32) NO, eligible boolean NO, " +
-            "missing_items text[] NO, created_at timestamp with time zone NO, updated_at timestamp with time zone NO",
+            "missing_items text[] NO, created_at timestamp with time zone NO, updated_at timestamp with time zone NO, " +
+            "final_assignment_id uuid YES, issued_at timestamp with time zone YES, language character varying(2) YES, " +
+            "pdf_sha256 character varying(64) YES, pdf_size_bytes integer YES, pdf_storage_key character varying(128) YES, " +
+            "template_logo_sha256 character varying(64) YES, template_settings jsonb YES, verification_code character varying(26) YES, " +
+            "visibility character varying(32) YES",
             await EvaluationSql.ScalarAsync(connection, """
                 SELECT string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' ' || CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, ', ' ORDER BY a.attnum)
                   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
@@ -63,8 +69,10 @@ public sealed class CertificatePreparationSchemaTests(ImsApiFactory factory) : I
             (await EvaluationSql.RefusedAsync(connection, Insert(otherApplication, evaluation))).ConstraintName);
         Assert.Equal("certificates_submitted_evaluation",
             (await EvaluationSql.RefusedAsync(connection, Insert(otherApplication, draft))).ConstraintName);
-        Assert.Equal("ck_certificates_status",
+        Assert.Equal("certificates_created_preparing",
             (await EvaluationSql.RefusedAsync(connection, Insert(application, evaluation, status: "Valid"))).ConstraintName);
+        Assert.Equal("certificates_created_preparing",
+            (await EvaluationSql.RefusedAsync(connection, Insert(application, evaluation, status: "Revoked"))).ConstraintName);
 
         await EvaluationSql.ExecuteAsync(connection, Insert(application, evaluation));
         Assert.Equal("ux_certificates_application_id",

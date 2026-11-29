@@ -23,15 +23,17 @@ export type PdfGenerationResult =
   | { ok: true; pdf: StoredPdf; browserMs: number | null }
   | { ok: false; error: { code: CertificatePdfErrorCode; retryable: boolean; retryAfterSeconds: number | null } };
 
+/** `options.key`: the R2 key reserved for this PDF (Phase 2F issuance); a new one otherwise. */
 export async function generateCertificatePdf(
   deps: PdfGenerationDependencies,
   snapshot: CertificateSnapshot,
+  options: { key?: string } = {},
 ): Promise<PdfGenerationResult> {
   try {
     const settings = validateSnapshot(snapshot);
     const html = await buildCertificateHtml(snapshot, settings, deps.assets);
     const rendered = await renderPdf(deps.browser, html, settings.layout.orientation, deps.now());
-    const pdf = await storeCertificatePdf(deps.bucket, snapshot.certificateId, rendered.bytes, deps.now());
+    const pdf = await storeCertificatePdf(deps.bucket, snapshot.certificateId, rendered.bytes, deps.now(), options.key);
     return { ok: true, pdf, browserMs: rendered.browserMs };
   } catch (error) {
     if (error instanceof CertificatePdfError) {

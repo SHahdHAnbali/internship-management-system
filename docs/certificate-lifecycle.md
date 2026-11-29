@@ -1,7 +1,8 @@
 # Certificate lifecycle (technical design)
 
 Status (2026-11-29): **Preparing is implemented (Phases 2B–2C, not deployed); PDF generation and storage are
-implemented but not activated (Phase 2D); issuance is designed here and disabled.**
+implemented but not activated (Phases 2D–2E); the issuance (Preparing → Valid) is implemented and tested locally but
+disabled (Phase 2F: migration `CertificateIssuance` local only, nothing in the deployed application calls it).**
 Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business rule; open points are listed at the end.
 
 ## What exists now
@@ -10,8 +11,8 @@ Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business
   (unique indexes), created `Preparing` only for an eligible training with its own submitted evaluation (guard
   `certificates_guard`), with `eligible` and `missing_items` (identifiers only; no names, grade or comment). Protected
   and audited like every table; hidden from the Admin audit viewer (AD-68 G4, C11).
-- `ck_certificates_status` allows **only `Preparing`**, for every role, the schema owner included. `ims_app` has no
-  UPDATE on `status` at all. So no certificate can become Valid until a future migration changes both, deliberately.
+- `ck_certificates_status` allows `Preparing` and (Phase 2F) `Valid`. `ims_app` has no UPDATE on `status` or on any
+  issuance column: `Valid` is reached only through `ims_issue_certificate` (Phase 2F below), even for the schema owner.
 - Worker (`backend-workers/src/features/certificates/`):
   - `prepareCertificate`: in the transaction of a submission or an authorized correction (C42); creates or updates.
   - `refreshCertificate`: re-reads an existing record's eligibility and readiness from the sources; never creates.
@@ -136,35 +137,142 @@ got 429, mapped to `browser.rate_limited` (retry after 10 s), with nothing store
   (Modern, landscape, English, 80-character words and a URL as the university) is scaled to 0.78 and its QR (13 mm)
   decodes only from a crop of the QR area. This extreme case is a known limitation, not changed by a new design rule.
 
-## Designed, not implemented: Preparing → Valid (PDF phase)
+## Phase 2F: the issuance, Preparing → Valid (implemented and tested locally; disabled)
 
-Goal: no Valid certificate without a successfully generated **and privately stored** PDF; no duplicate issuance; no
-direct status writes; the certificate keeps its id through later corrections and reactivation (C10, C15–C19).
+Goal: no Valid certificate without a successfully generated **and privately stored and verified** PDF; no duplicate
+issuance; no direct status writes; a PDF issued only for the records and template it was rendered from; the
+certificate keeps its id and verification code (C10, C13–C15, C27). Code: `backend-workers/src/features/certificates/issuance/`;
+schema: migration `CertificateIssuance` (local only, **not applied on Neon**); grants: `scripts/ims-app-grants.sql`.
 
-1. **Pick (short DB transaction):** `revalidatePreparing` returns ready ids under row locks. Commit releases nothing
-   important: the record stays `Preparing`.
-2. **Generate (no transaction open):** read the certificate data from the sources, freeze the language (C27), render
-   the template (Browser Run Free, self-contained HTML, embedded fonts), compute SHA-256 of the PDF bytes.
-3. **Store:** upload to the private R2 bucket under a key that is never reused, e.g.
-   `certificates/<certificate id>/<uuid v7>.pdf`; verify the stored size and hash (HEAD) before continuing.
-4. **Issue (short DB transaction):** lock the record (`FOR UPDATE`), call `refreshCertificate` again, then call a new
-   database function, e.g. `ims_issue_certificate(id, pdf_key, pdf_sha256, pdf_size, language)`, `SECURITY DEFINER`,
-   owned by the schema owner, the **only** way to set `Valid` (`ims_app` gets EXECUTE on it, still no UPDATE on
-   `status`). The function refuses unless the record is `Preparing`, `eligible`, `missing_items` is empty and every PDF
-   column is given; it sets `status = 'Valid'`, the PDF columns, `issued_at` and the frozen language in one statement.
-   A record already `Valid` makes it a no-op (idempotent retry).
-5. **After commit only:** the certificate-ready e-mail (C9), outside this design's transaction (a failed send never
-   undoes issuance).
+**Schema.** `certificates` gains `verification_code` (C79, Phase 2F.1: 128 bits from the Web Crypto CSPRNG, written as
+26 characters of Crockford Base32, the first one 0–7, e.g. `3J8Q0M2XKZ7P4T9C1V6W5R8N0B`; unique; never derived from an
+id, a person, a date or a counter; assigned once before the first PDF because its QR code is printed on it, then
+immutable, so corrections and reactivation keep it) and the issuance columns, all
+NULL while Preparing and all set together at issuance (CHECK `ck_certificates_issuance`): `language` (frozen, C27),
+`visibility` (`Private` only: issuance never publishes, C10), `template_settings` (the design the PDF was rendered with,
+C15), `template_logo_sha256` (the uploaded logo, by hash), `final_assignment_id` (the final mentor's assignment, AD-65),
+`pdf_storage_key` (unique, must be `certificates/<this id>/<uuid>.pdf`), `pdf_sha256`, `pdf_size_bytes` (1 KB–20 MB),
+`issued_at`. Still no names, grade or comment: those are only in the PDF. New table `certificate_pdf_attempts`: one row
+per rendering (`Pending`, then `Issued`, `Failed` or `Unreferenced` with a technical reason code; key, hash and size
+only), protected and audited like every table, hidden from the Admin audit viewer like `certificates`.
 
-Migration needed then (not now): add `Valid` (and the later states) to `ck_certificates_status`; nullable columns
-`pdf_storage_key`, `pdf_sha256`, `pdf_size_bytes`, `issued_at`, `language`, `visibility` (`Private` at issuance, C10);
-a CHECK that `Valid` implies all of them; the guard extended so that a `Valid` record never returns to `Preparing` and
-its PDF columns never change except through the approved correction/reactivation functions; the function above; grants.
+**The only way to Valid: `ims_issue_certificate`** (SECURITY DEFINER, owned by the schema owner, `search_path =
+pg_catalog, public, pg_temp`, every object schema-qualified, no dynamic SQL, EXECUTE revoked from PUBLIC and granted
+**only to the issuance role `ims_issuer`**, Phase 2F.1). It refuses every session whose login role (`session_user`) is
+not a member of `ims_issuer` (also after a mistaken grant to another role, and for everyone while the role does not
+exist), then requires the System audit actor (audit correctness only: any caller sets its own actor, so this is not an
+authorization check), locks the record and the attempt, and issues only if the record is still Preparing, eligible,
+complete and has its code, the training is Accepted with its own Submitted evaluation, the given assignment is the
+training's current final assignment (the latest one with nothing transferred out of it, AD-65) and ended
+Completed/EndedEarly, the language is the template's, and the attempt is that record's own Pending attempt (the key is
+the attempt's, never a caller's). A record already Valid returns `already_issued` for the same PDF
+(idempotent) and `issued_with_other_pdf` otherwise (never replaced). Guards: a record is created Preparing without a
+code; a Valid record never changes (no return to Preparing); `status = 'Valid'` only inside the function (a transaction
+setting the function sets), also for the owner; an attempt is created Pending only for a Preparing record with its
+code, resolved once, and `Issued` only as its certificate's issued PDF.
 
-Failure handling: a crash between steps 3 and 4 leaves an unreferenced private R2 object and a `Preparing` record; the
-next run generates a new object under a new key (never overwritten). Whether unreferenced objects are kept or removed
-is an owner decision (no-delete rule). Browser Run Free limits (10 browser-minutes per day, 1 request per 10 s, 429 until
-the next UTC day) mean small batches from the daily Cron; a 429 stops the batch and the records stay `Preparing`.
+**Issuance privilege boundary (Phase 2F.1, security review C79).** In Phase 2F, `ims_app` (the general Worker role,
+reachable from every API code path) held EXECUTE on the function, could assign a code and create a Pending attempt, and
+could set the System actor itself: a compromised or unrelated code path using `ims_app` could therefore issue an
+eligible certificate with a fabricated PDF hash and size. SECURITY DEFINER does not prevent misuse by a caller that holds
+EXECUTE, and the actor check proves nothing. Fixed: EXECUTE moved to a separate role `ims_issuer`
+(`scripts/ims-issuer-grants.sql`), and the function itself refuses any other session. What each layer guarantees:
+
+| Layer | Guarantees | Does not guarantee |
+|---|---|---|
+| Database privileges | `ims_app` cannot issue (no EXECUTE; no UPDATE on status or issuance columns); `ims_issuer` cannot create a certificate, an attempt or a code, cannot write a status directly, and only it can call the function; PUBLIC cannot | that the declared PDF exists |
+| Function and guards | Preparing → Valid only, once (idempotent), only for an eligible, complete record with its current final assignment and evaluation, only for the record's own Pending attempt and its key; a Valid record never changes; Valid never by a direct UPDATE, also for the owner | the snapshot fingerprint (the database has no renderer) |
+| Issuance code (`issue.ts`, running as `ims_issuer`) | re-checks eligibility and readiness, rebuilds the snapshot and compares its fingerprint (stale source or template: not issued), checks the attempt is still its claim for the verified key, verifies the R2 object twice (size, R2's SHA-256 checksum, metadata, content type) | — |
+| Audit | every row change recorded with actor System; the function's own writes show the function owner as `database_user` (SECURITY DEFINER); `ims_issuer`'s other writes show `ims_issuer` | that the actor value is not forged by a role that can write (it is metadata, not authorization) |
+
+**What the database cannot know.** PostgreSQL cannot see R2: a key, hash and size given to it prove nothing about
+storage. The trust boundary is the issuance code holding the `ims_issuer` credential: it writes the object only under the
+reserved key (`If-None-Match: *`), verifies it after the upload and **again just before the issuance transaction**; the
+function records what that code verified. A compromised `ims_issuer` credential could still record an unverified hash
+for a genuine claim (a test documents this). Isolation in Cloudflare (at activation, not done): the `ims_issuer`
+connection string as a secret of the issuance entry point only (a separate Worker, or a separate Hyperdrive/secret binding
+used only by the scheduled issuance), never given to the general API Worker, created with a generated password by the
+owner (`CREATE ROLE ims_issuer LOGIN …`, see the grants file); neither role is a member of the other.
+
+**The flow (`issueNextCertificate`, one certificate per call, no transaction open across Browser Run or R2):**
+1. *Claim* (short transaction, System actor, serialized by an advisory lock): Pending attempts older than the 15-minute
+   lease become `Unreferenced` / `lease.expired`; refused (`throttled`) while another rendering is in progress or the
+   last attempt ended less than 10 s ago (the Quick Action limit, counted from the end of the previous request);
+   `revalidatePreparing` re-checks up to 25 ready records from their sources (row locks, SKIP LOCKED); the first one
+   whose snapshot is not blocked gets its verification code if it has none and a Pending attempt with its reserved key.
+   The Pending attempt is the claim: at most one per certificate (partial unique index).
+2. *Generate and store*: the snapshot (below) → the shared renderer with bundled fonts, used weights only and the
+   per-isolate asset cache → one Browser Run Quick Action → PDF check → private R2 under the reserved key → verify.
+3. *Verify again*, then *issue* (short transaction): lock the record, `refreshCertificate`, rebuild the snapshot and
+   compare its fingerprint (SHA-256 over every rendered value, the logo by hash) with the rendered one; then the function.
+
+**Snapshot** (`buildIssuanceSnapshot`, authoritative records only, nothing translated, inferred or filled in): name and
+university as stored, the field's name, the actual dates and the application's agreed hours, the final mentor's name,
+the verbal grade (none for a comment-only evaluation, C37), the comment exactly as stored (paragraphs kept, never cut),
+the current template (the saved one, or the default when none was saved, as the editor shows it) in its one language,
+and the real QR code of `https://progineer-ims.pages.dev/c/:code` (60 bytes with the 26-character code: error
+correction M, version 4, 33 modules). No signature (C8).
+**Blocked** (never issued, counted in the result, no attempt created): `transfer.start_date_undecided` (a training with
+a mentor transfer: Deferred 6), `comment.over_limit` (a stored comment over 300 characters: Deferred 11),
+`template.logo_missing`, `source.not_ready`.
+
+**Failures** (the record stays Preparing; results carry ids and codes only; nothing is logged; no e-mail):
+
+| Case | Attempt | Object | Retry |
+|---|---|---|---|
+| Browser Run 429 / 5xx, render or PDF check failure, snapshot invalid | `Failed` (reason = error code) | none written | 429 and 5xx: after `retryAfterSeconds` |
+| R2 write failure / key occupied | `Unreferenced` (`storage.failed` / `storage.key_exists`) | may exist | yes, new key |
+| Verification failure (after upload or just before issuing) | `Unreferenced` (`storage.integrity_failed` / `storage.missing`) | kept | no automatic |
+| Source record or template changed while rendering | `Unreferenced` (`source.stale`) | kept | yes: the next run renders the new values |
+| Eligibility or data lost while rendering | `Unreferenced` (`source.not_ready`) | kept | not while not eligible |
+| Issuance transaction failed (rolled back) | `Unreferenced` (`issuance.failed`) | kept | yes |
+| Run stopped before recording anything | stays `Pending` → `lease.expired` at the next claim after 15 min | may exist | yes |
+| Certificate already Valid with another PDF | `Unreferenced` (`certificate.already_issued`) | kept | no |
+
+An `Unreferenced` object is never deleted or published, and no cleanup runs (owner decision pending). Every object the
+issuance writes is known to the database before it is written (the Pending attempt), so orphans can always be listed by
+key without reading their content.
+
+**Disabled in the deployed application.** No route, Cron entry, script or Browser Run binding reaches the issuance
+(a test checks that no module outside `issuance/` imports it, and the production build contains no PDF code). It also
+refuses to run (`disabled`) unless its future caller passes the owner decisions in `ISSUANCE_OPEN_DECISIONS`:
+`hrSignature` (C8, Deferred 1: an empty signature line is never treated as approved) and `certificateReadyEmail` (C9,
+Deferred 3: C9 requires the e-mail right after issuance; its texts and its link while Private are not approved).
+
+**Tests** (local, synthetic data, isolated PostgreSQL, the local R2 test bucket, a Browser Run double):
+`backend-workers/test/certificate-issuance.test.ts` (3 presets × 2 orientations × 2 languages issued and verified,
+the QR code decoded from the page with an independent decoder, the 300-character comment with its paragraphs, mixed
+languages, comment-only without a grade, the uploaded logo, idempotency, two concurrent runs, the 10 s spacing,
+429/5xx, R2 write and integrity failures, a rolled-back issuance, an abandoned claim, stale name, evaluation and
+template, lost eligibility, blocked transfer and long comment, privileges, guards, the function's hardening, audit
+privacy, no API, no e-mail; Phase 2F.1: the 128-bit code (CSPRNG call, one-to-one encoding, every bit used), the
+function's owner, search path and grantees, `ims_app` refused with a forged System actor and fabricated metadata, a
+mistaken EXECUTE grant refused by the role check, `ims_issuer`'s exact privileges, the current-final-assignment and
+language checks, the R2 trust boundary, future-lifecycle restrictions); `backend/tests/Ims.IntegrationTests/CertificateIssuanceSchemaTests.cs`.
+
+**Remaining technical risks (from Phase 2E, unchanged):** Workers Free allows 10 ms CPU per request; the optimized
+pipeline measured 6–8 ms live with 10 bundled faces, the full bundled catalogue is not measured live, and the issuance
+adds to that request the claim's re-validation of up to 25 records and two short database transactions,
+whose CPU is not measured; one Quick Action per 10 s; extreme
+unbroken long words can shrink the QR code (about 13 mm at 0.78 scale) below reliable decoding at 150 dpi. Free-tier
+compatibility of the complete issuance is therefore **not** claimed; it is to be measured at activation.
+
+## Future revocation, correction and reactivation (C16–C19): compatibility review (Phase 2F.1; nothing implemented)
+
+What the later lifecycle needs and how the current schema relates to it. No Invalid state, revocation, correction or
+reactivation entry point exists; none is activated.
+
+| Later need | Today | Later migration (with its own authorization and audit design) |
+|---|---|---|
+| Valid → Invalid by the responsible HR, with a mandatory reason | `ck_certificates_status` allows Preparing and Valid only; guard `certificates_valid_immutable` freezes an issued record, also for the owner (tested) | add `Invalid` to the status CHECK and to `ck_certificates_issuance` (Invalid keeps every issuance column); a revocation record table (reason, HR, time; insert-only) or columns; a SECURITY DEFINER function as the only way to Invalid, called by an HR-authorized path; replace the guard so that only that function changes the status |
+| Invalid kept on record | records are never deleted (protection triggers) | — |
+| Corrections while Invalid; a new PDF version | attempts are created only for a Preparing record (`certificate_pdf_attempts_certificate_preparing`); the certificate holds one current PDF (key, hash, size) | allow attempts for an Invalid record (with a purpose, e.g. issuance or correction); the correction function moves the current PDF columns to the new verified object; which design a corrected PDF uses is open (Deferred 2) |
+| Historical PDF versions kept privately | every key ever written is in `certificate_pdf_attempts`, resolved rows immutable, objects never deleted or overwritten (unique keys, `If-None-Match: *`) | — (a later download route serves only the certificate's current key while Valid, C17) |
+| Reactivation keeps the code and QR | the code is set once and immutable (guard; unique index); the QR code is derived from it only (tested) | a reactivation function Invalid → Valid |
+| Current responsible HR manages; Private content stays hidden from HR/Admin | no management path exists; the certificate tables are hidden from the Admin audit viewer | the C24 boundary for corrections (Deferred 5) |
+
+No current constraint makes these transitions impossible: each is a deliberate change of a guard or CHECK in a later
+migration, as the issuance was. The guards were not relaxed in advance.
 
 ## Open points (owner decisions, not decided here)
 
@@ -172,6 +280,15 @@ the next UTC day) mean small batches from the daily Cron; a 429 stops the batch 
   (cancelled? which status?) is not decided.
 - Running the historical backfill on Production: needs explicit authorization and an entry point (e.g. a one-off,
   Admin-only maintenance action or a manual script), after the migration is applied.
-- Unreferenced R2 objects after a failed issuance: keep or remove.
-- Still deferred elsewhere: the printed start date after a transfer (Deferred 6), the HR signature (C8), corrections of
-  historical comments over 300 characters.
+- Unreferenced R2 objects after a failed issuance (`certificate_pdf_attempts` with status `Unreferenced`, or `Pending`
+  past the lease): keep or remove, and for how long. Automatic cleanup is not implemented.
+- Activation of the issuance: the HR signature (C8, Deferred 1), the certificate-ready e-mail (C9, Deferred 3), the
+  entry point (Cron schedule within the Browser Run limits), the Browser Run binding, applying the migration and grants
+  on Neon, creating the `ims_issuer` role with its own generated credential and isolating that credential to the
+  issuance entry point (Phase 2F.1), and a live CPU measurement of the complete issuance.
+- Still deferred elsewhere: the printed start date after a transfer (Deferred 6; such trainings are blocked from
+  issuance), corrections of historical comments over 300 characters (blocked from issuance), and how the responsible HR
+  is shown on the certificate (C6, Deferred 6).
+- The Admin audit log entry for the automatic issuance (C23: operation, time, System actor, no content): the audit
+  rows are recorded, but the Admin viewer still hides the certificate tables (Phase 2B); a content-free issuance event
+  for the viewer is not built.

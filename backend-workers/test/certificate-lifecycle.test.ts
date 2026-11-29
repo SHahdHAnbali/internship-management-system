@@ -158,8 +158,8 @@ const sources = (applicationId: string) =>
     ),
   ).then((r) => r.rows[0]);
 
-describe('the issuance transition stays disabled (Phase 2C, issue 1)', () => {
-  it('no role can make a certificate Valid, and no issuing function exists', async () => {
+describe('no direct issuance (Phase 2C, issue 1; Phase 2F: only through ims_issue_certificate)', () => {
+  it('no role can make a certificate Valid directly; the only issuing function is ims_issue_certificate', async () => {
     const t = await training();
     await evaluation(t, 'Submitted', [5]);
     expect(await asWorker((q) => prepareCertificate(q, t.applicationId, new Date()))).toBe('created');
@@ -179,20 +179,21 @@ describe('the issuance transition stays disabled (Phase 2C, issue 1)', () => {
         return `${e.code}${e.constraint ? ` ${e.constraint}` : ''}`;
       }
     };
-    // Even the schema owner: the only status the schema knows is Preparing.
+    // Even the schema owner: Valid only inside ims_issue_certificate (tested in certificate-issuance.test.ts).
     expect(await attempt(isolated.ownerUrl, "UPDATE certificates SET status = 'Valid' WHERE id = $1")).toBe(
-      '23514 ck_certificates_status',
+      '23001 certificates_issued_by_function',
     );
     // The Worker has no UPDATE on status at all, whatever the value.
     for (const value of ['Valid', 'Preparing']) {
       expect(await attempt(isolated.appUrl, `UPDATE certificates SET status = '${value}' WHERE id = $1`)).toBe('42501');
     }
     const functions = await owner((c) =>
-      c.query(
-        "SELECT proname FROM pg_proc WHERE proname ILIKE '%certificate%' AND proname <> 'ims_certificates_guard'",
+      c.query<{ proname: string }>(
+        `SELECT proname FROM pg_proc WHERE proname ILIKE '%certificate%'
+          AND proname NOT IN ('ims_certificates_guard', 'ims_certificate_pdf_attempts_guard') ORDER BY 1`,
       ),
     );
-    expect(functions.rows).toEqual([]);
+    expect(functions.rows).toEqual([{ proname: 'ims_issue_certificate' }]);
     expect((await certificate(t.applicationId))[0]!.status).toBe('Preparing');
   });
 });

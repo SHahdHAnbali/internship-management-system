@@ -264,7 +264,11 @@ nothing is issued, generated, stored or sent. Phase 2C (committed, not deployed)
 (no entry point), the refresh of `Preparing` records from their sources and the revalidating PDF handoff; the
 Preparing → Valid transition is designed in [certificate-lifecycle.md](certificate-lifecycle.md) and stays disabled.
 Phase 2D (committed, not deployed) adds the PDF rendering and private R2 storage services (not activated: no binding, route
-or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md.
+or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md. Phase 2F (local, **not committed, not deployed**; migration `CertificateIssuance` local only)
+implements the issuance Preparing → Valid with private PDF storage, verification, idempotency and stale-data checks,
+disabled until the HR signature (C8) and the certificate-ready e-mail (C9) are decided; Phase 2F.1 (local, not
+committed) adds C79's 128-bit verification codes and moves the issuance privilege to the separate role `ims_issuer`; trainings with a mentor
+transfer (Deferred 6) and stored comments over 300 characters (Deferred 11) are blocked from issuance, not decided.
 Every other decision below is still not built.
 
 **Eligibility and issuance**
@@ -465,6 +469,17 @@ These three decisions supplement C25 and C26 without changing C1–C26.
   introduced):** an already submitted evaluation whose comment is longer than 300 characters can be corrected only
   with a comment of at most 300, because every correction resends and checks the whole comment. The production
   database was not inspected (no authorized access); the owner reports no saved comments.
+
+**Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
+
+- **C79 Verification code:** at least **128 bits of cryptographically secure randomness**, generated once per
+  certificate and never regenerated (corrections and reactivation keep it), never derived from ids, people, dates,
+  times or counters, unique, safe in URLs and QR codes, within the approved URL `https://progineer-ims.pages.dev/c/:code`.
+  *Implemented (local, not committed):* 16 bytes from `crypto.getRandomValues` (Web Crypto; no dependency) written as
+  26 characters of Crockford Base32 (`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`, one to one with the 128 bits); supersedes the
+  12-character, 60-bit code of the first Phase 2F draft (never committed or deployed). The issuance itself is restricted
+  to a separate database role `ims_issuer` (see [certificate-lifecycle.md](certificate-lifecycle.md),
+  [least-privilege.md](least-privilege.md)).
 
 **Technical evidence (isolated experiments, 2026-11-28; not implemented, not an approved design)**
 
@@ -736,6 +751,8 @@ Versions are pinned centrally in `backend/Directory.Packages.props` and `fronten
 | `@types/pg`, `@types/node` | 8.23.1, 24.19.2 | backend-workers (dev): types |
 | `nodemailer` | 10.2.1 | backend-workers: e-mail through Gmail SMTP (AD-58); no other dependency; its types are declared in `src/nodemailer.d.ts` |
 | `react`, `react-dom` (the frontend's copy) | 19.3.1 | backend-workers, Certificates Phase 2D (not activated): the certificate PDF page is rendered server-side with the frontend's own `CertificateView` through the shared module `frontend/src/features/admin/certificate/renderCertificateMarkup.ts` (alias `@ims/certificate-renderer`), so the PDF keeps the editor's design without a second copy of it. No package is added to backend-workers: React resolves from `frontend/node_modules` (one copy). Consequence at activation: building the Worker needs the frontend's dependencies installed, and the alias must be added to `wrangler.jsonc` (it is in `vitest.config.ts` only) |
+| `qrcode-generator` | 1.4.4 | backend-workers, Certificates Phase 2F (not activated): the certificate's verification QR code (AD-75 C13), encoded on the server into the module matrix the shared renderer draws; MIT, no dependencies, pure JavaScript (no Node API), replaces the .NET `QRCoder` row below for the Worker |
+| `jsqr` | 1.4.0 | backend-workers (dev): tests decode the QR code drawn in the certificate page with an independent decoder; Apache-2.0, no dependencies |
 | `write-excel-file` | 4.1.1 | frontend: Excel export of reports (AD-55); depends only on `fflate` |
 | `pdf-lib`, `@pdf-lib/fontkit` | 1.17.1, 1.1.1 | frontend: PDF export of reports, Arabic shaping (AD-55) |
 | `bidi-js` | 1.1.0 | frontend: Unicode Bidirectional Algorithm for mixed Arabic/Latin lines in PDFs (AD-55) |

@@ -121,3 +121,18 @@ GRANT UPDATE (eligible, missing_items, updated_at) ON certificates TO ims_app;
 
 -- Only the schema owner sets up audit protection on a table.
 REVOKE EXECUTE ON FUNCTION ims_protect_table(regclass) FROM PUBLIC;
+-- Certificates Phase 2F (AD-75 C10, C13–C15; migration CertificateIssuance; implemented, not activated): the issuance.
+-- Column-level only, never DELETE or TRUNCATE, and still no UPDATE on a certificate's status or issuance columns:
+--   the verification code, assigned once before the first PDF (the database guard refuses any later change);
+--   the PDF attempts: created Pending with their reserved R2 key (the claim), then resolved once as Failed or
+--   Unreferenced with a reason (Issued is accepted by the guard only for the certificate's issued PDF, which only the
+--   issuance function writes).
+-- Phase 2F.1 (security hardening): `ims_app` can NOT issue. EXECUTE on ims_issue_certificate belongs to the separate
+-- issuance role `ims_issuer` only (scripts/ims-issuer-grants.sql), and the function also refuses every session whose
+-- login role is not a member of `ims_issuer`. The REVOKE below makes that explicit and idempotent.
+GRANT UPDATE (verification_code) ON certificates TO ims_app;
+GRANT SELECT ON certificate_pdf_attempts TO ims_app;
+GRANT INSERT (id, certificate_id, storage_key, status, created_at) ON certificate_pdf_attempts TO ims_app;
+GRANT UPDATE (status, reason, pdf_sha256, pdf_size_bytes, resolved_at) ON certificate_pdf_attempts TO ims_app;
+REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
+    FROM ims_app;

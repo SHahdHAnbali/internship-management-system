@@ -11,6 +11,7 @@ const BUSINESS_TABLES = [
   'assignment_extensions',
   'assignment_transfers',
   'assignments',
+  'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
   'contact_logs',
@@ -127,6 +128,18 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       level: 'ROW',
       events: ['INSERT', 'UPDATE'],
       fn: 'ims_certificates_guard',
+    },
+  ],
+  // Certificates Phase 2F: a PDF attempt is created Pending, resolved once, Issued only as its certificate's issued PDF
+  // (migration CertificateIssuance).
+  certificate_pdf_attempts: [
+    {
+      name: 'certificate_pdf_attempts_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_certificate_pdf_attempts_guard',
     },
   ],
   evaluation_reminders: [

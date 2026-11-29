@@ -429,14 +429,16 @@ describe('database protections', () => {
     expect(await refusal(isolated.ownerUrl, insert, [other.applicationId, draft.rows[0]!.id, true])).toBe(
       '23001 certificates_submitted_evaluation',
     );
-    // An unknown status.
-    expect(
-      await refusal(isolated.ownerUrl, insert.replace("'Preparing'", "'Valid'"), [
-        row.application_id,
-        row.evaluation_id,
-        true,
-      ]),
-    ).toBe('23514 ck_certificates_status');
+    // Created Preparing only (Phase 2F: Valid exists, but only ims_issue_certificate reaches it), and no unknown status.
+    for (const status of ['Valid', 'Revoked']) {
+      expect(
+        await refusal(isolated.ownerUrl, insert.replace("'Preparing'", `'${status}'`), [
+          row.application_id,
+          row.evaluation_id,
+          true,
+        ]),
+      ).toBe('23001 certificates_created_preparing');
+    }
   });
 
   it('keeps a record’s identity, never deletes it, and the Worker cannot change its status', async () => {
@@ -478,8 +480,33 @@ describe('database protections', () => {
         'missing_items',
         'status',
         'updated_at',
+        // Phase 2F issuance columns: all empty while Preparing (and still no name, grade or comment once issued).
+        'final_assignment_id',
+        'issued_at',
+        'language',
+        'pdf_sha256',
+        'pdf_size_bytes',
+        'pdf_storage_key',
+        'template_logo_sha256',
+        'template_settings',
+        'verification_code',
+        'visibility',
       ].sort(),
     );
+    const issuance = Object.entries(audit.rows[0]!.values).filter(
+      ([key]) =>
+        ![
+          'application_id',
+          'created_at',
+          'eligible',
+          'evaluation_id',
+          'id',
+          'missing_items',
+          'status',
+          'updated_at',
+        ].includes(key),
+    );
+    expect(issuance.every(([, value]) => value === null)).toBe(true);
     expect(JSON.stringify(audit.rows[0])).not.toContain('SECRET-CERTIFICATE-COMMENT');
   });
 

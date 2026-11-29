@@ -3,6 +3,7 @@ import pg from 'pg';
 import type { Dependencies } from '../src/context';
 import type { Bindings } from '../src/config';
 import grantsSql from '../scripts/ims-app-grants.sql?raw';
+import issuerGrantsSql from '../scripts/ims-issuer-grants.sql?raw';
 import { createTestApi, type TestApi } from './helpers';
 import schemaSql from './schema.sql?raw';
 
@@ -25,6 +26,8 @@ export interface IsolatedDatabase {
   ownerUrl: string;
   /** The Worker's least-privilege role on this database. */
   appUrl: string;
+  /** The certificate issuance role on this database (Phase 2F.1; scripts/ims-issuer-grants.sql). */
+  issuerUrl: string;
   /** A test API whose requests, sign-ins and role changes all use this database. */
   api(overrides?: Partial<Dependencies>, bindings?: Partial<Bindings>): TestApi;
 }
@@ -36,6 +39,7 @@ const SHARED = 'ims_test';
 interface SharedBindings {
   DATABASE_URL?: string;
   OWNER_DATABASE_URL?: string;
+  ISSUER_DATABASE_URL?: string;
   HYPERDRIVE?: unknown;
 }
 
@@ -55,6 +59,8 @@ export async function createIsolatedDatabase(
   if (!shared.app || !shared.owner) refuse('the test database URLs are missing');
   const { app, owner } = shared as { app: URL; owner: URL };
   if (app.username !== 'ims_app' || app.username === owner.username) refuse('the Worker does not connect as ims_app');
+  const issuer = parse(bindings.ISSUER_DATABASE_URL);
+  if (!issuer || issuer.username !== 'ims_issuer' || issuer.host !== owner.host) refuse('the issuance role is missing');
   if (!LOOPBACK.has(app.hostname) || !LOOPBACK.has(owner.hostname) || app.host !== owner.host) {
     refuse('the test database is not on the loopback interface');
   }
@@ -80,12 +86,14 @@ export async function createIsolatedDatabase(
   await on(ownerUrl, async (db) => {
     await db.query(schemaSql);
     await db.query(grantsSql);
+    await db.query(issuerGrantsSql);
   });
 
   return {
     name,
     ownerUrl,
     appUrl,
+    issuerUrl: withDatabase(issuer!, name),
     api: (overrides = {}, extra = {}) =>
       createTestApi(overrides, { ...extra, DATABASE_URL: appUrl }, { ownerDatabaseUrl: ownerUrl }),
   };

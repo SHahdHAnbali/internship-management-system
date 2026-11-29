@@ -393,10 +393,37 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("evaluation_id");
 
+                    b.Property<Guid?>("FinalAssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("final_assignment_id");
+
+                    b.Property<DateTimeOffset?>("IssuedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("issued_at");
+
+                    b.Property<string>("Language")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("language");
+
                     b.PrimitiveCollection<string[]>("MissingItems")
                         .IsRequired()
                         .HasColumnType("text[]")
                         .HasColumnName("missing_items");
+
+                    b.Property<string>("PdfSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("pdf_sha256");
+
+                    b.Property<int?>("PdfSizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("pdf_size_bytes");
+
+                    b.Property<string>("PdfStorageKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("pdf_storage_key");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -404,15 +431,34 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("status");
 
+                    b.Property<string>("TemplateLogoSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("template_logo_sha256");
+
+                    b.Property<string>("TemplateSettings")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("template_settings");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
+
+                    b.Property<string>("VerificationCode")
+                        .HasMaxLength(26)
+                        .HasColumnType("character varying(26)")
+                        .HasColumnName("verification_code");
 
                     b.Property<uint>("Version")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("xid")
                         .HasColumnName("xmin");
+
+                    b.Property<string>("Visibility")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("visibility");
 
                     b.HasKey("Id")
                         .HasName("pk_certificates");
@@ -425,11 +471,121 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_certificates_evaluation_id");
 
+                    b.HasIndex("FinalAssignmentId")
+                        .HasDatabaseName("ix_certificates_final_assignment_id");
+
+                    b.HasIndex("PdfStorageKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificates_pdf_storage_key");
+
+                    b.HasIndex("VerificationCode")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificates_verification_code");
+
                     b.ToTable("certificates", null, t =>
                         {
+                            t.HasCheckConstraint("ck_certificates_issuance", "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status = 'Valid' AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_certificates_language", "language IN ('ar', 'en')");
+
                             t.HasCheckConstraint("ck_certificates_missing_items", "missing_items <@ ARRAY['traineeName', 'university', 'field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName', 'grade', 'mentorComment']::text[]");
 
-                            t.HasCheckConstraint("ck_certificates_status", "status IN ('Preparing')");
+                            t.HasCheckConstraint("ck_certificates_pdf_sha256", "pdf_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_certificates_pdf_size_bytes", "pdf_size_bytes BETWEEN 1024 AND 20971520");
+
+                            t.HasCheckConstraint("ck_certificates_pdf_storage_key", "pdf_storage_key ~ ('^certificates/' || id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pdf$')");
+
+                            t.HasCheckConstraint("ck_certificates_status", "status IN ('Preparing', 'Valid')");
+
+                            t.HasCheckConstraint("ck_certificates_template_logo_sha256", "template_logo_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_certificates_template_settings", "jsonb_typeof(template_settings) = 'object'");
+
+                            t.HasCheckConstraint("ck_certificates_verification_code", "verification_code ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'");
+
+                            t.HasCheckConstraint("ck_certificates_visibility", "visibility IN ('Private')");
+                        });
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificatePdfAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("certificate_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("PdfSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("pdf_sha256");
+
+                    b.Property<int?>("PdfSizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("pdf_size_bytes");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reason");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("storage_key");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_certificate_pdf_attempts");
+
+                    b.HasIndex("CertificateId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificate_pdf_attempts_certificate_id")
+                        .HasFilter("status = 'Pending'");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificate_pdf_attempts_storage_key");
+
+                    b.HasIndex("CertificateId", "CreatedAt")
+                        .HasDatabaseName("ix_certificate_pdf_attempts_certificate_id_created_at");
+
+                    b.ToTable("certificate_pdf_attempts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_pdf_sha256", "pdf_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_pdf_size_bytes", "pdf_size_bytes BETWEEN 1024 AND 20971520");
+
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_reason", "reason IN ('snapshot.invalid', 'assets.font_unavailable', 'assets.image_unavailable', 'browser.unavailable', 'browser.rate_limited', 'browser.quota_exhausted', 'render.failed', 'pdf.invalid', 'source.blocked', 'storage.failed', 'storage.key_exists', 'storage.integrity_failed', 'storage.missing', 'source.stale', 'source.not_ready', 'certificate.already_issued', 'issuance.refused', 'issuance.failed', 'lease.expired')");
+
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_resolution", "(status = 'Pending' AND reason IS NULL AND resolved_at IS NULL) OR (status = 'Issued' AND reason IS NULL AND resolved_at IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL) OR (status IN ('Failed', 'Unreferenced') AND reason IS NOT NULL AND resolved_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_status", "status IN ('Pending', 'Issued', 'Failed', 'Unreferenced')");
+
+                            t.HasCheckConstraint("ck_certificate_pdf_attempts_storage_key", "storage_key ~ ('^certificates/' || certificate_id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pdf$')");
                         });
                 });
 
@@ -1846,6 +2002,22 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_certificates_evaluations_evaluation_id");
+
+                    b.HasOne("Ims.Domain.Mentoring.Assignment", null)
+                        .WithMany()
+                        .HasForeignKey("FinalAssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_certificates_assignments_final_assignment_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificatePdfAttempt", b =>
+                {
+                    b.HasOne("Ims.Domain.Certificates.Certificate", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_pdf_attempts_certificates_certificate_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Evaluations.Evaluation", b =>

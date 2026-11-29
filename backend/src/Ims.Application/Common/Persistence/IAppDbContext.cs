@@ -49,6 +49,8 @@ public interface IAppDbContext
 
     DbSet<Certificate> Certificates { get; }
 
+    DbSet<CertificatePdfAttempt> CertificatePdfAttempts { get; }
+
     DbSet<UserSession> UserSessions { get; }
 
     DbSet<TrainingApplication> TrainingApplications { get; }

@@ -17,12 +17,14 @@
   "dependencies": {
     "hono": "4.13.13",
     "nodemailer": "10.2.1",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "qrcode-generator": "1.4.4"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.4.8",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
+    "jsqr": "1.4.0",
     "prettier": "3.8.1",
     "typescript": "7.0.2",
     "vitest": "5.0.5",

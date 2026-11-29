@@ -19,6 +19,7 @@ export const AUDITED_TABLES = [
   'assignment_extensions',
   'assignment_transfers',
   'assignments',
+  'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
   'contact_logs',
@@ -53,7 +54,8 @@ export type AuditedTable = (typeof AUDITED_TABLES)[number];
  * and attempts are left out too (owner decision AD-74 B3, 2026-11-24): they would show whether an evaluation is still
  * unsubmitted. So are the certificate records (Certificates Phase 2B): a record exists only for a submitted evaluation
  * graded Good or better, and its eligibility follows corrections, so it would reveal evaluation results (AD-68 G4), and
- * the Admin has no access to certificate content (AD-75 C11).
+ * the Admin has no access to certificate content (AD-75 C11). The certificate PDF attempts (Phase 2F) for the same
+ * reason: an attempt exists only for a certificate being issued.
  */
 export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'evaluations',
@@ -62,6 +64,7 @@ export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'evaluation_reminders',
   'evaluation_reminder_attempts',
   'certificates',
+  'certificate_pdf_attempts',
 ] as const;
 
 /** The audited tables the Admin viewer shows and filters by. */

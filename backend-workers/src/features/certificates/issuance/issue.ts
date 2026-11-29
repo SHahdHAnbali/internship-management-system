@@ -1,0 +1,332 @@
+import type { AuditActor, Queryable } from '../../../db';
+import { uuidV7 } from '../../../domain/uuid';
+import { refreshCertificate, revalidatePreparing } from '../preparation';
+import { CertificatePdfError, type CertificatePdfErrorCode } from '../pdf/errors';
+import { generateCertificatePdf, type PdfGenerationDependencies } from '../pdf/generate';
+import { newCertificatePdfKey, verifyStoredPdf, type StoredPdf } from '../pdf/storage';
+import { buildIssuanceSnapshot, type IssuanceSnapshot, type SnapshotBlock } from './snapshot';
+import { newVerificationCode } from './verification';
+
+/**
+ * Certificates Phase 2F: the automatic issuance of one certificate, Preparing → PDF generated → PDF stored privately →
+ * final verification → Valid (AD-75 C4, C10, C13–C15, C23, C27). **Implemented, not activated:** nothing in the
+ * deployed application imports this module (no route, no Cron entry, no Browser Run binding), and it refuses to run
+ * until the owner decisions in `ISSUANCE_OPEN_DECISIONS` are made and passed in by its future caller.
+ *
+ * One certificate per call (one Browser Run request: the Workers Free CPU budget and the Quick Action limit), in three
+ * steps, with no database transaction open across Browser Run or R2:
+ * 1. **Claim** (short transaction, System actor, one at a time through an advisory lock): resolves claims older than the
+ *    lease; refuses while another PDF is being rendered or the last one finished less than 10 s ago (the Quick Action
+ *    limit is counted from the end of the previous request); re-validates a batch of ready records from their sources
+ *    (`revalidatePreparing`, row locks, SKIP LOCKED); for the first one whose snapshot is not blocked, assigns its
+ *    verification code if it has none and records a Pending attempt with the R2 key reserved for its PDF. That Pending
+ *    attempt is the claim (at most one per certificate, unique index): a second run never renders the same record.
+ * 2. **Generate and store** (no transaction): render through Browser Run, check the PDF, store it privately under the
+ *    reserved key (never overwriting), verify it, and verify it again just before issuing (the database cannot see R2).
+ * 3. **Issue** (short transaction, System actor, **as the issuance role `ims_issuer`**, Phase 2F.1): lock the record,
+ *    check the attempt is still this claim for the verified key, re-check the record from the sources, rebuild the
+ *    snapshot and compare its fingerprint with the rendered one (a changed source record or template means a stale PDF:
+ *    not issued), then `ims_issue_certificate`, the only way to Valid, which re-checks the record and the attempt
+ *    itself and refuses any session that is not `ims_issuer`. The general role `ims_app` (steps 1–2 and the recording
+ *    of failures) cannot issue.
+ * Every failure resolves the attempt with a reason: `Failed` when no object was written, `Unreferenced` when an object
+ * exists or may exist under its key. An Unreferenced object is never deleted or published here (an owner decision). If
+ * even that cannot be recorded, the attempt stays Pending and the next claim after the lease resolves it
+ * (`lease.expired`). Nothing is logged and no e-mail is sent; results carry ids and codes only, never content.
+ */
+export const ISSUANCE_OPEN_DECISIONS = [
+  /** AD-75 C8, Deferred 1: the responsible HR's signature (collection, storage, rendering). */
+  'hrSignature',
+  /** AD-75 C9, Deferred 3: the certificate-ready e-mail's texts and its link while Private. */
+  'certificateReadyEmail',
+] as const;
+export type IssuanceOpenDecision = (typeof ISSUANCE_OPEN_DECISIONS)[number];
+
+export interface IssuanceActivation {
+  /** The open decisions the owner has made, as recorded by the caller that activates the issuance. */
+  ownerDecisions: readonly IssuanceOpenDecision[];
+}
+
+export interface IssuanceDatabase {
+  transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T>;
+}
+
+export interface IssuanceDependencies extends PdfGenerationDependencies {
+  /** The general Worker role (`ims_app`): the claim and the recording of failures. It cannot issue. */
+  db: IssuanceDatabase;
+  /**
+   * The certificate issuance role (`ims_issuer`, Phase 2F.1): step 3 only. The only role with EXECUTE on
+   * ims_issue_certificate; its credential belongs to the issuance entry point alone (scripts/ims-issuer-grants.sql).
+   */
+  issuerDb: IssuanceDatabase;
+  /** Null (the default of every deployed configuration): the issuance is disabled. */
+  activation: IssuanceActivation | null;
+}
+
+export type AttemptReason =
+  | CertificatePdfErrorCode
+  | 'source.blocked'
+  | 'source.stale'
+  | 'source.not_ready'
+  | 'certificate.already_issued'
+  | 'issuance.refused'
+  | 'issuance.failed';
+
+export type IssuanceResult =
+  | { outcome: 'disabled'; undecided: IssuanceOpenDecision[] }
+  | { outcome: 'throttled'; retryAfterSeconds: number }
+  | { outcome: 'idle'; blocked: Partial<Record<SnapshotBlock, number>> }
+  | { outcome: 'issued'; certificateId: string; blocked: Partial<Record<SnapshotBlock, number>> }
+  | {
+      outcome: 'not_issued';
+      certificateId: string;
+      reason: AttemptReason;
+      retryable: boolean;
+      retryAfterSeconds: number | null;
+      blocked: Partial<Record<SnapshotBlock, number>>;
+    };
+
+/** A claim older than this is abandoned (the run stopped): its attempt becomes Unreferenced `lease.expired`. */
+export const ISSUANCE_LEASE_MS = 15 * 60_000;
+/** Browser Run Quick Actions on Workers Free: one request per 10 s, counted from the end of the previous one. */
+export const BROWSER_RUN_SPACING_MS = 10_000;
+/** Ready records examined per claim (oldest first), so a blocked record never stops the others. */
+const CANDIDATES = 25;
+const SYSTEM: AuditActor = { type: 'System', id: null };
+
+/** Failures before the upload: no object was written. */
+const BEFORE_UPLOAD: ReadonlySet<string> = new Set([
+  'snapshot.invalid',
+  'assets.font_unavailable',
+  'assets.image_unavailable',
+  'browser.unavailable',
+  'browser.rate_limited',
+  'browser.quota_exhausted',
+  'render.failed',
+  'pdf.invalid',
+]);
+
+interface Claim {
+  kind: 'claimed';
+  certificateId: string;
+  applicationId: string;
+  verificationCode: string;
+  attemptId: string;
+  key: string;
+  snapshot: IssuanceSnapshot;
+  blocked: Partial<Record<SnapshotBlock, number>>;
+}
+type ClaimResult =
+  | Claim
+  | { kind: 'throttled'; retryAfterSeconds: number }
+  | { kind: 'idle'; blocked: Partial<Record<SnapshotBlock, number>> };
+
+export async function issueNextCertificate(deps: IssuanceDependencies): Promise<IssuanceResult> {
+  const undecided = ISSUANCE_OPEN_DECISIONS.filter((d) => !deps.activation?.ownerDecisions.includes(d));
+  if (undecided.length > 0) return { outcome: 'disabled', undecided };
+
+  const claimed = await deps.db.transaction(SYSTEM, (tx) => claim(tx, deps.now()));
+  if (claimed.kind === 'throttled') return { outcome: 'throttled', retryAfterSeconds: claimed.retryAfterSeconds };
+  if (claimed.kind === 'idle') return { outcome: 'idle', blocked: claimed.blocked };
+
+  const notIssued = async (
+    reason: AttemptReason,
+    retryable: boolean,
+    retryAfterSeconds: number | null,
+    pdf: StoredPdf | null,
+  ): Promise<IssuanceResult> => {
+    const status = BEFORE_UPLOAD.has(reason) ? 'Failed' : 'Unreferenced';
+    try {
+      await deps.db.transaction(SYSTEM, (tx) => resolveAttempt(tx, claimed.attemptId, status, reason, pdf, deps.now()));
+    } catch {
+      // Left Pending: the next claim after the lease records it as Unreferenced (lease.expired).
+    }
+    return {
+      outcome: 'not_issued',
+      certificateId: claimed.certificateId,
+      reason,
+      retryable,
+      retryAfterSeconds,
+      blocked: claimed.blocked,
+    };
+  };
+
+  // 2. Generate and store (no transaction open).
+  const generated = await generateCertificatePdf(deps, claimed.snapshot.snapshot, { key: claimed.key });
+  if (!generated.ok) {
+    const { code, retryable, retryAfterSeconds } = generated.error;
+    return notIssued(code, retryable, retryAfterSeconds, null);
+  }
+  const pdf = generated.pdf;
+  try {
+    await verifyStoredPdf(deps.bucket, pdf); // again, just before the issuance relies on it
+  } catch (error) {
+    const code = error instanceof CertificatePdfError ? error.code : 'storage.failed';
+    return notIssued(code, code === 'storage.failed', null, pdf);
+  }
+
+  // 3. Issue.
+  let issued: { ok: true } | { ok: false; reason: AttemptReason; retryable: boolean };
+  try {
+    issued = await deps.issuerDb.transaction(SYSTEM, (tx) => issue(tx, claimed, pdf, deps.now()));
+  } catch {
+    return notIssued('issuance.failed', true, null, pdf);
+  }
+  if (issued.ok) return { outcome: 'issued', certificateId: claimed.certificateId, blocked: claimed.blocked };
+  return {
+    outcome: 'not_issued',
+    certificateId: claimed.certificateId,
+    reason: issued.reason,
+    retryable: issued.retryable,
+    retryAfterSeconds: null,
+    blocked: claimed.blocked,
+  };
+}
+
+async function claim(tx: Queryable, now: Date): Promise<ClaimResult> {
+  // One claim at a time across every Worker isolate (released at commit).
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext('ims.certificate_issuance'))");
+  const { rows: busy } = await tx.query<{ pending: number; last: Date | null }>(
+    `SELECT (SELECT count(*)::int FROM certificate_pdf_attempts WHERE status = 'Pending' AND created_at >= $1) AS pending,
+            (SELECT max(resolved_at) FROM certificate_pdf_attempts
+              WHERE resolved_at IS NOT NULL AND reason IS DISTINCT FROM 'lease.expired') AS last`,
+    [new Date(now.getTime() - ISSUANCE_LEASE_MS)],
+  );
+  if (busy[0]!.pending > 0) return { kind: 'throttled', retryAfterSeconds: BROWSER_RUN_SPACING_MS / 1000 };
+  const last = busy[0]!.last;
+  if (last && now.getTime() - last.getTime() < BROWSER_RUN_SPACING_MS) {
+    return {
+      kind: 'throttled',
+      retryAfterSeconds: Math.ceil((BROWSER_RUN_SPACING_MS - (now.getTime() - last.getTime())) / 1000),
+    };
+  }
+  await tx.query(
+    `UPDATE certificate_pdf_attempts SET status = 'Unreferenced', reason = 'lease.expired', resolved_at = $1
+      WHERE status = 'Pending' AND created_at < $2`,
+    [now, new Date(now.getTime() - ISSUANCE_LEASE_MS)],
+  );
+
+  const { ready } = await revalidatePreparing(tx, now, CANDIDATES);
+  const blocked: Partial<Record<SnapshotBlock, number>> = {};
+  for (const record of ready) {
+    const { rows } = await tx.query<{ verification_code: string | null }>(
+      'SELECT verification_code FROM certificates WHERE id = $1',
+      [record.id],
+    );
+    const ref = { id: record.id, applicationId: record.applicationId, verificationCode: rows[0]!.verification_code };
+    let snapshot = await buildIssuanceSnapshot(tx, ref);
+    if (!snapshot.ok && snapshot.block === 'verification.missing') {
+      // Assigned once, before the first PDF (its QR code is printed on it); the guard refuses any later change.
+      ref.verificationCode = newVerificationCode();
+      await tx.query('UPDATE certificates SET verification_code = $2 WHERE id = $1 AND verification_code IS NULL', [
+        ref.id,
+        ref.verificationCode,
+      ]);
+      snapshot = await buildIssuanceSnapshot(tx, ref);
+    }
+    if (!snapshot.ok) {
+      blocked[snapshot.block] = (blocked[snapshot.block] ?? 0) + 1;
+      continue;
+    }
+    const attemptId = uuidV7(now);
+    const key = newCertificatePdfKey(ref.id, now);
+    await tx.query(
+      `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+       VALUES ($1, $2, $3, 'Pending', $4)`,
+      [attemptId, ref.id, key, now],
+    );
+    return {
+      kind: 'claimed',
+      certificateId: ref.id,
+      applicationId: ref.applicationId,
+      verificationCode: ref.verificationCode!,
+      attemptId,
+      key,
+      snapshot: snapshot.value,
+      blocked,
+    };
+  }
+  return { kind: 'idle', blocked };
+}
+
+async function issue(
+  tx: Queryable,
+  claimed: Claim,
+  pdf: StoredPdf,
+  now: Date,
+): Promise<{ ok: true } | { ok: false; reason: AttemptReason; retryable: boolean }> {
+  const refuse = async (reason: AttemptReason, retryable: boolean) => {
+    await resolveAttempt(tx, claimed.attemptId, 'Unreferenced', reason, pdf, now);
+    return { ok: false as const, reason, retryable };
+  };
+  const { rows } = await tx.query<{ status: string; verification_code: string | null }>(
+    'SELECT status, verification_code FROM certificates WHERE id = $1 FOR UPDATE',
+    [claimed.certificateId],
+  );
+  const record = rows[0];
+  if (!record) return refuse('issuance.refused', false);
+  // The attempt is still this run's claim, for exactly the object that was verified (the function re-checks it too).
+  const { rows: claim } = await tx.query<{ status: string; storage_key: string; certificate_id: string }>(
+    'SELECT status, storage_key, certificate_id FROM certificate_pdf_attempts WHERE id = $1',
+    [claimed.attemptId],
+  );
+  if (
+    claim[0]?.status !== 'Pending' ||
+    claim[0].storage_key !== pdf.key ||
+    claim[0].certificate_id !== claimed.certificateId
+  ) {
+    return refuse('issuance.refused', false);
+  }
+  if (record.status === 'Preparing') {
+    // The authoritative records again, in this transaction: eligibility, completeness, and the very same content.
+    await refreshCertificate(tx, claimed.applicationId, now);
+    const again = await buildIssuanceSnapshot(tx, {
+      id: claimed.certificateId,
+      applicationId: claimed.applicationId,
+      verificationCode: record.verification_code,
+    });
+    if (!again.ok) return refuse(again.block === 'source.not_ready' ? 'source.not_ready' : 'source.blocked', false);
+    if (again.value.fingerprint !== claimed.snapshot.fingerprint) return refuse('source.stale', true);
+  }
+
+  const s = claimed.snapshot;
+  const { rows: result } = await tx.query<{ outcome: string }>(
+    'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, $9) AS outcome',
+    [
+      claimed.certificateId,
+      claimed.attemptId,
+      s.snapshot.language,
+      JSON.stringify(s.snapshot.settings),
+      s.templateLogoSha256,
+      s.finalAssignmentId,
+      pdf.sha256,
+      pdf.size,
+      now,
+    ],
+  );
+  switch (result[0]!.outcome) {
+    case 'issued':
+    case 'already_issued':
+      return { ok: true };
+    case 'issued_with_other_pdf':
+      return refuse('certificate.already_issued', false);
+    default:
+      return refuse('issuance.refused', false);
+  }
+}
+
+async function resolveAttempt(
+  tx: Queryable,
+  attemptId: string,
+  status: 'Failed' | 'Unreferenced',
+  reason: AttemptReason,
+  pdf: StoredPdf | null,
+  now: Date,
+): Promise<void> {
+  // Only a Pending attempt is resolved (once); the verified object's hash and size are kept to identify it.
+  await tx.query(
+    `UPDATE certificate_pdf_attempts SET status = $2, reason = $3, pdf_sha256 = $4, pdf_size_bytes = $5, resolved_at = $6
+      WHERE id = $1 AND status = 'Pending'`,
+    [attemptId, status, reason, pdf?.sha256 ?? null, pdf?.size ?? null, now],
+  );
+}

@@ -14,7 +14,8 @@ export type CertificatePdfErrorCode =
   | 'pdf.invalid'
   | 'storage.failed'
   | 'storage.key_exists'
-  | 'storage.integrity_failed';
+  | 'storage.integrity_failed'
+  | 'storage.missing';
 
 const RETRYABLE: ReadonlySet<CertificatePdfErrorCode> = new Set([
   'browser.unavailable',

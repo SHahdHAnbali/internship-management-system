@@ -26,6 +26,8 @@ export interface CertificateAssessment {
 
 interface Row {
   application_status: string;
+  final_assignment_id: string | null;
+  transfers: number;
   trainee_name: string | null;
   university: string | null;
   field_name: string | null;
@@ -43,11 +45,32 @@ interface Row {
 
 /** The assessment of one training, or null when the application does not exist. */
 export async function assessCertificate(q: Queryable, applicationId: string): Promise<CertificateAssessment | null> {
+  const sources = await readCertificateSources(q, applicationId);
+  return sources && { applicationId, ...sources.assessment };
+}
+
+/**
+ * Certificates Phase 2F: the assessment together with the stored values it was made from, for the certificate snapshot
+ * of the issuance (read in the caller's transaction). Values are as stored; nothing is filled in.
+ */
+export interface CertificateSources {
+  assessment: Omit<CertificateAssessment, 'applicationId'>;
+  facts: CertificateFacts;
+  /** The training's final assignment (AD-65), or null when it was never assigned. */
+  finalAssignmentId: string | null;
+  /** Mentor transfers recorded for the training (AD-65). */
+  transfers: number;
+}
+
+export async function readCertificateSources(q: Queryable, applicationId: string): Promise<CertificateSources | null> {
   const { rows } = await q.query<Row>(
     `SELECT a.status AS application_status, t.full_name AS trainee_name, t.university, f.name AS field_name,
             a.hours AS agreed_hours,
             (SELECT min(p.start_date) FROM assignments p WHERE p.application_id = a.id)::text AS start_date,
             s.end_date::text AS end_date, s.status AS final_assignment_status, m.full_name AS final_mentor_name,
+            s.id AS final_assignment_id,
+            (SELECT count(*)::int FROM assignment_transfers x JOIN assignments p ON p.id = x.from_assignment_id
+              WHERE p.application_id = a.id) AS transfers,
             ev.id AS evaluation_id, ev.status AS evaluation_status,
             CASE WHEN ev.status = 'Submitted' THEN ev.comment END AS mentor_comment,
             coalesce(sc.total, 0) AS score_sum, coalesce(sc.scored, 0) AS score_count
@@ -87,9 +110,9 @@ export async function assessCertificate(q: Queryable, applicationId: string): Pr
     mentorComment: row.mentor_comment,
   };
   return {
-    applicationId,
-    evaluationId: row.evaluation_id,
-    eligibility,
-    readiness: certificateReadiness(facts, eligibility),
+    assessment: { evaluationId: row.evaluation_id, eligibility, readiness: certificateReadiness(facts, eligibility) },
+    facts,
+    finalAssignmentId: row.final_assignment_id,
+    transfers: row.transfers,
   };
 }

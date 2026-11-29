@@ -17,6 +17,8 @@ export default defineConfig({
           DATABASE_URL: inject('databaseUrl'),
           // Tests only: the schema owner, for seeding and assertions (test/helpers.ts `withDb`). Not a Worker setting.
           OWNER_DATABASE_URL: inject('ownerDatabaseUrl'),
+          // Tests only: the certificate issuance role (Phase 2F.1). Not a Worker setting: no deployed Worker has it.
+          ISSUER_DATABASE_URL: inject('issuerDatabaseUrl'),
           SESSION_SECRET: 'test-session-secret-0123456789abcdef0123456789',
           GOOGLE_CLIENT_ID: 'test-client-id.apps.googleusercontent.com',
           GOOGLE_HOSTED_DOMAIN: 'company.example',

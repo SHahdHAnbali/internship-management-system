@@ -1,0 +1,1398 @@
+/// <reference types="vite/client" />
+import { env } from 'cloudflare:workers';
+import jsQR from 'jsqr';
+import pg from 'pg';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Database, type AuditActor, type Queryable } from '../src/db';
+import { DEFAULT_CERTIFICATE_SETTINGS, type CertificateSettings } from '../src/domain/certificateTemplate';
+import { calendarDate } from '../src/domain/training';
+import {
+  ISSUANCE_LEASE_MS,
+  ISSUANCE_OPEN_DECISIONS,
+  issueNextCertificate,
+  type IssuanceDependencies,
+  type IssuanceResult,
+} from '../src/features/certificates/issuance/issue';
+import {
+  isVerificationCode,
+  newVerificationCode,
+  verificationModules,
+  VERIFICATION_CODE_RANDOM_BYTES,
+  VERIFICATION_URL_BASE,
+} from '../src/features/certificates/issuance/verification';
+import type { CertificateAssetSource } from '../src/features/certificates/pdf/assets';
+import type { BrowserRunBinding, CertificatePdfRequest } from '../src/features/certificates/pdf/browserRun';
+import { resetCertificateAssetCache } from '../src/features/certificates/pdf/html';
+import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
+import { prepareCertificate } from '../src/features/certificates/preparation';
+import { signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
+import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
+import { newField, seedAssignment, submitApplication } from './seed';
+
+/**
+ * Certificates Phase 2F: the issuance, Preparing → PDF → private R2 → verification → Valid, end to end on a database of
+ * its own (the claim looks at every certificate), with synthetic people only. Browser Run is a test double returning a
+ * synthetic one-page PDF and recording the page it was given; R2 is the test runtime's local bucket (never Production);
+ * the fonts are test doubles. A test clock moves 11 s per run (the Quick Action spacing). Tests run in order and each
+ * leaves no certificate ready but unissued behind, except the blocked ones (skipped by every claim).
+ */
+let isolated: IsolatedDatabase;
+let api: TestApi;
+let admin: { client: TestClient };
+const bucket = (env as unknown as { FILES: R2Bucket }).FILES;
+const AUDIT_URL = '/api/admin/audit-logs';
+
+beforeAll(async () => {
+  isolated = await createIsolatedDatabase();
+  api = isolated.api();
+  admin = await signInStaff(api, 'Admin');
+});
+beforeEach(() => resetCertificateAssetCache());
+
+const owner = <T>(work: (c: pg.Client) => Promise<T>) => withDb(work, isolated.ownerUrl);
+/** Runs `sql` as the owner with actor System (direct data changes, as a database fix would make them). */
+const ownerWrite = (sql: string, params: unknown[] = []) =>
+  owner(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    await c.query(sql, params);
+    await c.query('COMMIT');
+  });
+/** As the Worker (`ims_app`), one transaction audited as System. */
+async function asWorker<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
+  return withDb(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    try {
+      const result = await work(c as unknown as Queryable);
+      await c.query('COMMIT');
+      return result;
+    } catch (error) {
+      await c.query('ROLLBACK');
+      throw error;
+    }
+  }, isolated.appUrl);
+}
+/** As the certificate issuance role (`ims_issuer`, Phase 2F.1), one transaction audited as System. */
+async function asIssuer<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
+  return withDb(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    try {
+      const result = await work(c as unknown as Queryable);
+      await c.query('COMMIT');
+      return result;
+    } catch (error) {
+      await c.query('ROLLBACK');
+      throw error;
+    }
+  }, isolated.issuerUrl);
+}
+/** A refused statement's SQLSTATE and constraint, or 'accepted'. */
+async function attempt(url: string, sql: string, params: unknown[] = [], actor = 'System'): Promise<string> {
+  try {
+    await withDb(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', $1, true)", [actor]);
+      await c.query(sql, params);
+      await c.query('COMMIT');
+    }, url);
+    return 'accepted';
+  } catch (error) {
+    const e = error as { code?: string; constraint?: string };
+    return `${e.code}${e.constraint ? ` ${e.constraint}` : ''}`;
+  }
+}
+
+const today = () => calendarDate(new Date());
+const addDays = (date: string, days: number) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+/** The three preset designs as the editor applies them (frontend PRESET_STYLES). */
+function design(
+  preset: 'classic' | 'modern' | 'elegant',
+  orientation: 'landscape' | 'portrait',
+  language: 'ar' | 'en',
+): CertificateSettings {
+  const s = structuredClone(DEFAULT_CERTIFICATE_SETTINGS);
+  s.language = language;
+  s.layout.orientation = orientation;
+  s.layout.preset = preset;
+  if (preset === 'modern') {
+    s.layout.alignment = 'start';
+    s.typography.headingFont = { en: 'inter', ar: 'noto-sans-arabic' };
+    s.typography.bodyFont = { en: 'inter', ar: 'noto-sans-arabic' };
+    s.background = { style: 'tinted' };
+    s.border = { style: 'none', width: 'thin' };
+  } else if (preset === 'elegant') {
+    s.layout.detailsLayout = 'list';
+    s.typography.headingFont = { en: 'cormorant-garamond', ar: 'amiri' };
+    s.typography.bodyFont = { en: 'noto-serif', ar: 'noto-naskh-arabic' };
+    s.background = { style: 'pattern' };
+    s.border = { style: 'ornate', width: 'medium' };
+  }
+  return s;
+}
+const saveTemplate = (settings: CertificateSettings) =>
+  ownerWrite(
+    `INSERT INTO certificate_templates (id, settings, updated_at) VALUES (1, $1, now())
+     ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()`,
+    [JSON.stringify(settings)],
+  );
+
+/** A 300-character comment with a line break and a paragraph (code points, as R27 counts). */
+const COMMENT_AR = (() => {
+  const text = `${'أظهرت المتدربة التزامًا واضحًا. '.repeat(3)}\nأنجزت مهام React بجودة عالية.\n\n`;
+  return text + 'ج'.repeat(300 - [...text].length);
+})();
+
+interface Training {
+  applicationId: string;
+  assignmentId: string;
+  mentorId: string;
+  traineeId: string;
+}
+
+/** An eligible training (EndedEarly today) with its synthetic people; its evaluation comes from `submitted`. */
+async function training(values: { name?: string; university?: string; mentor?: string; field?: string } = {}) {
+  const hr = await signInStaff(api, 'HR');
+  const mentor = await signInStaff(api, 'Employee');
+  const trainee = await signInTrainee(api);
+  const field = await newField(admin.client);
+  const applicationId = await submitApplication(trainee.client, field.id, values.name ?? 'سارة أحمد (تجريبي)');
+  expect((await hr.client.post(`/api/hr/applications/${applicationId}/accept`)).status).toBe(200);
+  const assignmentId = await seedAssignment(
+    applicationId,
+    mentor.user.id,
+    addDays(today(), -30),
+    addDays(today(), 30),
+    'Active',
+    isolated.ownerUrl,
+  );
+  const ended = await hr.client.post(`/api/hr/assignments/${assignmentId}/complete`, {
+    endDate: today(),
+    reason: 'Synthetic early end',
+  });
+  expect(ended.status).toBe(200);
+  await ownerWrite('UPDATE employees SET full_name = $2 WHERE id = $1', [
+    mentor.user.id,
+    values.mentor ?? 'محمد علي (مرشد تجريبي)',
+  ]);
+  await ownerWrite('UPDATE trainees SET university = $2 WHERE id = $1', [
+    trainee.user.id,
+    values.university ?? 'جامعة تجريبية',
+  ]);
+  if (values.field) await ownerWrite('UPDATE fields SET name = $2 WHERE id = $1', [field.id, values.field]);
+  return { applicationId, assignmentId, mentorId: mentor.user.id, traineeId: trainee.user.id } satisfies Training;
+}
+
+/** The submitted final evaluation (seeded as the owner; `scores` frozen on inactive criteria; [] = comment-only). */
+async function submitted(t: Training, scores: number[], comment = COMMENT_AR) {
+  const id = crypto.randomUUID();
+  await owner(async (c) => {
+    await c.query('BEGIN');
+    await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+    await c.query(
+      `INSERT INTO evaluations (id, application_id, assignment_id, status, comment, hiring_recommendation, version,
+                                created_at, updated_at)
+       VALUES ($1, $2, $3, 'Draft', $4, 'Yes', 1, now(), now())`,
+      [id, t.applicationId, t.assignmentId, comment],
+    );
+    for (const [i, score] of scores.entries()) {
+      const { rows } = await c.query<{ id: string }>(
+        `INSERT INTO evaluation_criteria (id, name_ar, name_en, is_active) VALUES (gen_random_uuid(), 'معيار', $1, false)
+         RETURNING id`,
+        [`Issuance ${crypto.randomUUID()}`],
+      );
+      await c.query(
+        `INSERT INTO evaluation_scores (id, evaluation_id, criterion_id, score, frozen_name_ar, frozen_name_en, frozen_sort_order)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'اسم', 'Name', $4)`,
+        [id, rows[0]!.id, score, i + 1],
+      );
+    }
+    await c.query(
+      "UPDATE evaluations SET status = 'Submitted', submitted_by_id = $2, submitted_at = now() WHERE id = $1",
+      [id, t.mentorId],
+    );
+    await c.query('COMMIT');
+  });
+  expect(await asWorker((q) => prepareCertificate(q, t.applicationId, new Date()))).toBe('created');
+  return id;
+}
+
+interface CertificateRow {
+  id: string;
+  status: string;
+  eligible: boolean;
+  verification_code: string | null;
+  language: string | null;
+  visibility: string | null;
+  template_settings: CertificateSettings | null;
+  template_logo_sha256: string | null;
+  final_assignment_id: string | null;
+  pdf_storage_key: string | null;
+  pdf_sha256: string | null;
+  pdf_size_bytes: number | null;
+  issued_at: Date | null;
+}
+const certificate = (applicationId: string) =>
+  owner((c) => c.query<CertificateRow>('SELECT * FROM certificates WHERE application_id = $1', [applicationId])).then(
+    (r) => r.rows[0]!,
+  );
+const attempts = (certificateId: string) =>
+  owner((c) =>
+    c.query<{ id: string; status: string; reason: string | null; storage_key: string; pdf_sha256: string | null }>(
+      'SELECT id, status, reason, storage_key, pdf_sha256 FROM certificate_pdf_attempts WHERE certificate_id = $1 ORDER BY created_at, id',
+      [certificateId],
+    ),
+  ).then((r) => r.rows);
+const objectsOf = async (certificateId: string) =>
+  (await bucket.list({ prefix: `${CERTIFICATE_PDF_PREFIX}${certificateId}/` })).objects;
+
+/** A small, structurally valid one-page PDF like Chrome's (synthetic): A4 in the given orientation, one embedded font. */
+function pdf(orientation: 'landscape' | 'portrait'): Uint8Array {
+  const box = orientation === 'landscape' ? '0 0 841.92 595.92' : '0 0 595.92 841.92';
+  return new TextEncoder().encode(
+    [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Count 1 >> endobj',
+      `3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [${box}] /Resources << /Font << /F1 4 0 R >> >> >> endobj`,
+      '4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+NotoSerif-Bold /FontDescriptor 5 0 R >> endobj',
+      '5 0 obj << /Type /FontDescriptor /FontFile2 6 0 R >> endobj',
+      `6 0 obj << /Length 900 >> stream\n${'x'.repeat(900)}\nendstream endobj`,
+      'trailer << /Root 1 0 R >>',
+      '%%EOF',
+    ].join('\n'),
+  );
+}
+
+/** A Browser Run double: a PDF in the page's orientation, or `respond`'s answer; records the pages it was given. */
+function browser(
+  respond?: (request: CertificatePdfRequest) => Response | Promise<Response>,
+): BrowserRunBinding & { calls: CertificatePdfRequest[] } {
+  const calls: CertificatePdfRequest[] = [];
+  return {
+    calls,
+    async quickAction(action, options) {
+      expect(action).toBe('pdf');
+      calls.push(options);
+      if (respond) return respond(options);
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    },
+  };
+}
+/** Font doubles (the browser double never reads them). */
+const assets: CertificateAssetSource = {
+  font: (id, weight) => [{ unicodeRange: 'U+0000-FFFF', base64: btoa(`wOF2${id}${weight}`) }],
+  defaultLogoPngBase64: () => btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)),
+};
+
+/** The test clock: 11 s later at every run, so the Quick Action spacing never blocks a test by accident. */
+let clock = Date.now();
+const DECIDED = { ownerDecisions: [...ISSUANCE_OPEN_DECISIONS] };
+function deps(overrides: Partial<IssuanceDependencies> = {}): IssuanceDependencies & { close(): Promise<void> } {
+  const db = new Database(isolated.appUrl);
+  const issuerDb = new Database(isolated.issuerUrl);
+  clock += 11_000;
+  const at = clock;
+  return {
+    db,
+    issuerDb,
+    browser: browser(),
+    bucket,
+    assets,
+    now: () => new Date(at),
+    activation: DECIDED,
+    close: async () => {
+      await db.close();
+      await issuerDb.close();
+    },
+    ...overrides,
+  };
+}
+async function run(overrides: Partial<IssuanceDependencies> = {}): Promise<IssuanceResult> {
+  const d = deps(overrides);
+  try {
+    return await issueNextCertificate(d);
+  } finally {
+    await d.close();
+  }
+}
+
+/** Decodes the QR code the page draws (its SVG path, module by module) with an independent decoder. */
+function decodePageQr(html: string): string | null {
+  const svg = /data-verification-qr=""><rect width="(\d+)" height="\d+" fill="#ffffff"><\/rect><path d="([^"]*)"/.exec(
+    html,
+  );
+  if (!svg) return null;
+  const total = Number(svg[1]);
+  const dark = Array.from({ length: total }, () => new Array<boolean>(total).fill(false));
+  for (const m of svg[2]!.matchAll(/M(\d+) (\d+)h(\d+)v1h-\d+z/g)) {
+    for (let x = 0; x < Number(m[3]); x++) dark[Number(m[2])]![Number(m[1]) + x] = true;
+  }
+  const scale = 4;
+  const size = total * scale;
+  const pixels = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const v = dark[Math.floor(y / scale)]![Math.floor(x / scale)] ? 0 : 255;
+      pixels.set([v, v, v, 255], (y * size + x) * 4);
+    }
+  }
+  return jsQR(pixels, size, size)?.data ?? null;
+}
+
+describe('disabled unless activated (Phase 2F isolation)', () => {
+  it('without the open owner decisions nothing runs, reads or writes', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const before = await certificate(t.applicationId);
+    const b = browser();
+    for (const activation of [null, { ownerDecisions: [] }, { ownerDecisions: ['hrSignature' as const] }]) {
+      const result = await run({ activation, browser: b });
+      expect(result.outcome).toBe('disabled');
+    }
+    expect(await run({ activation: null })).toEqual({ outcome: 'disabled', undecided: [...ISSUANCE_OPEN_DECISIONS] });
+    expect(ISSUANCE_OPEN_DECISIONS).toEqual(['hrSignature', 'certificateReadyEmail']);
+    expect(b.calls).toEqual([]);
+    expect(await certificate(t.applicationId)).toEqual(before);
+    expect(await attempts(before.id)).toEqual([]);
+    expect(await objectsOf(before.id)).toEqual([]);
+    // Issued now, so the following tests start from a clean state.
+    expect(await run()).toMatchObject({ outcome: 'issued', certificateId: before.id });
+  });
+
+  it('no deployed module imports the issuance, and no route or Cron reaches it', () => {
+    const sources = import.meta.glob('../src/**/*.ts', { query: '?raw', import: 'default', eager: true });
+    const importers = Object.entries(sources)
+      .filter(([path]) => !path.includes('/features/certificates/issuance/'))
+      .filter(([, text]) => /certificates\/issuance|ims_issue_certificate|issueNextCertificate/.test(text as string))
+      .map(([path]) => path);
+    expect(importers).toEqual([]);
+  });
+
+  it('adds no certificate API: nothing is exposed to any role or anonymously', async () => {
+    for (const path of ['/api/certificates', '/api/certificates/issue', '/api/admin/certificates/issue', '/c/ABC']) {
+      expect((await admin.client.post(path, {})).status).toBe(404);
+      expect((await admin.client.get(path)).status).toBe(404);
+      expect((await api.client().get(path)).status).toBe(401); // secure by default: no anonymous route at all
+    }
+  });
+});
+
+describe('issuing (synthetic records, every design)', () => {
+  for (const preset of ['classic', 'modern', 'elegant'] as const) {
+    for (const orientation of ['landscape', 'portrait'] as const) {
+      for (const language of ['ar', 'en'] as const) {
+        it(`${preset}, ${orientation}, ${language}: one private PDF, verified, then Valid`, async () => {
+          const settings = design(preset, orientation, language);
+          await saveTemplate(settings);
+          const t = await training();
+          const evaluationId = await submitted(t, [4, 4]); // Very Good
+          const record = await certificate(t.applicationId);
+          const b = browser();
+          const sentBefore = api.emails.sent.length;
+
+          const result = await run({ browser: b });
+          expect(result).toMatchObject({ outcome: 'issued', certificateId: record.id });
+
+          // One Browser Run request, for this certificate's page, in the design's orientation.
+          expect(b.calls).toHaveLength(1);
+          expect(b.calls[0]!.pdfOptions.landscape).toBe(orientation === 'landscape');
+          const html = b.calls[0]!.html;
+          expect(html).toContain(`lang="${language}"`);
+
+          const issued = await certificate(t.applicationId);
+          expect(issued).toMatchObject({
+            id: record.id,
+            status: 'Valid',
+            eligible: true,
+            language,
+            visibility: 'Private',
+            template_logo_sha256: null,
+            final_assignment_id: t.assignmentId,
+          });
+          expect(issued.template_settings).toEqual({ ...settings, language });
+          expect(isVerificationCode(issued.verification_code)).toBe(true);
+          expect(issued.issued_at).toBeInstanceOf(Date);
+
+          // The stored object: private R2, under the certificate's prefix, exactly the recorded size and hash.
+          const objects = await objectsOf(record.id);
+          expect(objects.map((o) => o.key)).toEqual([issued.pdf_storage_key]);
+          const object = (await bucket.get(issued.pdf_storage_key!))!;
+          const bytes = new Uint8Array(await object.arrayBuffer());
+          expect(bytes.length).toBe(issued.pdf_size_bytes);
+          expect(await sha256Hex(bytes)).toBe(issued.pdf_sha256);
+          expect(object.httpMetadata?.contentType).toBe('application/pdf');
+          expect(await attempts(record.id)).toEqual([
+            {
+              id: expect.any(String),
+              status: 'Issued',
+              reason: null,
+              storage_key: issued.pdf_storage_key,
+              pdf_sha256: issued.pdf_sha256,
+            },
+          ]);
+          // The QR code on the page is the real one: it decodes to the certificate's stable public URL.
+          expect(decodePageQr(html)).toBe(`${VERIFICATION_URL_BASE}${issued.verification_code}`);
+          expect(evaluationId).toBeTruthy();
+          expect(api.emails.sent.length).toBe(sentBefore); // no e-mail of any kind
+        });
+      }
+    }
+  }
+
+  it('prints the authoritative values exactly: mixed languages, the 300-character comment with its paragraphs', async () => {
+    await saveTemplate(design('classic', 'landscape', 'en'));
+    const t = await training({
+      name: 'عبد الرحمن الخطيب (تجريبي)',
+      university: 'Synthetic University of Applied Science',
+      mentor: 'Omar Ali (synthetic)',
+      field: 'تطوير الويب',
+    });
+    expect([...COMMENT_AR].length).toBe(300);
+    await submitted(t, [5]); // Excellent
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    const html = b.calls[0]!.html;
+    for (const value of [
+      'عبد الرحمن الخطيب (تجريبي)',
+      'Synthetic University of Applied Science',
+      'Omar Ali (synthetic)',
+      'تطوير الويب',
+      'Excellent',
+      '240',
+    ]) {
+      expect(html).toContain(value);
+    }
+    // Whole, never cut, line breaks and the paragraph kept (pre-line), in its own direction.
+    expect(html).toContain(COMMENT_AR);
+    expect(html).toMatch(/data-dynamic="trainerComment"[^>]*style="[^"]*white-space:pre-line/);
+    expect((await certificate(t.applicationId)).language).toBe('en');
+  });
+
+  it('a comment-only evaluation (no active criterion) is issued without any grade item', async () => {
+    await saveTemplate(design('modern', 'portrait', 'ar'));
+    const t = await training();
+    await submitted(t, []);
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    const html = b.calls[0]!.html;
+    expect(html).not.toContain('data-dynamic="grade"');
+    for (const label of ['ممتاز', 'جيد جدًا', 'Excellent', 'Very Good']) expect(html).not.toContain(label);
+  });
+
+  it('a template with an uploaded logo is issued with that logo, recorded by its hash', async () => {
+    const settings = design('classic', 'landscape', 'ar');
+    settings.logo.source = 'uploaded';
+    await saveTemplate(settings);
+    const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    await ownerWrite("UPDATE certificate_templates SET logo_image = $1, logo_content_type = 'image/png' WHERE id = 1", [
+      logo,
+    ]);
+    const t = await training();
+    await submitted(t, [5]);
+    expect((await run()).outcome).toBe('issued');
+    expect((await certificate(t.applicationId)).template_logo_sha256).toBe(await sha256Hex(logo));
+    await ownerWrite('UPDATE certificate_templates SET logo_image = NULL, logo_content_type = NULL WHERE id = 1');
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+  });
+
+  it('C79: the verification code is 128 bits from the CSPRNG, one to one, URL- and QR-safe, with a stable QR code', () => {
+    // Exactly 16 random bytes from crypto.getRandomValues per code, and nothing else (no id, date or counter).
+    const spy = vi.spyOn(crypto, 'getRandomValues');
+    const code = newVerificationCode();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((spy.mock.calls[0]![0] as Uint8Array).length).toBe(VERIFICATION_CODE_RANDOM_BYTES);
+    spy.mockRestore();
+    expect(VERIFICATION_CODE_RANDOM_BYTES * 8).toBeGreaterThanOrEqual(128);
+    expect(code).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    // The encoding is one to one: 128 bits in, 128 bits back out (no bit of randomness is lost).
+    for (const bytes of [
+      new Uint8Array(16),
+      new Uint8Array(16).fill(255),
+      crypto.getRandomValues(new Uint8Array(16)),
+    ]) {
+      const encoded = newVerificationCode(() => bytes);
+      let value = 0n;
+      for (const c of encoded) value = value * 32n + BigInt('0123456789ABCDEFGHJKMNPQRSTVWXYZ'.indexOf(c));
+      expect(value).toBe(bytes.reduce((v, b) => (v << 8n) | BigInt(b), 0n));
+    }
+    expect(newVerificationCode((b) => b.fill(0))).toBe('0'.repeat(26));
+    expect(newVerificationCode((b) => b.fill(255))).toBe(`7${'Z'.repeat(25)}`);
+    // Each bit of the input changes the code (no bit ignored).
+    const base = newVerificationCode((b) => b.fill(0));
+    for (let bit = 0; bit < 128; bit++) {
+      const flipped = newVerificationCode((b) => {
+        b.fill(0);
+        b[bit >> 3] = 1 << (bit & 7);
+        return b;
+      });
+      expect(flipped).not.toBe(base);
+    }
+    const codes = new Set(Array.from({ length: 5000 }, () => newVerificationCode()));
+    expect(codes.size).toBe(5000);
+    for (const c of codes) expect(isVerificationCode(c)).toBe(true);
+    expect(isVerificationCode('8' + 'Z'.repeat(25))).toBe(false); // above 128 bits: not canonical
+    expect(isVerificationCode('0'.repeat(25) + 'I')).toBe(false); // ambiguous letters never appear
+    // The URL is the approved one, URL-safe as is; the QR code stays version 4 (33 modules) and is deterministic.
+    const url = `${VERIFICATION_URL_BASE}${code}`;
+    expect(encodeURIComponent(code)).toBe(code);
+    expect(new URL(url).pathname).toBe(`/c/${code}`);
+    expect(verificationModules(code).length).toBe(33);
+    expect(verificationModules(code)).toEqual(verificationModules(code));
+  });
+});
+
+describe('repeated and concurrent processing', () => {
+  it('nothing ready: idle; an issued certificate is never processed again', async () => {
+    const b = browser();
+    expect(await run({ browser: b })).toEqual({ outcome: 'idle', blocked: {} });
+    expect(b.calls).toEqual([]);
+  });
+
+  it('the issuance function is idempotent: the same PDF again changes nothing, another PDF never replaces it', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    expect((await run()).outcome).toBe('issued');
+    const issued = await certificate(t.applicationId);
+    const [done] = await attempts(issued.id);
+    const call = (attemptId: string) =>
+      asIssuer((q) =>
+        q.query<{ outcome: string }>(
+          'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now()) AS outcome',
+          [
+            issued.id,
+            attemptId,
+            'ar',
+            JSON.stringify(issued.template_settings),
+            t.assignmentId,
+            issued.pdf_sha256,
+            issued.pdf_size_bytes,
+          ],
+        ),
+      ).then((r) => r.rows[0]!.outcome);
+    expect(await call(done!.id)).toBe('already_issued');
+    expect(await certificate(t.applicationId)).toEqual(issued);
+  });
+
+  it('two runs at the same time: one renders and issues, the other is held back; one PDF, one issuance', async () => {
+    const t = await training();
+    await submitted(t, [4, 5]);
+    const record = await certificate(t.applicationId);
+    const b = browser(async (options) => {
+      await new Promise((r) => setTimeout(r, 300)); // still rendering while the second run claims
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    const results = await Promise.all([run({ browser: b }), run({ browser: b })]);
+    expect(results.map((r) => r.outcome).sort()).toEqual(['issued', 'throttled']);
+    expect(b.calls).toHaveLength(1);
+    expect(await objectsOf(record.id)).toHaveLength(1);
+    expect((await attempts(record.id)).map((a) => a.status)).toEqual(['Issued']);
+  });
+
+  it('the Quick Action spacing: no new rendering within 10 s of the last one', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const first = deps();
+    const now = first.now();
+    await first.close();
+    // A run that just finished (resolved now) ...
+    const ended = deps({ browser: browser(() => new Response('{}', { status: 503 })), now: () => now });
+    expect((await issueNextCertificate(ended)).outcome).toBe('not_issued');
+    await ended.close();
+    // ... holds the next run 5 s later, and lets it through 11 s later.
+    const soon = deps({ now: () => new Date(now.getTime() + 5_000) });
+    expect(await issueNextCertificate(soon)).toEqual({ outcome: 'throttled', retryAfterSeconds: 5 });
+    await soon.close();
+    clock = now.getTime();
+    expect((await run()).outcome).toBe('issued');
+  });
+});
+
+describe('failures leave the certificate Preparing and every object known', () => {
+  /** A ready certificate for the failure tests; retried successfully at the end of each test. */
+  async function ready() {
+    const t = await training();
+    await submitted(t, [5]);
+    return { t, record: await certificate(t.applicationId) };
+  }
+
+  it('Browser Run 429 and 5xx: retryable, nothing stored, attempt Failed; a later run issues', async () => {
+    const { t, record } = await ready();
+    const limited = await run({
+      browser: browser(() => new Response('{"success":false}', { status: 429, headers: { 'retry-after': '12' } })),
+    });
+    expect(limited).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'browser.rate_limited',
+      retryable: true,
+      retryAfterSeconds: 12,
+    });
+    const down = await run({ browser: browser(() => new Response('{}', { status: 503 })) });
+    expect(down).toMatchObject({ outcome: 'not_issued', reason: 'browser.unavailable', retryable: true });
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    expect(await objectsOf(record.id)).toEqual([]);
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Failed', 'browser.rate_limited'],
+      ['Failed', 'browser.unavailable'],
+    ]);
+    // The verification code was assigned once and is kept through the failures.
+    const code = (await certificate(t.applicationId)).verification_code;
+    expect((await run()).outcome).toBe('issued');
+    expect((await certificate(t.applicationId)).verification_code).toBe(code);
+  });
+
+  it('R2 write failure: Unreferenced (an object may exist), never issued', async () => {
+    const { t, record } = await ready();
+    const failing = {
+      ...bucket,
+      head: bucket.head.bind(bucket),
+      put: async () => {
+        throw new Error('r2 down');
+      },
+    } as unknown as R2Bucket;
+    expect(await run({ bucket: failing })).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'storage.failed',
+      retryable: true,
+    });
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([['Unreferenced', 'storage.failed']]);
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('R2 integrity failure at the final verification: the object is kept, Unreferenced, never issued', async () => {
+    const { t, record } = await ready();
+    let heads = 0;
+    const tampered = {
+      put: bucket.put.bind(bucket),
+      head: async (key: string) => {
+        const head = (await bucket.head(key))!;
+        return ++heads === 2 ? ({ ...head, size: head.size + 1 } as R2Object) : head; // the second check
+      },
+    } as unknown as R2Bucket;
+    expect(await run({ bucket: tampered })).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'storage.integrity_failed',
+    });
+    const [failed] = await attempts(record.id);
+    expect(failed).toMatchObject({ status: 'Unreferenced', reason: 'storage.integrity_failed' });
+    expect((await objectsOf(record.id)).map((o) => o.key)).toEqual([failed!.storage_key]); // kept, never deleted
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    expect((await run()).outcome).toBe('issued');
+    expect(await objectsOf(record.id)).toHaveLength(2);
+  });
+
+  it('the issuance transaction fails after the PDF is stored: rolled back, the orphan is recorded, a retry issues', async () => {
+    const { t, record } = await ready();
+    const real = new Database(isolated.issuerUrl);
+    // The issuance (as ims_issuer): everything runs, the function included, then the commit fails (rolled back).
+    const issuerDb = {
+      transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> {
+        return real.transaction(actor, async (tx) => {
+          await work(tx);
+          throw new Error('connection lost before commit');
+        });
+      },
+    };
+    try {
+      expect(await run({ issuerDb })).toMatchObject({
+        outcome: 'not_issued',
+        reason: 'issuance.failed',
+        retryable: true,
+      });
+    } finally {
+      await real.close();
+    }
+    const after = await certificate(t.applicationId);
+    expect(after).toMatchObject({ status: 'Preparing', pdf_storage_key: null, issued_at: null });
+    const [orphan] = await attempts(record.id);
+    expect(orphan).toMatchObject({ status: 'Unreferenced', reason: 'issuance.failed' });
+    expect((await objectsOf(record.id)).map((o) => o.key)).toEqual([orphan!.storage_key]);
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('a run that stops without recording anything leaves a Pending claim, resolved as lease.expired after the lease', async () => {
+    const { t, record } = await ready();
+    const real = new Database(isolated.appUrl);
+    let transactions = 0;
+    const db = {
+      transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> {
+        if (++transactions === 1) return real.transaction(actor, work);
+        return Promise.reject(new Error('database unreachable'));
+      },
+    };
+    const issuerDb = { transaction: () => Promise.reject(new Error('database unreachable')) };
+    try {
+      expect(await run({ db, issuerDb })).toMatchObject({ outcome: 'not_issued', reason: 'issuance.failed' });
+    } finally {
+      await real.close();
+    }
+    expect((await attempts(record.id)).map((a) => a.status)).toEqual(['Pending']);
+    expect((await run()).outcome).toBe('throttled'); // the claim holds
+    clock += ISSUANCE_LEASE_MS;
+    expect((await run()).outcome).toBe('issued');
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Unreferenced', 'lease.expired'],
+      ['Issued', null],
+    ]);
+    expect(await objectsOf(record.id)).toHaveLength(2);
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+});
+
+describe('stale data: a PDF is issued only for the records and template it was rendered from', () => {
+  async function changingDuringRender(change: (t: Training) => Promise<void>) {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const b = browser(async (options) => {
+      await change(t);
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    return { t, record, b, result: await run({ browser: b }) };
+  }
+
+  it('a source record changed while rendering (a corrected name): stale, kept Unreferenced; the retry prints the new value', async () => {
+    const { t, record, result } = await changingDuringRender((x) =>
+      ownerWrite('UPDATE trainees SET full_name = $2 WHERE id = $1', [x.traineeId, 'Corrected Name (synthetic)']),
+    );
+    expect(result).toMatchObject({ outcome: 'not_issued', reason: 'source.stale', retryable: true });
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain('Corrected Name (synthetic)');
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Unreferenced', 'source.stale'],
+      ['Issued', null],
+    ]);
+  });
+
+  it('the evaluation corrected while rendering (another grade and comment): stale, never issued with the old ones', async () => {
+    const { t, result } = await changingDuringRender((x) =>
+      ownerWrite('UPDATE evaluations SET comment = $2 WHERE application_id = $1', [
+        x.applicationId,
+        'Corrected comment.',
+      ]).catch(() =>
+        // A submitted evaluation changes only through an authorized correction (database guards): record one.
+        owner(async (c) => {
+          await c.query('BEGIN');
+          await c.query("SELECT set_config('ims.actor_type', 'Staff', true), set_config('ims.actor_id', $1, true)", [
+            x.mentorId,
+          ]);
+          const { rows } = await c.query<{ id: string }>('SELECT id FROM evaluations WHERE application_id = $1', [
+            x.applicationId,
+          ]);
+          await c.query(
+            `INSERT INTO evaluation_corrections (id, evaluation_id, corrected_by_id, corrected_at, reason)
+               VALUES (gen_random_uuid(), $1, $2, now(), NULL)`,
+            [rows[0]!.id, x.mentorId],
+          );
+          await c.query("UPDATE evaluations SET comment = 'Corrected comment.', version = version + 1 WHERE id = $1", [
+            rows[0]!.id,
+          ]);
+          await c.query('COMMIT');
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ outcome: 'not_issued', reason: 'source.stale' });
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain('Corrected comment.');
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+
+  it('the template changed while rendering: stale, the object kept Unreferenced; a retry uses the new template', async () => {
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    const { t, record, result } = await changingDuringRender(() => saveTemplate(design('elegant', 'portrait', 'ar')));
+    expect(result).toMatchObject({ outcome: 'not_issued', reason: 'source.stale', retryable: true });
+    const [stale] = await attempts(record.id);
+    expect(stale).toMatchObject({ status: 'Unreferenced', reason: 'source.stale' });
+    expect((await objectsOf(record.id)).map((o) => o.key)).toEqual([stale!.storage_key]);
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.pdfOptions.landscape).toBe(false);
+    expect((await certificate(t.applicationId)).template_settings?.layout.preset).toBe('elegant');
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+  });
+
+  it('eligibility lost while rendering (the training returned to Active): not ready, not issued, stays Preparing', async () => {
+    let assignmentId = '';
+    const t = await training();
+    assignmentId = t.assignmentId;
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const b = browser(async (options) => {
+      await ownerWrite("UPDATE assignments SET status = 'Active' WHERE id = $1", [assignmentId]);
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    expect(await run({ browser: b })).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'source.not_ready',
+      retryable: false,
+    });
+    expect(await certificate(t.applicationId)).toMatchObject({ status: 'Preparing', eligible: false });
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Unreferenced', 'source.not_ready'],
+    ]);
+    expect(await run()).toEqual({ outcome: 'idle', blocked: {} }); // never picked again while not eligible
+  });
+});
+
+describe('cases that need an owner decision are blocked, never decided here', () => {
+  it('a training with a mentor transfer (printed start date undecided) and a stored comment over 300 characters', async () => {
+    const transferred = await training();
+    const earlier = await seedAssignment(
+      transferred.applicationId,
+      transferred.mentorId,
+      addDays(today(), -40),
+      addDays(today(), -31),
+      'Transferred',
+      isolated.ownerUrl,
+    );
+    await ownerWrite(
+      `WITH d AS (
+         INSERT INTO transfer_decisions (id, application_id, from_assignment_id, incoming_employee_id, effective_date, reason,
+                                         decided_by_id, decided_at, status, resolved_at, resolved_by_id)
+         VALUES (gen_random_uuid(), $4, $1, $3, current_date - 31, 'Synthetic transfer', $3, now(), 'Executed', now(), $3)
+         RETURNING id)
+       INSERT INTO assignment_transfers (id, from_assignment_id, to_assignment_id, transferred_by_id, transferred_at, decision_id)
+       SELECT gen_random_uuid(), $1, $2, $3, now(), d.id FROM d`,
+      [earlier, transferred.assignmentId, transferred.mentorId, transferred.applicationId],
+    );
+    await submitted(transferred, [5]);
+    const long = await training();
+    await submitted(long, [5], 'ت'.repeat(301));
+
+    const b = browser();
+    expect(await run({ browser: b })).toEqual({
+      outcome: 'idle',
+      blocked: { 'transfer.start_date_undecided': 1, 'comment.over_limit': 1 },
+    });
+    expect(b.calls).toEqual([]);
+    for (const t of [transferred, long]) {
+      const record = await certificate(t.applicationId);
+      expect(record).toMatchObject({ status: 'Preparing', eligible: true });
+      expect(await attempts(record.id)).toEqual([]);
+    }
+  });
+});
+
+describe('database protections (ims_app and the schema owner)', () => {
+  let issued: CertificateRow;
+  beforeAll(async () => {
+    const a = await training();
+    await submitted(a, [5]);
+    expect((await run()).outcome).toBe('issued');
+    issued = await certificate(a.applicationId);
+  });
+
+  it('the Worker cannot write a status or an issuance column, and cannot delete', async () => {
+    for (const sql of [
+      "UPDATE certificates SET status = 'Valid' WHERE id = $1",
+      "UPDATE certificates SET visibility = 'Private' WHERE id = $1",
+      "UPDATE certificates SET pdf_storage_key = 'certificates/x.pdf' WHERE id = $1",
+      'UPDATE certificates SET issued_at = now() WHERE id = $1',
+      "UPDATE certificates SET language = 'en' WHERE id = $1",
+      'DELETE FROM certificates WHERE id = $1',
+      'DELETE FROM certificate_pdf_attempts WHERE certificate_id = $1',
+    ]) {
+      expect(await attempt(isolated.appUrl, sql, [issued.id])).toBe('42501');
+    }
+  });
+
+  it('only ims_issue_certificate issues, even for the schema owner; an issued certificate never changes', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    // Even a complete, consistent direct write by the schema owner: only the function may issue.
+    expect(
+      await attempt(
+        isolated.ownerUrl,
+        `UPDATE certificates SET status = 'Valid', verification_code = '0WNERD1RECT10000000000000A', language = 'ar', visibility = 'Private',
+                template_settings = '{}', final_assignment_id = $2, pdf_storage_key = 'certificates/' || id || '/' || gen_random_uuid() || '.pdf',
+                pdf_sha256 = repeat('a', 64), pdf_size_bytes = 2048, issued_at = now()
+          WHERE id = $1`,
+        [record.id, t.assignmentId],
+      ),
+    ).toBe('23001 certificates_issued_by_function');
+    for (const sql of [
+      "UPDATE certificates SET status = 'Preparing' WHERE id = $1",
+      "UPDATE certificates SET pdf_sha256 = repeat('0', 64) WHERE id = $1",
+      "UPDATE certificates SET language = 'en' WHERE id = $1",
+      'UPDATE certificates SET updated_at = now() WHERE id = $1',
+    ]) {
+      expect(await attempt(isolated.ownerUrl, sql, [issued.id])).toBe('23001 certificates_valid_immutable');
+    }
+    // Issue it, so no ready certificate is left behind.
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('a record is created Preparing without a code; a verification code is set once and never changes', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const set = (code: string) =>
+      attempt(isolated.appUrl, 'UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, code]);
+    expect(await set('lowercase-no')).toBe('23514 ck_certificates_verification_code');
+    expect(await set('0ABCDEFGHJKMNPQRSTVWXYZ012')).toBe('accepted');
+    expect(await set('0ABCDEFGHJKMNPQRSTVWXYZ013')).toBe('23001 certificates_verification_code_immutable');
+    expect(
+      await attempt(isolated.ownerUrl, 'UPDATE certificates SET verification_code = NULL WHERE id = $1', [record.id]),
+    ).toBe('23001 certificates_verification_code_immutable');
+    const other = await training();
+    await submitted(other, [5]);
+    const otherRecord = await certificate(other.applicationId);
+    expect(
+      await attempt(isolated.appUrl, 'UPDATE certificates SET verification_code = $2 WHERE id = $1', [
+        otherRecord.id,
+        '0ABCDEFGHJKMNPQRSTVWXYZ012',
+      ]),
+    ).toBe('23505 ux_certificates_verification_code');
+    expect((await run()).outcome).toBe('issued');
+    expect((await run()).outcome).toBe('issued');
+    expect((await certificate(t.applicationId)).verification_code).toBe('0ABCDEFGHJKMNPQRSTVWXYZ012');
+  });
+
+  it('the function: SECURITY DEFINER owned by the schema owner, fixed search path, EXECUTE for ims_issuer only', async () => {
+    const { rows } = await owner((c) =>
+      c.query(
+        `SELECT p.prosecdef AS secdef, p.proconfig AS config,
+                pg_get_userbyid(p.proowner) = (SELECT tableowner FROM pg_tables WHERE tablename = 'certificates') AS owned_by_schema_owner,
+                EXISTS (SELECT 1 FROM aclexplode(p.proacl) x WHERE x.grantee = 0 AND x.privilege_type = 'EXECUTE') AS public_exec,
+                has_function_privilege('ims_app', p.oid, 'EXECUTE') AS app_exec,
+                has_function_privilege('ims_issuer', p.oid, 'EXECUTE') AS issuer_exec,
+                (SELECT array_agg(pg_get_userbyid(x.grantee)::text ORDER BY 1) FROM aclexplode(p.proacl) x
+                  WHERE x.privilege_type = 'EXECUTE' AND x.grantee <> p.proowner) AS grantees,
+                pg_has_role('ims_app', 'ims_issuer', 'MEMBER') AS app_is_issuer,
+                pg_has_role('ims_issuer', 'ims_app', 'MEMBER') AS issuer_is_app
+           FROM pg_proc p WHERE p.proname = 'ims_issue_certificate'`,
+      ),
+    );
+    expect(rows).toEqual([
+      {
+        secdef: true,
+        config: ['search_path=pg_catalog, public, pg_temp'],
+        owned_by_schema_owner: true,
+        public_exec: false,
+        app_exec: false,
+        issuer_exec: true,
+        grantees: ['ims_issuer'],
+        app_is_issuer: false,
+        issuer_is_app: false,
+      },
+    ]);
+  });
+
+  it('ims_app cannot issue: not with a forged System actor, not with its own claim and fabricated PDF metadata', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    // Everything ims_app may legitimately do for a claim, then a fabricated hash and size for an object never written.
+    const attemptId = crypto.randomUUID();
+    await asWorker(async (q) => {
+      await q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]);
+      await q.query(
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES ($1, $2, $3, 'Pending', now())`,
+        [attemptId, record.id, `${CERTIFICATE_PDF_PREFIX}${record.id}/${crypto.randomUUID()}.pdf`],
+      );
+    });
+    const settings = JSON.stringify({ ...design('classic', 'landscape', 'ar') });
+    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'f'.repeat(64), 4096];
+    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now())';
+    for (const actor of ['System', 'Staff', '']) {
+      expect(await attempt(isolated.appUrl, call, args, actor)).toBe('42501'); // permission denied for function
+    }
+    // Nor directly, nor by pretending the attempt was issued.
+    expect(await attempt(isolated.appUrl, "UPDATE certificates SET status = 'Valid' WHERE id = $1", [record.id])).toBe(
+      '42501',
+    );
+    expect(
+      await attempt(
+        isolated.appUrl,
+        "UPDATE certificate_pdf_attempts SET status = 'Issued', pdf_sha256 = repeat('f', 64), pdf_size_bytes = 4096, resolved_at = now() WHERE id = $1",
+        [attemptId],
+      ),
+    ).toBe('23001 certificate_pdf_attempts_issued_matches');
+
+    // Even if EXECUTE were granted to ims_app by mistake, the function refuses every session that is not ims_issuer.
+    await owner((c) =>
+      c.query(
+        'GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz) TO ims_app',
+      ),
+    );
+    try {
+      expect(await attempt(isolated.appUrl, call, args, 'System')).toBe('42501 certificates_issuer_role');
+    } finally {
+      await owner((c) =>
+        c.query(
+          'REVOKE EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz) FROM ims_app',
+        ),
+      );
+    }
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    // Release the hand-made claim through the lease, then issue normally.
+    clock += ISSUANCE_LEASE_MS;
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('ims_issuer: System actor required (audit), and every record, attempt and source check holds', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const attemptId = crypto.randomUUID();
+    await asWorker(async (q) => {
+      await q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]);
+      await q.query(
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES ($1, $2, $3, 'Pending', now())`,
+        [attemptId, record.id, `${CERTIFICATE_PDF_PREFIX}${record.id}/${crypto.randomUUID()}.pdf`],
+      );
+    });
+    const settings = JSON.stringify(design('classic', 'landscape', 'ar'));
+    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now()) AS o';
+    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'a'.repeat(64), 4096];
+    for (const actor of ['Staff', 'Trainee', 'Anonymous', '']) {
+      expect(await attempt(isolated.issuerUrl, call, args, actor)).toBe('42501 certificates_issued_by_system');
+    }
+    const outcome = (values: unknown[]) =>
+      asIssuer((q) => q.query<{ o: string }>(call, values)).then((r) => r.rows[0]!.o);
+    expect(await outcome([record.id, crypto.randomUUID(), ...args.slice(2)])).toBe('attempt_invalid'); // made up
+    const [issuedAttempt] = await attempts(issued.id);
+    expect(await outcome([record.id, issuedAttempt!.id, ...args.slice(2)])).toBe('attempt_invalid'); // another's
+    expect(await attempt(isolated.issuerUrl, call, [record.id, attemptId, 'en', ...args.slice(3)])).toBe(
+      '23001 certificates_issuance_values', // the language must be the template's
+    );
+    // Another training's assignment, or an earlier (not the current final) assignment: not ready.
+    const other = await training();
+    expect(await outcome([record.id, attemptId, 'ar', settings, null, other.assignmentId, 'a'.repeat(64), 4096])).toBe(
+      'not_ready',
+    );
+    const earlier = await seedAssignment(
+      t.applicationId,
+      t.mentorId,
+      addDays(today(), -60),
+      addDays(today(), -45),
+      'Completed',
+      isolated.ownerUrl,
+    );
+    // Made the earlier one (it was seeded last); the training's final assignment stays t.assignmentId.
+    await ownerWrite("UPDATE assignments SET created_at = created_at - interval '1 day' WHERE id = $1", [earlier]);
+    expect(await outcome([record.id, attemptId, 'ar', settings, null, earlier, 'a'.repeat(64), 4096])).toBe(
+      'not_ready',
+    );
+    // The issuer role cannot create a claim, a code or a certificate, nor write a status directly.
+    for (const sql of [
+      "UPDATE certificates SET status = 'Valid' WHERE id = $1",
+      'UPDATE certificates SET verification_code = NULL WHERE id = $1',
+      `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+       SELECT gen_random_uuid(), c.id, 'certificates/' || c.id || '/' || gen_random_uuid() || '.pdf', 'Pending', now()
+         FROM certificates c WHERE c.id = $1`,
+      'DELETE FROM certificate_pdf_attempts WHERE certificate_id = $1',
+      'DELETE FROM certificates WHERE id = $1',
+    ]) {
+      expect(await attempt(isolated.issuerUrl, sql, [record.id])).toBe('42501');
+    }
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    clock += ISSUANCE_LEASE_MS;
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('trust boundary (documented, not a defect): the database cannot see R2, so it records what ims_issuer declares', async () => {
+    // ims_issuer, given a genuine claim, can declare a hash and size for an object that was never written: PostgreSQL
+    // has no access to R2. The issuance code verifies the object (twice) before calling; nothing else can.
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const attemptId = crypto.randomUUID();
+    const key = `${CERTIFICATE_PDF_PREFIX}${record.id}/${crypto.randomUUID()}.pdf`;
+    await asWorker(async (q) => {
+      await q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]);
+      await q.query(
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES ($1, $2, $3, 'Pending', now())`,
+        [attemptId, record.id, key],
+      );
+    });
+    const outcome = await asIssuer((q) =>
+      q.query<{ o: string }>('SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now()) AS o', [
+        record.id,
+        attemptId,
+        'ar',
+        JSON.stringify(design('classic', 'landscape', 'ar')),
+        null,
+        t.assignmentId,
+        'b'.repeat(64),
+        4096,
+      ]),
+    ).then((r) => r.rows[0]!.o);
+    expect(outcome).toBe('issued');
+    expect(await bucket.head(key)).toBeNull(); // recorded, never stored: only the issuance code's R2 check prevents this
+    expect((await certificate(t.applicationId)).pdf_storage_key).toBe(key); // the key is the attempt's, never chosen
+  });
+
+  it('ims_issuer: exactly the privileges of the issuance transaction', async () => {
+    const { rows } = await owner((c) =>
+      c.query<{ table: string; privilege: string }>(
+        `SELECT t AS table, p AS privilege FROM unnest($1::text[]) AS t,
+                unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','TRIGGER','REFERENCES']) AS p
+          WHERE has_table_privilege('ims_issuer', format('public.%I', t), p) ORDER BY 1, 2`,
+        [
+          [
+            'audit_logs',
+            'assignment_transfers',
+            'assignments',
+            'certificate_pdf_attempts',
+            'certificate_templates',
+            'certificates',
+            'employees',
+            'evaluation_scores',
+            'evaluations',
+            'fields',
+            'trainees',
+            'training_applications',
+            'user_sessions',
+            'notifications',
+            'application_attachments',
+            'roles',
+          ],
+        ],
+      ),
+    );
+    expect(rows.map((r) => `${r.table}:${r.privilege}`)).toEqual([
+      'assignment_transfers:SELECT',
+      'assignments:SELECT',
+      'audit_logs:INSERT',
+      'certificate_pdf_attempts:SELECT',
+      'certificate_templates:SELECT',
+      'certificates:SELECT',
+      'employees:SELECT',
+      'evaluation_scores:SELECT',
+      'evaluations:SELECT',
+      'fields:SELECT',
+      'trainees:SELECT',
+      'training_applications:SELECT',
+    ]);
+    const { rows: columns } = await owner((c) =>
+      c.query<{ table: string; columns: string[] }>(
+        `SELECT table_name AS table, array_agg(column_name::text ORDER BY column_name) AS columns
+           FROM information_schema.column_privileges
+          WHERE grantee = 'ims_issuer' AND privilege_type IN ('UPDATE', 'INSERT') AND table_name <> 'audit_logs'
+          GROUP BY 1 ORDER BY 1`,
+      ),
+    );
+    expect(columns).toEqual([
+      {
+        table: 'certificate_pdf_attempts',
+        columns: ['pdf_sha256', 'pdf_size_bytes', 'reason', 'resolved_at', 'status'],
+      },
+      { table: 'certificates', columns: ['eligible', 'missing_items', 'updated_at'] },
+    ]);
+    const { rows: role } = await owner((c) =>
+      c.query(
+        `SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication,
+                has_database_privilege('ims_issuer', current_database(), 'TEMPORARY') AS temp,
+                has_schema_privilege('ims_issuer', 'public', 'CREATE') AS create
+           FROM pg_roles WHERE rolname = 'ims_issuer'`,
+      ),
+    );
+    expect(role).toEqual([
+      {
+        rolsuper: false,
+        rolcreaterole: false,
+        rolcreatedb: false,
+        rolbypassrls: false,
+        rolreplication: false,
+        temp: false,
+        create: false,
+      },
+    ]);
+  });
+
+  it('PDF attempts: created Pending for a Preparing record only, resolved once, Issued only as the issued PDF', async () => {
+    const key = (id: string) => `${CERTIFICATE_PDF_PREFIX}${id}/${crypto.randomUUID()}.pdf`;
+    const insert = (certificateId: string, status = 'Pending') =>
+      attempt(
+        isolated.appUrl,
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, now())`,
+        [certificateId, key(certificateId), status],
+      );
+    expect(await insert(issued.id)).toBe('23001 certificate_pdf_attempts_certificate_preparing');
+    const [done] = await attempts(issued.id);
+    expect(
+      await attempt(
+        isolated.appUrl,
+        "UPDATE certificate_pdf_attempts SET status = 'Pending', resolved_at = NULL WHERE id = $1",
+        [done!.id],
+      ),
+    ).toBe('23001 certificate_pdf_attempts_resolved_immutable');
+    expect(
+      await attempt(isolated.appUrl, 'UPDATE certificate_pdf_attempts SET storage_key = $2 WHERE id = $1', [
+        done!.id,
+        key(issued.id),
+      ]),
+    ).toBe('42501');
+
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    await asWorker((q) =>
+      q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]),
+    );
+    expect(await insert(record.id, 'Issued')).toBe('23001 certificate_pdf_attempts_created_pending');
+    expect(await insert(record.id)).toBe('accepted');
+    expect(await insert(record.id)).toBe('23505 ux_certificate_pdf_attempts_certificate_id'); // one claim at a time
+    const [pending] = await attempts(record.id);
+    expect(
+      await attempt(
+        isolated.appUrl,
+        "UPDATE certificate_pdf_attempts SET status = 'Issued', pdf_sha256 = repeat('a', 64), pdf_size_bytes = 2048, resolved_at = now() WHERE id = $1",
+        [pending!.id],
+      ),
+    ).toBe('23001 certificate_pdf_attempts_issued_matches');
+    expect(
+      await attempt(
+        isolated.appUrl,
+        "UPDATE certificate_pdf_attempts SET status = 'Unreferenced', reason = 'made.up', resolved_at = now() WHERE id = $1",
+        [pending!.id],
+      ),
+    ).toBe('23514 ck_certificate_pdf_attempts_reason');
+    // Hand-made claim: released through the lease, then issued normally.
+    clock += ISSUANCE_LEASE_MS;
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('column-level privileges exactly as granted', async () => {
+    const { rows } = await owner((c) =>
+      c.query<{ table: string; privilege: string; columns: string[] }>(
+        `SELECT table_name AS table, privilege_type AS privilege, array_agg(column_name::text ORDER BY column_name) AS columns
+           FROM information_schema.column_privileges
+          WHERE grantee = 'ims_app' AND table_name IN ('certificates', 'certificate_pdf_attempts')
+            AND privilege_type IN ('INSERT', 'UPDATE')
+          GROUP BY 1, 2 ORDER BY 1, 2`,
+      ),
+    );
+    expect(rows).toEqual([
+      {
+        table: 'certificate_pdf_attempts',
+        privilege: 'INSERT',
+        columns: ['certificate_id', 'created_at', 'id', 'status', 'storage_key'],
+      },
+      {
+        table: 'certificate_pdf_attempts',
+        privilege: 'UPDATE',
+        columns: ['pdf_sha256', 'pdf_size_bytes', 'reason', 'resolved_at', 'status'],
+      },
+      {
+        table: 'certificates',
+        privilege: 'INSERT',
+        columns: [
+          'application_id',
+          'created_at',
+          'eligible',
+          'evaluation_id',
+          'id',
+          'missing_items',
+          'status',
+          'updated_at',
+        ],
+      },
+      {
+        table: 'certificates',
+        privilege: 'UPDATE',
+        columns: ['eligible', 'missing_items', 'updated_at', 'verification_code'],
+      },
+    ]);
+  });
+});
+
+describe('future revocation, correction and reactivation: compatible, not implemented', () => {
+  it('no Invalid state and no revocation, correction or reactivation function exist; an issued certificate is frozen', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    expect((await run()).outcome).toBe('issued');
+    const issued = await certificate(t.applicationId);
+    const { rows: functions } = await owner((c) =>
+      c.query<{ proname: string }>(
+        "SELECT proname FROM pg_proc WHERE proname ~ '(revoke|reactivat|correct|invalid)' AND proname ILIKE '%certificate%'",
+      ),
+    );
+    expect(functions).toEqual([]);
+    // Valid → Invalid needs its own later migration (state, reason record, function, guard); refused today, also for the
+    // owner, and no other change of an issued certificate is possible.
+    for (const sql of [
+      "UPDATE certificates SET status = 'Invalid' WHERE id = $1",
+      "UPDATE certificates SET status = 'Preparing' WHERE id = $1",
+      'UPDATE certificates SET verification_code = $2 WHERE id = $1',
+    ]) {
+      expect(
+        await attempt(isolated.ownerUrl, sql, sql.includes('$2') ? [issued.id, newVerificationCode()] : [issued.id]),
+      ).toBe('23001 certificates_valid_immutable');
+    }
+    expect(
+      await attempt(isolated.ownerUrl, 'ALTER TABLE certificates VALIDATE CONSTRAINT ck_certificates_status'),
+    ).toBe('accepted');
+  });
+
+  it('what the later lifecycle relies on already holds: one code forever, every PDF key kept, history immutable', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    // Two renderings (one refused, one issued): both keys stay recorded, the certificate points to the latest valid one.
+    expect((await run({ browser: browser(() => new Response('{}', { status: 503 })) })).outcome).toBe('not_issued');
+    expect((await run()).outcome).toBe('issued');
+    const record = await certificate(t.applicationId);
+    const history = await attempts(record.id);
+    expect(history.map((a) => a.status)).toEqual(['Failed', 'Issued']);
+    expect(history[1]!.storage_key).toBe(record.pdf_storage_key);
+    // The code is stable (C13) and unique: a later reactivation keeps it by construction (the guard).
+    expect(isVerificationCode(record.verification_code)).toBe(true);
+    const { rows } = await owner((c) =>
+      c.query<{ indexdef: string }>(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'ux_certificates_verification_code'",
+      ),
+    );
+    expect(rows[0]!.indexdef).toMatch(/UNIQUE INDEX/);
+  });
+});
+
+describe('privacy', () => {
+  it('audit entries and results hold identifiers and codes only: no name, comment or grade; hidden from the Admin viewer', async () => {
+    const t = await training({ name: 'PRIVATE-NAME (synthetic)' });
+    await submitted(t, [5], 'PRIVATE-COMMENT synthetic');
+    const result = await run();
+    expect(result.outcome).toBe('issued');
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE|Excellent/);
+    const { rows } = await owner((c) =>
+      c.query<{ text: string; actor: string }>(
+        `SELECT coalesce(old_values::text, '') || coalesce(new_values::text, '') AS text, actor_type AS actor
+           FROM audit_logs WHERE table_name IN ('certificates', 'certificate_pdf_attempts')`,
+      ),
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.text).not.toMatch(/PRIVATE|ممتاز|Excellent|مرشد|سارة/);
+      expect(row.actor).toBe('System');
+    }
+    // The Admin viewer refuses these tables like tables that do not exist, and never lists their entries.
+    for (const table of ['certificates', 'certificate_pdf_attempts']) {
+      expect((await admin.client.get(`${AUDIT_URL}?table=${table}`)).status).toBe(400);
+    }
+    const page = JSON.stringify(await (await admin.client.get(AUDIT_URL)).json());
+    expect(page).not.toMatch(/certificate_pdf_attempts|"table":"certificates"/);
+  });
+});

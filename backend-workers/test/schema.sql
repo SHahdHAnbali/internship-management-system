@@ -1281,3 +1281,278 @@ VALUES ('20261129144711_CertificatePreparation', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+ALTER TABLE certificates DROP CONSTRAINT ck_certificates_status;
+
+ALTER TABLE certificates ADD final_assignment_id uuid;
+
+ALTER TABLE certificates ADD issued_at timestamp with time zone;
+
+ALTER TABLE certificates ADD language character varying(2);
+
+ALTER TABLE certificates ADD pdf_sha256 character varying(64);
+
+ALTER TABLE certificates ADD pdf_size_bytes integer;
+
+ALTER TABLE certificates ADD pdf_storage_key character varying(128);
+
+ALTER TABLE certificates ADD template_logo_sha256 character varying(64);
+
+ALTER TABLE certificates ADD template_settings jsonb;
+
+ALTER TABLE certificates ADD verification_code character varying(26);
+
+ALTER TABLE certificates ADD visibility character varying(32);
+
+CREATE TABLE certificate_pdf_attempts (
+    id uuid NOT NULL,
+    certificate_id uuid NOT NULL,
+    storage_key character varying(128) NOT NULL,
+    status character varying(32) NOT NULL,
+    reason character varying(64),
+    pdf_sha256 character varying(64),
+    pdf_size_bytes integer,
+    created_at timestamp with time zone NOT NULL,
+    resolved_at timestamp with time zone,
+    CONSTRAINT pk_certificate_pdf_attempts PRIMARY KEY (id),
+    CONSTRAINT ck_certificate_pdf_attempts_pdf_sha256 CHECK (pdf_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT ck_certificate_pdf_attempts_pdf_size_bytes CHECK (pdf_size_bytes BETWEEN 1024 AND 20971520),
+    CONSTRAINT ck_certificate_pdf_attempts_reason CHECK (reason IN ('snapshot.invalid', 'assets.font_unavailable', 'assets.image_unavailable', 'browser.unavailable', 'browser.rate_limited', 'browser.quota_exhausted', 'render.failed', 'pdf.invalid', 'source.blocked', 'storage.failed', 'storage.key_exists', 'storage.integrity_failed', 'storage.missing', 'source.stale', 'source.not_ready', 'certificate.already_issued', 'issuance.refused', 'issuance.failed', 'lease.expired')),
+    CONSTRAINT ck_certificate_pdf_attempts_resolution CHECK ((status = 'Pending' AND reason IS NULL AND resolved_at IS NULL) OR (status = 'Issued' AND reason IS NULL AND resolved_at IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL) OR (status IN ('Failed', 'Unreferenced') AND reason IS NOT NULL AND resolved_at IS NOT NULL)),
+    CONSTRAINT ck_certificate_pdf_attempts_status CHECK (status IN ('Pending', 'Issued', 'Failed', 'Unreferenced')),
+    CONSTRAINT ck_certificate_pdf_attempts_storage_key CHECK (storage_key ~ ('^certificates/' || certificate_id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$')),
+    CONSTRAINT fk_certificate_pdf_attempts_certificates_certificate_id FOREIGN KEY (certificate_id) REFERENCES certificates (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_certificates_final_assignment_id ON certificates (final_assignment_id);
+
+CREATE UNIQUE INDEX ux_certificates_pdf_storage_key ON certificates (pdf_storage_key);
+
+CREATE UNIQUE INDEX ux_certificates_verification_code ON certificates (verification_code);
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_issuance CHECK ((status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status = 'Valid' AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL));
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_language CHECK (language IN ('ar', 'en'));
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_pdf_sha256 CHECK (pdf_sha256 ~ '^[0-9a-f]{64}$');
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_pdf_size_bytes CHECK (pdf_size_bytes BETWEEN 1024 AND 20971520);
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_pdf_storage_key CHECK (pdf_storage_key ~ ('^certificates/' || id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$'));
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_status CHECK (status IN ('Preparing', 'Valid'));
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_template_logo_sha256 CHECK (template_logo_sha256 ~ '^[0-9a-f]{64}$');
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_template_settings CHECK (jsonb_typeof(template_settings) = 'object');
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_verification_code CHECK (verification_code ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$');
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_visibility CHECK (visibility IN ('Private'));
+
+CREATE INDEX ix_certificate_pdf_attempts_certificate_id_created_at ON certificate_pdf_attempts (certificate_id, created_at);
+
+CREATE UNIQUE INDEX ux_certificate_pdf_attempts_certificate_id ON certificate_pdf_attempts (certificate_id) WHERE status = 'Pending';
+
+CREATE UNIQUE INDEX ux_certificate_pdf_attempts_storage_key ON certificate_pdf_attempts (storage_key);
+
+ALTER TABLE certificates ADD CONSTRAINT fk_certificates_assignments_final_assignment_id FOREIGN KEY (final_assignment_id) REFERENCES assignments (id) ON DELETE RESTRICT;
+
+CREATE OR REPLACE FUNCTION ims_certificates_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        -- Created Preparing, without a verification code or anything of the issuance (C4: issuance follows).
+        IF NEW.status <> 'Preparing' OR NEW.verification_code IS NOT NULL THEN
+            RAISE EXCEPTION 'A certificate is created Preparing, without a verification code.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_created_preparing';
+        END IF;
+        -- Created only for an eligible training (C1–C3), with that training's own submitted evaluation.
+        IF NOT NEW.eligible THEN
+            RAISE EXCEPTION 'A certificate is created only for an eligible training.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_created_eligible';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM evaluations e
+                        WHERE e.id = NEW.evaluation_id AND e.application_id = NEW.application_id
+                          AND e.status = 'Submitted') THEN
+            RAISE EXCEPTION 'A certificate belongs to its training''s submitted final evaluation.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_submitted_evaluation';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.application_id IS DISTINCT FROM OLD.application_id
+       OR NEW.evaluation_id IS DISTINCT FROM OLD.evaluation_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        -- Permanent: the certificate keeps its training, evaluation and creation time (C10: same id).
+        RAISE EXCEPTION 'A certificate''s training, evaluation and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_identity_immutable';
+    END IF;
+    IF OLD.status = 'Valid' AND NEW IS DISTINCT FROM OLD THEN
+        -- An issued certificate keeps its PDF, design, language and code; no return to Preparing (C14, C15,
+        -- C27). Revocation, correction and reactivation (C16–C19) are later phases with their own functions.
+        RAISE EXCEPTION 'An issued certificate cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_valid_immutable';
+    END IF;
+    IF OLD.verification_code IS NOT NULL AND NEW.verification_code IS DISTINCT FROM OLD.verification_code THEN
+        -- C13: the code is printed in the PDF's QR code and never changes.
+        RAISE EXCEPTION 'A certificate''s verification code cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_verification_code_immutable';
+    END IF;
+    IF NEW.status = 'Valid' AND OLD.status <> 'Valid'
+       AND current_setting('ims.certificate_issuing', true) IS DISTINCT FROM NEW.id::text THEN
+        -- Only ims_issue_certificate issues (also for the schema owner).
+        RAISE EXCEPTION 'A certificate is issued only by ims_issue_certificate.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_issued_by_function';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION ims_certificate_pdf_attempts_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'Pending' OR NEW.pdf_sha256 IS NOT NULL OR NEW.pdf_size_bytes IS NOT NULL THEN
+            RAISE EXCEPTION 'A PDF attempt is created Pending.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_created_pending';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM certificates c WHERE c.id = NEW.certificate_id AND c.status = 'Preparing'
+                          AND c.verification_code IS NOT NULL) THEN
+            RAISE EXCEPTION 'A PDF is rendered only for a Preparing certificate with its verification code.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_certificate_preparing';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.certificate_id IS DISTINCT FROM OLD.certificate_id
+       OR NEW.storage_key IS DISTINCT FROM OLD.storage_key OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'A PDF attempt''s certificate, key and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_identity_immutable';
+    END IF;
+    IF OLD.status <> 'Pending' AND NEW IS DISTINCT FROM OLD THEN
+        RAISE EXCEPTION 'A resolved PDF attempt cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_resolved_immutable';
+    END IF;
+    IF NEW.status = 'Issued' AND OLD.status = 'Pending' AND NOT EXISTS (
+           SELECT 1 FROM certificates c
+            WHERE c.id = NEW.certificate_id AND c.status = 'Valid' AND c.pdf_storage_key = NEW.storage_key
+              AND c.pdf_sha256 = NEW.pdf_sha256 AND c.pdf_size_bytes = NEW.pdf_size_bytes) THEN
+        RAISE EXCEPTION 'A PDF attempt is Issued only as its certificate''s issued PDF.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_issued_matches';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER certificate_pdf_attempts_guard BEFORE INSERT OR UPDATE ON certificate_pdf_attempts
+    FOR EACH ROW EXECUTE FUNCTION ims_certificate_pdf_attempts_guard();
+
+-- The only way to Valid. SECURITY DEFINER: it runs as its owner (the schema owner), so the Worker needs only
+-- EXECUTE (no UPDATE on the status or the issuance columns). Hardened: a fixed search path with pg_temp last
+-- and every object schema-qualified; EXECUTE revoked from PUBLIC (granted in ims-app-grants.sql); only for the
+-- System audit actor (C23: the automatic issuance is the system's); no dynamic SQL. Expected refusals are
+-- returned as an outcome code (no certificate content), invariant breaches raise.
+CREATE FUNCTION ims_issue_certificate(
+    p_certificate_id uuid,
+    p_attempt_id uuid,
+    p_language text,
+    p_template_settings jsonb,
+    p_template_logo_sha256 text,
+    p_final_assignment_id uuid,
+    p_pdf_sha256 text,
+    p_pdf_size_bytes integer,
+    p_issued_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+    a public.certificate_pdf_attempts%ROWTYPE;
+BEGIN
+    -- Authorization: the login role of this session must be the issuance role (EXECUTE is granted to it
+    -- only; this also refuses a mistaken grant to any other role, and everyone while the role is missing).
+    -- session_user, not current_user: inside SECURITY DEFINER current_user is the function's owner.
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'ims_issuer')
+       OR NOT pg_catalog.pg_has_role(session_user, 'ims_issuer', 'MEMBER') THEN
+        RAISE EXCEPTION 'Certificates are issued only through the issuance role.'
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'certificates_issuer_role';
+    END IF;
+    -- Audit correctness only (C23: the automatic issuance is the system's); not an authorization check.
+    IF coalesce(current_setting('ims.actor_type', true), '') <> 'System' THEN
+        RAISE EXCEPTION 'Certificates are issued by the system only.'
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'certificates_issued_by_system';
+    END IF;
+    IF p_certificate_id IS NULL OR p_attempt_id IS NULL OR p_issued_at IS NULL OR p_final_assignment_id IS NULL
+       OR p_template_settings IS NULL OR p_template_settings ->> 'language' IS DISTINCT FROM p_language THEN
+        RAISE EXCEPTION 'Every issuance value is required.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_issuance_values';
+    END IF;
+
+    SELECT * INTO c FROM public.certificates WHERE id = p_certificate_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_found';
+    END IF;
+    SELECT * INTO a FROM public.certificate_pdf_attempts WHERE id = p_attempt_id FOR UPDATE;
+    IF NOT FOUND OR a.certificate_id <> c.id THEN
+        RETURN 'attempt_invalid';
+    END IF;
+    IF c.status = 'Valid' THEN
+        -- Idempotent: issuing the same PDF again changes nothing; another PDF never replaces it.
+        RETURN CASE WHEN c.pdf_storage_key = a.storage_key THEN 'already_issued' ELSE 'issued_with_other_pdf' END;
+    END IF;
+    IF a.status <> 'Pending'
+       OR (a.pdf_sha256 IS NOT NULL AND a.pdf_sha256 IS DISTINCT FROM p_pdf_sha256)
+       OR (a.pdf_size_bytes IS NOT NULL AND a.pdf_size_bytes IS DISTINCT FROM p_pdf_size_bytes) THEN
+        RETURN 'attempt_invalid';
+    END IF;
+    IF NOT c.eligible OR cardinality(c.missing_items) > 0 OR c.verification_code IS NULL THEN
+        RETURN 'not_ready';
+    END IF;
+    -- The authoritative records, independently of the stored eligibility: an accepted training, its own
+    -- submitted evaluation, and the given final assignment ended Completed or EndedEarly with nothing
+    -- transferred out of it (C1, C2, AD-65). The full rules (grade, data) are re-checked by the Worker in this
+    -- same transaction just before the call.
+    IF NOT EXISTS (SELECT 1 FROM public.training_applications t
+                    WHERE t.id = c.application_id AND t.status = 'Accepted')
+       OR NOT EXISTS (SELECT 1 FROM public.evaluations e
+                       WHERE e.id = c.evaluation_id AND e.application_id = c.application_id
+                         AND e.status = 'Submitted')
+       OR NOT EXISTS (SELECT 1 FROM public.assignments s
+                       WHERE s.id = p_final_assignment_id AND s.application_id = c.application_id
+                         AND s.status IN ('Completed', 'EndedEarly')
+                         AND NOT EXISTS (SELECT 1 FROM public.assignment_transfers x
+                                          WHERE x.from_assignment_id = s.id)
+                         -- the current final assignment (AD-65): no later one without a transfer out
+                         AND NOT EXISTS (SELECT 1 FROM public.assignments l
+                                          WHERE l.application_id = s.application_id AND l.id <> s.id
+                                            AND (l.created_at, l.id) > (s.created_at, s.id)
+                                            AND NOT EXISTS (SELECT 1 FROM public.assignment_transfers y
+                                                             WHERE y.from_assignment_id = l.id))) THEN
+        RETURN 'not_ready';
+    END IF;
+
+    PERFORM pg_catalog.set_config('ims.certificate_issuing', c.id::text, true);
+    UPDATE public.certificates
+       SET status = 'Valid', language = p_language, visibility = 'Private',
+           template_settings = p_template_settings, template_logo_sha256 = p_template_logo_sha256,
+           final_assignment_id = p_final_assignment_id, pdf_storage_key = a.storage_key,
+           pdf_sha256 = p_pdf_sha256, pdf_size_bytes = p_pdf_size_bytes, issued_at = p_issued_at,
+           updated_at = p_issued_at
+     WHERE id = c.id;
+    PERFORM pg_catalog.set_config('ims.certificate_issuing', '', true);
+    UPDATE public.certificate_pdf_attempts
+       SET status = 'Issued', pdf_sha256 = p_pdf_sha256, pdf_size_bytes = p_pdf_size_bytes,
+           resolved_at = p_issued_at
+     WHERE id = a.id;
+    RETURN 'issued';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
+    FROM PUBLIC;
+
+SELECT ims_protect_table('certificate_pdf_attempts');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261129202931_CertificateIssuance', '10.0.13');
+
+COMMIT;
+
