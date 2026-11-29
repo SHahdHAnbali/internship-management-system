@@ -2,7 +2,7 @@
  * Certificate fonts. The ids mirror the API (backend-workers/src/domain/certificateTemplate.ts: ENGLISH_FONTS,
  * ARABIC_FONTS); all are Google Fonts (SIL Open Font License) used at weights 400 and 700. In every text the English
  * font draws Latin letters and digits and the Arabic font draws Arabic letters (the font stack lists both), so
- * Arabic, English and bilingual certificates each use the chosen pair. Fonts are downloaded only when selected.
+ * Arabic and English certificates each use the chosen pair. Fonts are downloaded only when selected.
  */
 export const ENGLISH_FONT_IDS = [
   'inter',

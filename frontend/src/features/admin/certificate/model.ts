@@ -10,7 +10,7 @@ export const CERTIFICATE_OPTIONS = {
   alignment: ['center', 'start'],
   spacing: ['compact', 'comfortable', 'spacious'],
   detailsLayout: ['grid', 'list'],
-  language: ['ar', 'en', 'bilingual'],
+  language: ['ar', 'en'],
   englishFont: ENGLISH_FONT_IDS,
   arabicFont: ARABIC_FONT_IDS,
   size: ['small', 'medium', 'large'],
@@ -44,6 +44,7 @@ export interface CertificateSettings {
     spacing: Option<'spacing'>;
     detailsLayout: Option<'detailsLayout'>;
   };
+  /** One language per certificate, Arabic or English (AD-75 C25, C27). */
   language: Option<'language'>;
   typography: {
     headingFont: FontPair;
@@ -58,13 +59,17 @@ export interface CertificateSettings {
   logo: { source: Option<'logoSource'>; size: Option<'size'>; position: Option<'position'> };
   signature: { visible: boolean; size: Option<'size'>; position: Option<'position'> };
   qrCode: { size: Option<'size'>; position: Option<'position'> };
-  elements: { showTrainerName: boolean };
+  /** Always `true`: the mentor's name cannot be hidden (AD-75 C7); kept for saved templates. */
+  elements: { showTrainerName: true };
   text: Record<CertificateTextKey, LocalizedText>;
 }
 
 export type CertificateTextKey = 'title' | 'intro' | 'completion' | 'signatureLabel' | 'footer';
 
-/** Same limits as the API; required texts must be filled for the language(s) the certificate uses. */
+/**
+ * Same limits as the API; required texts must be filled in the certificate's language. Every static text has an Arabic
+ * and an English value, shared by the three preset designs (C69) and edited separately per language (C71).
+ */
 export const TEXT_LIMITS: Record<CertificateTextKey, { max: number; required: boolean }> = {
   title: { max: 80, required: true },
   intro: { max: 200, required: true },
@@ -129,6 +134,19 @@ export const PRESET_STYLES: Record<
   }),
 };
 
+export const TEXT_KEYS = Object.keys(TEXT_LIMITS) as CertificateTextKey[];
+
+/**
+ * "Reset to default" (C66, C67, C70, C72): the default static texts in both languages, for every preset; every design
+ * setting (preset, layout, fonts, colours, logo, signature, QR code, language) stays as it is.
+ */
+export function withDefaultTexts(
+  settings: CertificateSettings,
+  defaults: CertificateSettings,
+): CertificateSettings {
+  return { ...settings, text: structuredClone(defaults.text) };
+}
+
 /** Client-side checks matching the API, so the Admin sees problems before saving. Returns translation keys. */
 export function validateSettings(
   settings: CertificateSettings,
@@ -138,7 +156,7 @@ export function validateSettings(
   for (const key of Object.keys(TEXT_LIMITS) as CertificateTextKey[]) {
     for (const lang of ['ar', 'en'] as const) {
       const value = settings.text[key][lang].trim();
-      const used = settings.language === 'bilingual' || settings.language === lang;
+      const used = settings.language === lang;
       if (value.length > TEXT_LIMITS[key].max)
         errors[`text.${key}.${lang}`] = 'admin.certificate.errors.tooLong';
       else if (TEXT_LIMITS[key].required && used && !value)
@@ -158,8 +176,26 @@ export function validateSettings(
 }
 
 /**
+ * The trainee's data on a certificate (PDF §5, AD-75 C6), shown exactly as entered, in their original language (C28):
+ * never translated, and never edited in the template editor. `grade` is null for an evaluation submitted without a
+ * grade (C3), and the grade item is then left out.
+ */
+export interface CertificateData {
+  traineeName: string;
+  field: string;
+  university: string;
+  periodStart: string;
+  periodEnd: string;
+  totalHours: number;
+  trainerName: string;
+  grade: string | null;
+  trainerComment: string;
+}
+
+/**
  * Clearly fictional values shown only in the preview, in place of the PDF §5 placeholders (trainee name, field,
- * university, period, hours, trainer, overall grade, trainer's comment). Never saved with the template.
+ * university, period, hours, trainer, overall grade, trainer's comment). Never saved with the template. The comment
+ * has a line break, kept as written (C39).
  */
 export const SAMPLE_DATA = {
   traineeName: { ar: 'اسم المتدرّب (نموذج)', en: 'Trainee Name (sample)' },
@@ -171,7 +207,22 @@ export const SAMPLE_DATA = {
   trainerName: { ar: 'اسم المدرّب (نموذج)', en: 'Trainer Name (sample)' },
   grade: { ar: 'ممتاز (نموذج)', en: 'Excellent (sample)' },
   trainerComment: {
-    ar: 'ملاحظة المدرّب تظهر هنا (نص تجريبي).',
-    en: "The trainer's comment appears here (sample text).",
+    ar: 'ملاحظة المدرّب تظهر هنا (نص تجريبي).\nتظهر الأسطر والفقرات كما كتبها المدرّب.',
+    en: "The trainer's comment appears here (sample text).\nIts lines and paragraphs appear as written.",
   },
 } as const;
+
+/** The sample data in the certificate's language (the preview's stand-in for a trainee's data). */
+export function sampleData(language: Option<'language'>): CertificateData {
+  return {
+    traineeName: SAMPLE_DATA.traineeName[language],
+    field: SAMPLE_DATA.field[language],
+    university: SAMPLE_DATA.university[language],
+    periodStart: SAMPLE_DATA.periodStart,
+    periodEnd: SAMPLE_DATA.periodEnd,
+    totalHours: SAMPLE_DATA.totalHours,
+    trainerName: SAMPLE_DATA.trainerName[language],
+    grade: SAMPLE_DATA.grade[language],
+    trainerComment: SAMPLE_DATA.trainerComment[language],
+  };
+}

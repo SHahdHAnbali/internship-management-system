@@ -134,7 +134,7 @@ function previewDefaultCertificate(): CertificateSettings {
       spacing: 'comfortable',
       detailsLayout: 'grid',
     },
-    language: 'bilingual',
+    language: 'ar',
     typography: {
       headingFont: { en: 'noto-serif', ar: 'noto-naskh-arabic' },
       bodyFont: { en: 'inter', ar: 'noto-sans-arabic' },

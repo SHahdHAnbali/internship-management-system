@@ -53,10 +53,15 @@ export const adminApi = {
   updateNotificationSettings: (settings: NotificationSettings) =>
     apiRequest<NotificationSettings>('PUT', '/admin/settings/notifications', settings),
   getCertificateTemplate: () => apiRequest<CertificateTemplate>('GET', CERTIFICATE_TEMPLATE),
-  saveCertificateTemplate: (settings: CertificateSettings, version: string | null) =>
-    apiRequest<CertificateTemplate>('PUT', CERTIFICATE_TEMPLATE, { settings, version }),
-  uploadCertificateImage: (kind: CertificateImageKind, file: Blob) =>
-    apiRequest<CertificateTemplate>('PUT', `${CERTIFICATE_TEMPLATE}/${kind}`, file),
-  removeCertificateImage: (kind: CertificateImageKind) =>
-    apiRequest<CertificateTemplate>('DELETE', `${CERTIFICATE_TEMPLATE}/${kind}`),
+  /** Saves the settings and the staged image changes (base64, or null to remove) in one request. */
+  saveCertificateTemplate: (
+    settings: CertificateSettings,
+    version: string | null,
+    images?: Partial<Record<CertificateImageKind, { contentType: string; data: string } | null>>,
+  ) =>
+    apiRequest<CertificateTemplate>('PUT', CERTIFICATE_TEMPLATE, {
+      settings,
+      version,
+      ...(images ? { images } : {}),
+    }),
 };

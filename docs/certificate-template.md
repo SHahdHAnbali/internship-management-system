@@ -2,11 +2,48 @@
 
 The Admin designs the certificate at `/admin/certificate` (AD-43). The template stores **presentation settings only**: preset design, layout, typography, colours, background, border, logo and HR-signature images, QR-code placeholder placement and the static texts. The certificate data (PDF §5: trainee name, training field, university, training period, total hours, trainer name, overall grade, trainer's comment) are filled from the training record when certificates are issued, which is a later module.
 
-> *Future design (owner decisions in AD-75, not implemented):* inline editing on the certificate (C5), the trainer's
-> name always shown (C7), the responsible HR's signature (C8), and one language per certificate, Arabic or English,
-> with no Bilingual option (C25); the Admin's template language is frozen on each certificate at issuance, and
-> dynamic values appear in their original language, never translated (C27, C28). This page describes the editor as
-> it is implemented today.
+> *Certificates Phase 1 (implemented on 2026-11-29; not deployed: production still runs the settings-based
+> editor):* inline editing of the static texts on the certificate (AD-75 C5), the trainer's
+> name always shown (C7), and one language per certificate, Arabic or English, with no Bilingual option (C25, C27);
+> dynamic values are shown as entered, in their own direction (C28). Still future: the responsible HR's signature
+> (C8), issuing certificates, freezing the language on each issued certificate (C27), the PDF, the QR code and the
+> public page. The owner's Phase 1 instructions (shared texts across designs, separate texts per language, Save /
+> Cancel / Reset, no warning on switching) are carried out as described below; they are not yet recorded in
+> decisions.md.
+
+**Phase 1 editor (`CertificateTemplatePage.tsx`).**
+
+- *Inline texts:* the five static texts (title, opening line, completion line, signature caption, footer) are edited
+  in place on the preview (`contenteditable`, plain text, one line; Enter ends, Esc restores the text from the start
+  of the edit; pasted line breaks become spaces). Each has an accessible name such as "Title (English)", a dashed
+  outline, and a status line below the preview with its character count and any error. Positions never change; no
+  drag-and-drop. The trainee's data are not editable and are marked `data-dynamic`.
+- *Shared texts, separate languages:* the settings keep one `text.<key>.ar` and one `text.<key>.en` for all three
+  designs (unchanged schema). The Design (Classic, Modern, Elegant) and *preview language* (Arabic, English) choices
+  sit above the preview and switch at once, without a warning and without saving. The preview language only chooses
+  which texts are shown and edited and is never saved; the language of issued certificates (`settings.language`, C27)
+  is a separate, explicit choice in the *Certificate language* section, shown above the preview as "Certificates are
+  issued in: …". The preset still applies its recommended fonts, border and background, as before.
+- *Save changes* sends the whole template in one `PUT`: both languages' texts, the certificate language, the preset,
+  every setting and the staged image changes (`images: { logo?, signature? }`, each `{ contentType, data }` in base64
+  or `null` to remove; a missing key leaves the image unchanged). The settings and the images are written in **one
+  database transaction**: a stale version (409) or an invalid image refuses the whole save and nothing changes. A
+  failed save keeps every pending change, images included. *Cancel* (confirmation) restores the last saved template
+  and discards staged images. *Reset text to default* (confirmation) restores only the default texts in both
+  languages, as a pending change that Cancel undoes; design settings and images are kept.
+- *Images* are staged in the page (checked for type and size, previewed from the file) and sent only with Save. They
+  are stored in the `certificate_templates` row (`bytea`), not in R2, so there are no temporary files to clean up; a
+  removal clears the columns (audited with size and hash) only when the save succeeds. Issued certificates do not exist
+  yet, so no image is referenced by one. The separate `PUT`/`DELETE …/logo|signature` endpoints still exist for API
+  compatibility; the editor no longer uses them.
+- *Concurrency (unchanged, C76 still open):* a save carries the version it started from (`xmin`); a save based on an
+  older version is refused (409), nothing is written, the pending edits stay, and the message explains that reloading
+  shows the latest saved template and discards all unsaved changes (both languages and images). No last-write-wins.
+- *Compatibility:* a template saved with `language: "bilingual"` is read and saved as Arabic, and a saved
+  `showTrainerName: false` as `true`, keeping every other setting (no migration; the row changes on the next save).
+- *Rendering:* the mentor's comment keeps its line breaks (`white-space: pre-line`) and is never truncated; dynamic
+  values use `unicode-bidi: plaintext`; the grade item is left out when there is no grade (`CertificateView`'s
+  `data.grade === null`); the QR code is still a placeholder.
 
 - API: `GET`/`PUT /api/admin/certificate-template`, plus `GET`/`PUT`/`DELETE …/logo` and `…/signature` (Admin only, Workers API).
 - Settings schema: `backend-workers/src/domain/certificateTemplate.ts` (`CERTIFICATE_SCHEMA_VERSION = 2`). Version 1 templates (three combined fonts: `sans`, `serif`, `elegant`) are upgraded on read and on save to the same fonts.

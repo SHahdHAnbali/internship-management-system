@@ -9,8 +9,6 @@ import {
   type EnglishFontId,
   type FontCategory,
 } from './fonts';
-import { useI18n } from '../../../i18n/context';
-import type { LocalizedText } from './model';
 
 /** Form controls of the certificate editor (native elements + design-system classes, RTL-aware). */
 
@@ -190,64 +188,6 @@ export function ColorField({
           }}
         />
       </div>
-    </div>
-  );
-}
-
-/** One static text in Arabic and/or English (only the languages the certificate uses). */
-export function TextPair({
-  label,
-  hint,
-  value,
-  max,
-  languages,
-  errors,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  value: LocalizedText;
-  max: number;
-  languages: readonly ('ar' | 'en')[];
-  errors: Partial<Record<'ar' | 'en', string>>;
-  onChange: (value: LocalizedText) => void;
-}) {
-  const { t } = useI18n();
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-2">
-      <span className="ims-label">{label}</span>
-      {hint && <p className="ims-hint -mt-1">{hint}</p>}
-      {languages.map((lang) => {
-        const inputId = `${id}-${lang}`;
-        const error = errors[lang];
-        return (
-          <div key={lang} className="flex flex-col gap-1">
-            <div className="flex items-center justify-between text-small text-muted">
-              <label htmlFor={inputId}>{t(`admin.certificate.languages.${lang}`)}</label>
-              <span aria-hidden="true">
-                {value[lang].trim().length}/{max}
-              </span>
-            </div>
-            <input
-              id={inputId}
-              className="ims-input"
-              dir={lang === 'ar' ? 'rtl' : 'ltr'}
-              lang={lang}
-              value={value[lang]}
-              maxLength={max + 20}
-              aria-invalid={!!error}
-              aria-describedby={error ? `${inputId}-error` : undefined}
-              onChange={(e) => onChange({ ...value, [lang]: e.target.value })}
-            />
-            {error && (
-              <p id={`${inputId}-error`} className="ims-error">
-                {t(error, { max })}
-              </p>
-            )}
-          </div>
-        );
-      })}
     </div>
   );
 }

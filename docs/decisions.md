@@ -253,7 +253,11 @@ These decisions answer L7, Q4, Q10 for certificate verification only, and part o
 signature, LinkedIn sharing, revocation that keeps the page) and the earlier decisions, except where *Superseded or
 refined* below says otherwise. They do not change the R27 final evaluation, its grades or its permissions, and they add
 no training status or status transition. **Status: decided, not implemented, not deployed.** The template editor of
-AD-43 (R09) is in production unchanged; nothing below is built.
+AD-43 (R09) is in production unchanged; nothing below is built. *Implementation status (2026-11-29):* Certificates
+Phase 1 (committed; not deployed: production still runs the AD-43 editor) implements the inline template editor (C5), the
+mentor's name always shown in the template (C7) and the Arabic-or-English template language without a bilingual option
+(C25, C27 for the template only); see [certificate-template.md](certificate-template.md). Every other decision below
+is still not built.
 
 **Eligibility and issuance**
 

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import {
   ARABIC_FONTS,
@@ -31,6 +32,7 @@ interface TemplateResponse {
 }
 
 const clone = (settings: CertificateSettings): CertificateSettings => structuredClone(settings);
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 async function admin() {
   return (await signInStaff(api, 'Admin')).client;
@@ -153,7 +155,8 @@ describe('validation', () => {
     ['unknown setting', (s) => ((s.layout as Record<string, unknown>).x = 1), 'layout.x'],
     ['trainee data in the template', (s) => (s.traineeName = 'Sara'), 'settings.traineeName'],
     ['text too long', (s) => (s.text.title.ar = 'ش'.repeat(81)), 'text.title.ar'],
-    ['missing text for a used language', (s) => (s.text.intro.en = '   '), 'text.intro.en'],
+    ['missing text for a used language', (s) => (s.text.intro.ar = '   '), 'text.intro.ar'],
+    ['language', (s) => ((s as Record<string, unknown>).language = 'fr'), 'language'],
     ['control characters', (s) => (s.text.footer.en = 'a\u0000b'), 'text.footer.en'],
     ['boolean', (s) => ((s.elements as Record<string, unknown>).showTrainerName = 'yes'), 'elements.showTrainerName'],
     ['signature and QR code in the same place', (s) => (s.qrCode.position = s.signature.position), 'qrCode.position'],
@@ -259,6 +262,70 @@ describe('validation', () => {
     expect(restored.status).toBe(200);
   });
 
+  it('reads and saves a bilingual template (AD-75 C25) as Arabic and a hidden trainer name (C7) as shown, keeping the rest', async () => {
+    const client = await admin();
+    const current = await body<TemplateResponse>(await client.get(URL));
+    const custom = clone(current.settings);
+    custom.layout.preset = 'elegant';
+    custom.colors.primary = '#225588';
+    custom.text.title = { ar: 'عنوان مخصص', en: 'Custom title' };
+    custom.text.footer = { ar: 'تذييل', en: 'Footer' };
+    const legacy = { ...custom, language: 'bilingual', elements: { showTrainerName: false } };
+
+    // Saved by an editor that still offered both: accepted and stored upgraded.
+    const saved = await body<TemplateResponse>(await client.put(URL, { settings: legacy, version: current.version }));
+    expect(saved.settings).toEqual({ ...custom, language: 'ar', elements: { showTrainerName: true } });
+
+    // Stored as bilingual with the name hidden (as the current production API writes it): read back upgraded, with
+    // every other setting and both languages' texts kept, and without rewriting the row.
+    await withDb((db) =>
+      db.query(
+        `UPDATE certificate_templates SET settings = settings || '{"language": "bilingual", "elements": {"showTrainerName": false}}'`,
+      ),
+    );
+    const read = await body<TemplateResponse>(await client.get(URL));
+    expect(read.settings).toEqual({ ...custom, language: 'ar', elements: { showTrainerName: true } });
+    const stored = await withDb((db) =>
+      db.query(
+        "SELECT settings ->> 'language' AS language, settings #>> '{elements,showTrainerName}' AS shown FROM certificate_templates",
+      ),
+    );
+    expect(stored.rows[0]).toEqual({ language: 'bilingual', shown: 'false' });
+
+    expect((await client.put(URL, { settings: read.settings, version: read.version })).status).toBe(200);
+  });
+
+  it('saves the Arabic and English texts, the preset and the design settings together in one write', async () => {
+    const client = await admin();
+    const current = await body<TemplateResponse>(await client.get(URL));
+    const settings = clone(current.settings);
+    settings.language = 'en';
+    settings.layout.preset = 'modern';
+    settings.colors.secondary = '#336699';
+    settings.text.title = { ar: 'شهادة تدريب', en: 'Training Certificate' };
+    settings.text.intro = { ar: 'تشهد الشركة بأنّ', en: 'The company certifies that' };
+
+    const saved = await body<TemplateResponse>(await client.put(URL, { settings, version: current.version }));
+    expect(saved.settings).toEqual(settings);
+    expect(await body<TemplateResponse>(await client.get(URL))).toEqual(saved);
+    const updates = await withDb((db) =>
+      db.query(
+        `SELECT count(*)::int AS n FROM audit_logs WHERE table_name = 'certificate_templates' AND operation = 'UPDATE'
+            AND new_values -> 'settings' ->> 'language' = 'en'
+            AND new_values #>> '{settings,text,title,ar}' = 'شهادة تدريب'
+            AND new_values #>> '{settings,colors,secondary}' = '#336699'`,
+      ),
+    );
+    expect(updates.rows[0].n).toBe(1); // one audited update holds every change
+
+    // An invalid text in either language refuses the whole save: nothing is written.
+    const invalid = clone(saved.settings);
+    invalid.colors.primary = '#000000';
+    invalid.text.title.ar = 'ش'.repeat(81);
+    expect((await client.put(URL, { settings: invalid, version: saved.version })).status).toBe(400);
+    expect(await body<TemplateResponse>(await client.get(URL))).toEqual(saved);
+  });
+
   it('requires the settings object', async () => {
     const response = await (await admin()).put(URL, { version: null });
     expect(response.status).toBe(400);
@@ -292,6 +359,76 @@ describe('images', () => {
     expect(removed.logo).toBeNull();
     expect(removed.signature).toEqual({ contentType: 'image/webp' });
     expect((await client.get(`${URL}/logo`)).status).toBe(404);
+  });
+
+  it('saves staged image changes with the settings in one transaction: replace, remove, or leave unchanged', async () => {
+    const client = await admin();
+    const before = await body<TemplateResponse>(await client.get(URL));
+    const settings = clone(before.settings);
+    settings.logo.source = 'uploaded';
+    const staged = {
+      logo: { contentType: 'image/jpeg', data: b64(JPEG) },
+      signature: { contentType: 'image/png', data: b64(PNG) },
+    };
+
+    const saved = await body<TemplateResponse>(
+      await client.put(URL, { settings, version: before.version, images: staged }),
+    );
+    expect(saved.settings.logo.source).toBe('uploaded');
+    expect(saved.logo).toEqual({ contentType: 'image/jpeg' });
+    expect(saved.signature).toEqual({ contentType: 'image/png' });
+    expect(new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer())).toEqual(JPEG);
+
+    // Removing one image (null) leaves the other one, and a save without `images` changes no image.
+    const removed = await body<TemplateResponse>(
+      await client.put(URL, { settings: saved.settings, version: saved.version, images: { signature: null } }),
+    );
+    expect(removed.logo).toEqual({ contentType: 'image/jpeg' });
+    expect(removed.signature).toBeNull();
+    const plain = await body<TemplateResponse>(
+      await client.put(URL, { settings: removed.settings, version: removed.version }),
+    );
+    expect(plain.logo).toEqual({ contentType: 'image/jpeg' });
+  });
+
+  it('a refused save (stale version or invalid image) changes neither the settings nor any image', async () => {
+    const client = await admin();
+    const current = await body<TemplateResponse>(await client.get(URL));
+    const logoBefore = new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer());
+    const settings = clone(current.settings);
+    settings.colors.primary = '#010203';
+    const images = { logo: { contentType: 'image/webp', data: b64(WEBP) }, signature: null };
+
+    const stale = await client.put(URL, { settings, version: '1', images });
+    expect(stale.status).toBe(409);
+
+    const invalid: [unknown, number][] = [
+      [{ logo: { contentType: 'image/png', data: b64(JPEG) } }, 400], // disguised
+      [{ logo: { contentType: 'image/svg+xml', data: b64(PNG) } }, 400],
+      [{ logo: { contentType: 'image/png', data: 'not base64!' } }, 400],
+      [{ logo: { contentType: 'image/png', data: '' } }, 400],
+      [{ logo: { contentType: 'image/png', data: b64(new Uint8Array(512 * 1024 + 1)) } }, 400],
+      [{ banner: null }, 400],
+      [{ logo: 'x' }, 400],
+      [{ signature: null, logo: { contentType: 'image/png', data: b64(PNG), extra: 1 } }, 400],
+    ];
+    for (const [change, status] of invalid) {
+      const response = await client.put(URL, { settings, version: current.version, images: change });
+      expect(response.status, JSON.stringify(change).slice(0, 80)).toBe(status);
+      expect((await body(response)).code).toMatch(/^certificate\.(invalid_image|image_too_large)$/);
+    }
+
+    expect(await body<TemplateResponse>(await client.get(URL))).toEqual(current);
+    expect(new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer())).toEqual(logoBefore);
+    // Back to the images the next tests expect (no logo, a WebP signature), in one staged save.
+    const restored = await body<TemplateResponse>(
+      await client.put(URL, {
+        settings: current.settings,
+        version: current.version,
+        images: { logo: null, signature: { contentType: 'image/webp', data: b64(WEBP) } },
+      }),
+    );
+    expect([restored.logo, restored.signature]).toEqual([null, { contentType: 'image/webp' }]);
   });
 
   it('refuses other file types, disguised files, empty and oversized images', async () => {

@@ -17,6 +17,11 @@ import type { Route } from '../../http/routes';
  * save; until then the default design is returned. Images (company logo, HR signature) are stored in the row: PNG, JPEG
  * or WebP up to 512 KB, checked by their file signature. Every write is a normal audited transaction; nothing is
  * deleted (removing an image clears its columns). Optimistic concurrency uses the row's `xmin` as `version`.
+ *
+ * The editor stages image changes and sends them with "Save changes" (`images` in the PUT body: a new image as base64,
+ * or null to remove one), so the settings and the images are written in one transaction: a failed or refused save
+ * changes nothing, and Cancel in the editor never touches the saved images. The separate image endpoints below are
+ * kept for API compatibility; the editor no longer uses them.
  */
 export const CERTIFICATE_IMAGE_MAX_BYTES = 512 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
@@ -30,8 +35,13 @@ const saveRequest: RequestSchema = {
   properties: [
     { name: 'Settings', kind: 'object', required: true },
     { name: 'Version', kind: 'string' },
+    { name: 'Images', kind: 'object' },
   ],
 };
+
+/** A staged image change sent with the settings: a new image (base64), or null to remove the image. */
+type ImageChange = { contentType: ImageType; bytes: Uint8Array } | null;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 interface TemplateRow {
   settings: CertificateSettings;
@@ -74,14 +84,15 @@ export const certificateTemplateRoutes: Route[] = [
     path: BASE,
     policy: 'Admin',
     async handle(c) {
-      const body = await bindJson<{ settings: Record<string, unknown>; version: string | null }>(
-        c.req.raw,
-        saveRequest,
-        c.var.traceId,
-      );
+      const body = await bindJson<{
+        settings: Record<string, unknown>;
+        version: string | null;
+        images: Record<string, unknown> | null;
+      }>(c.req.raw, saveRequest, c.var.traceId);
       if (!body.ok) return body.response;
 
       const settings = validateCertificateSettings(body.value.settings);
+      const images = imageChanges(body.value.images);
       const now = c.var.deps.now().toISOString();
       await c.var.db.transaction(c.var.actor, async (tx) => {
         if (body.value.version === null) {
@@ -97,6 +108,14 @@ export const certificateTemplateRoutes: Route[] = [
             tx,
             'UPDATE certificate_templates SET settings = $1, updated_at = $2 WHERE id = 1 AND xmin = $3::xid',
             [JSON.stringify(settings), now, body.value.version],
+          );
+        }
+
+        // Staged image changes, in the same transaction as the settings: all are written, or none.
+        for (const [kind, change] of images) {
+          await tx.query(
+            `UPDATE certificate_templates SET ${kind}_image = $1, ${kind}_content_type = $2 WHERE id = 1`,
+            [change ? Buffer.from(change.bytes) : null, change?.contentType ?? null],
           );
         }
       });
@@ -135,12 +154,7 @@ async function putImage(c: Context<AppEnv>, kind: ImageKind): Promise<Response> 
   const declared = Number(c.req.header('content-length') ?? '0');
   if (declared > CERTIFICATE_IMAGE_MAX_BYTES) throw tooLarge();
   const bytes = await readLimited(c.req.raw, CERTIFICATE_IMAGE_MAX_BYTES);
-  if (bytes.length === 0 || !matchesSignature(bytes, contentType as ImageType)) {
-    throw new DomainError(
-      'certificate.invalid_image',
-      `The file is not a valid ${contentType.slice(6).toUpperCase()} image.`,
-    );
-  }
+  checkImage(bytes, contentType as ImageType);
 
   const now = c.var.deps.now().toISOString();
   await c.var.db.transaction(c.var.actor, async (tx) => {
@@ -167,6 +181,48 @@ async function removeImage(c: Context<AppEnv>, kind: ImageKind): Promise<Respons
     ),
   );
   return json(await readTemplate(c.var.db));
+}
+
+function invalidImage(contentType: string): DomainError {
+  return new DomainError(
+    'certificate.invalid_image',
+    `The file is not a valid ${contentType.slice(6).toUpperCase()} image.`,
+  );
+}
+
+/** Same checks for an uploaded file and a staged image: not empty, within the size limit, the declared type's signature. */
+function checkImage(bytes: Uint8Array, contentType: ImageType) {
+  if (bytes.length > CERTIFICATE_IMAGE_MAX_BYTES) throw tooLarge();
+  if (bytes.length === 0 || !matchesSignature(bytes, contentType)) throw invalidImage(contentType);
+}
+
+/**
+ * Validates the staged image changes of a save: `{ logo?, signature? }`, each `{ contentType, data }` (base64) or null to
+ * remove it; a missing key leaves that image unchanged. Throws before anything is written.
+ */
+function imageChanges(value: Record<string, unknown> | null): [ImageKind, ImageChange][] {
+  if (value === null) return [];
+  const invalid = (detail: string) => new DomainError('certificate.invalid_image', detail);
+  const unknown = Object.keys(value).find((key) => key !== 'logo' && key !== 'signature');
+  if (unknown !== undefined) throw invalid(`'${unknown}' is not a certificate image.`);
+  return (['logo', 'signature'] as const)
+    .filter((kind) => kind in value)
+    .map((kind): [ImageKind, ImageChange] => {
+      const change = value[kind];
+      if (change === null) return [kind, null];
+      if (typeof change !== 'object' || Array.isArray(change)) throw invalid(`The ${kind} image is invalid.`);
+      const { contentType, data, ...rest } = change as Record<string, unknown>;
+      if (Object.keys(rest).length > 0 || typeof data !== 'string') throw invalid(`The ${kind} image is invalid.`);
+      if (typeof contentType !== 'string' || !(IMAGE_TYPES as readonly string[]).includes(contentType)) {
+        throw invalid(`The ${kind} image must be PNG, JPEG or WebP.`);
+      }
+      // Checked before decoding: base64 is 4 characters per 3 bytes.
+      if (data.length > Math.ceil(CERTIFICATE_IMAGE_MAX_BYTES / 3) * 4) throw tooLarge();
+      if (!BASE64.test(data) || data.length % 4 !== 0) throw invalidImage(contentType);
+      const bytes = new Uint8Array(Buffer.from(data, 'base64'));
+      checkImage(bytes, contentType as ImageType);
+      return [kind, { contentType: contentType as ImageType, bytes }];
+    });
 }
 
 function tooLarge(): DomainError {

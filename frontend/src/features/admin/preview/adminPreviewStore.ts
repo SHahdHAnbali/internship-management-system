@@ -148,6 +148,12 @@ export class AdminPreviewStore {
     const template = this.data.certificateTemplate;
     if (typeof body['settings'] !== 'object' || body['settings'] === null) return this.error(400);
     if ((body['version'] ?? null) !== template.version) return this.error(409);
+    // Staged image changes travel with the settings (null removes an image), as with the API.
+    const images = (body['images'] ?? {}) as Record<string, { contentType: string } | null>;
+    for (const kind of ['logo', 'signature'] as const) {
+      if (kind in images)
+        template[kind] = images[kind] ? { contentType: images[kind].contentType } : null;
+    }
     Object.assign(template, {
       settings: structuredClone(body['settings']),
       isDefault: false,

@@ -52,7 +52,7 @@ export const CERTIFICATE_OPTIONS = {
   alignment: ['center', 'start'],
   spacing: ['compact', 'comfortable', 'spacious'],
   detailsLayout: ['grid', 'list'],
-  language: ['ar', 'en', 'bilingual'],
+  language: ['ar', 'en'],
   englishFont: ENGLISH_FONTS,
   arabicFont: ARABIC_FONTS,
   size: ['small', 'medium', 'large'],
@@ -85,7 +85,10 @@ export interface CertificateSettings {
     spacing: Option<'spacing'>;
     detailsLayout: Option<'detailsLayout'>;
   };
-  /** Which language(s) the certificate is printed in (PDF §9: Arabic and English; the choice is the Admin's). */
+  /**
+   * The one language the certificate is printed in, Arabic or English, chosen by the Admin (AD-75 C25, C27). Templates
+   * saved earlier with the removed `bilingual` option are read and saved as Arabic, keeping every other setting.
+   */
   language: Option<'language'>;
   typography: {
     headingFont: FontPair;
@@ -101,8 +104,11 @@ export interface CertificateSettings {
   signature: { visible: boolean; size: Option<'size'>; position: Option<'position'> };
   /** Placeholder only: the verification QR code is generated with the certificate (later module, PDF §5). */
   qrCode: { size: Option<'size'>; position: Option<'position'> };
-  /** Q4 (open): whether the trainer's name appears on the certificate is left to the template. */
-  elements: { showTrainerName: boolean };
+  /**
+   * Kept for saved templates only and always `true`: the final mentor's name is mandatory on every certificate and the
+   * Admin cannot hide it (AD-75 C7). A saved `false` is read and saved as `true`.
+   */
+  elements: { showTrainerName: true };
   text: {
     title: LocalizedText;
     intro: LocalizedText;
@@ -112,7 +118,10 @@ export interface CertificateSettings {
   };
 }
 
-/** Text limits (characters) per static text; `required` texts must be filled for the certificate's language(s). */
+/**
+ * Text limits (characters) per static text; `required` texts must be filled in the certificate's language. Each text
+ * has an Arabic and an English value, shared by every preset design (only the look changes with the preset).
+ */
 export const CERTIFICATE_TEXT_LIMITS = {
   title: { max: 80, required: true },
   intro: { max: 200, required: true },
@@ -131,7 +140,7 @@ export const DEFAULT_CERTIFICATE_SETTINGS: CertificateSettings = {
     spacing: 'comfortable',
     detailsLayout: 'grid',
   },
-  language: 'bilingual',
+  language: 'ar',
   typography: {
     headingFont: { en: 'noto-serif', ar: 'noto-naskh-arabic' },
     bodyFont: { en: 'inter', ar: 'noto-sans-arabic' },
@@ -161,7 +170,9 @@ export const DEFAULT_CERTIFICATE_SETTINGS: CertificateSettings = {
 /**
  * Validates untrusted input as CertificateSettings. Throws DomainError `certificate.invalid_settings` naming the first
  * invalid setting (e.g. `colors.primary`). Settings of schema version 1 (saved before the font catalogue) are upgraded
- * to version 2 with the same fonts, so templates saved earlier keep their look.
+ * to version 2 with the same fonts, so templates saved earlier keep their look. Two values of earlier templates are
+ * upgraded the same way, on read and on save, keeping every other setting: the removed `bilingual` language becomes
+ * Arabic (AD-75 C25), and a hidden trainer's name is shown again (AD-75 C7).
  */
 export function validateCertificateSettings(input: unknown): CertificateSettings {
   const root = object(input, 'settings', [
@@ -208,7 +219,11 @@ export function validateCertificateSettings(input: unknown): CertificateSettings
   const qrCode = object(root.qrCode, 'qrCode', ['size', 'position']);
   const elements = object(root.elements, 'elements', ['showTrainerName']);
   const text = object(root.text, 'text', Object.keys(CERTIFICATE_TEXT_LIMITS));
-  const language = choice(root.language, 'language', 'language');
+  // AD-75 C25: certificates are Arabic or English only; a template saved as bilingual continues in Arabic.
+  const language = choice(root.language === 'bilingual' ? 'ar' : root.language, 'language', 'language');
+
+  // AD-75 C7: the mentor's name cannot be hidden; the stored switch is still checked but no longer applies.
+  bool(elements.showTrainerName, 'elements.showTrainerName');
 
   const settings: CertificateSettings = {
     schemaVersion: CERTIFICATE_SCHEMA_VERSION,
@@ -253,7 +268,7 @@ export function validateCertificateSettings(input: unknown): CertificateSettings
       size: choice(qrCode.size, 'qrCode.size', 'size'),
       position: choice(qrCode.position, 'qrCode.position', 'position'),
     },
-    elements: { showTrainerName: bool(elements.showTrainerName, 'elements.showTrainerName') },
+    elements: { showTrainerName: true },
     text: Object.fromEntries(
       (Object.keys(CERTIFICATE_TEXT_LIMITS) as (keyof typeof CERTIFICATE_TEXT_LIMITS)[]).map((key) => [
         key,
@@ -324,7 +339,7 @@ function localizedText(
     const trimmed = raw.trim();
     if (trimmed.length > limit.max) invalid(`${path}.${lang}`, `must be at most ${limit.max} characters`);
     if (CONTROL_CHARACTERS.test(trimmed)) invalid(`${path}.${lang}`, 'must not contain control characters');
-    const used = language === 'bilingual' || language === lang;
+    const used = language === lang;
     if (limit.required && used && trimmed === '') invalid(`${path}.${lang}`, 'is required');
     result[lang] = trimmed;
   }

@@ -87,10 +87,10 @@ describe('certificate editor refresh', () => {
 
   it('replaces the remembered template with the fresh one when nothing was edited', async () => {
     const remembered = { ...seed(), version: '1' };
-    remembered.settings.text.title.en = 'Old title';
+    remembered.settings.text.title.ar = 'Old title';
     adminCache.set(adminCache.key(admin.id, 'certificate-template'), remembered);
     const fresh = { ...seed(), version: '2' };
-    fresh.settings.text.title.en = 'New title';
+    fresh.settings.text.title.ar = 'New title';
     const api = controlledFetch();
     renderPage(<CertificateTemplatePage />, { auth: fakeAuth({ user: admin }) });
 
@@ -106,13 +106,16 @@ describe('certificate editor refresh', () => {
     adminCache.set(adminCache.key(admin.id, 'certificate-template'), { ...seed(), version: '1' });
     const api = controlledFetch();
     renderPage(<CertificateTemplatePage />, { auth: fakeAuth({ user: admin }) });
-    const title = screen.getAllByLabelText('admin.certificate.languages.en')[0]!;
+    const title = within(screen.getByTestId('certificate')).getAllByRole('textbox')[0]!;
+    expect(title.dataset['staticText']).toBe('title');
     await userEvent.setup().type(title, ' (edited)');
 
     api.respond({ ...seed(), version: '2' });
 
     expect(await screen.findByRole('alert')).toHaveTextContent('admin.certificate.errors.conflict');
-    expect(title).toHaveValue('Certificate of Training Completion (edited)');
+    // The edit is kept (jsdom puts the caret at the start of a text edited without a click).
+    expect(title.textContent).toContain(' (edited)');
+    expect(title.textContent).toContain('شهادة إتمام تدريب');
   });
 });
 

@@ -3,17 +3,28 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { fontStack, loadFonts } from './fonts';
-import { SAMPLE_DATA, type CertificateSettings, type LocalizedText, type Option } from './model';
+import {
+  sampleData,
+  type CertificateData,
+  type CertificateSettings,
+  type CertificateTextKey,
+  type LocalizedText,
+  type Option,
+} from './model';
 
 /**
  * Renders a certificate from the template settings at A4 size (96 dpi), scaled to the available width. Colours, fonts
- * and sizes come from the Admin's settings, so they are applied as inline styles. The data shown are the clearly
- * labelled sample values (SAMPLE_DATA): real certificates are issued in a later module. If a combination of settings
- * makes the content taller than the page, it is scaled down to fit, so every valid template prints on one page.
+ * and sizes come from the Admin's settings, so they are applied as inline styles. The certificate has one language,
+ * Arabic or English (AD-75 C25): its fixed wording and labels use it, while the trainee's data are shown exactly as
+ * entered, in their own direction (C28: `unicode-bidi: plaintext`). The data shown are the clearly labelled sample
+ * values unless `data` is given: real certificates are issued in a later module. If a combination of settings makes
+ * the content taller than the page, it is scaled down to fit, so every valid template prints on one page.
  */
 const PAGE = { landscape: { width: 1123, height: 794 }, portrait: { width: 794, height: 1123 } };
 
@@ -42,6 +53,9 @@ const LABELS: Record<string, LocalizedText> = {
   },
 };
 
+/** A trainee's value: shown as entered, its direction taken from its own text (C28). */
+const DYNAMIC: CSSProperties = { unicodeBidi: 'plaintext' };
+
 export interface CertificateImages {
   /** Company logo URL (the default ProGineer logo, an uploaded one), or null for none. */
   logo: string | null;
@@ -50,19 +64,39 @@ export interface CertificateImages {
 }
 
 /**
+ * Inline editing of the static texts on the certificate (AD-75 C5). Only the five static texts of the template are
+ * editable, in the certificate's current language; the trainee's data never are, and no element moves.
+ */
+export interface CertificateEditing {
+  /** Accessible name of an editable text, e.g. "Title (English)". */
+  label: (key: CertificateTextKey) => string;
+  /** Shown in an empty optional text (the footer), so it can still be clicked. */
+  placeholder: (key: CertificateTextKey) => string;
+  invalid: (key: CertificateTextKey) => boolean;
+  /** Id of the element describing the text being edited (its character count and any error). */
+  describedBy?: string;
+  onChange: (key: CertificateTextKey, value: string) => void;
+  /** The text being edited, or null when the editing ends. */
+  onActive?: (key: CertificateTextKey | null) => void;
+}
+
+/**
  * The certificate scaled to the available width. `settings` null: the saved template has not loaded yet, so a blank
- * page of the usual size stands in with `placeholder` as its text, rather than a design the Admin did not save.
+ * page of the usual size stands in with `placeholder` as its text, rather than a design the Admin did not save. With
+ * `editing`, the page is an editable group (not an image) whose static texts can be edited in place.
  */
 export function CertificatePreview({
   settings,
   images,
   label,
   placeholder,
+  editing,
 }: {
   settings: CertificateSettings | null;
   images: CertificateImages;
   label: string;
   placeholder?: string;
+  editing?: CertificateEditing;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -81,17 +115,16 @@ export function CertificatePreview({
 
   const scale = width > 0 ? Math.min(width / page.width, 1) : 0.3;
   const size = { width: page.width * scale, height: page.height * scale };
+  const role = settings
+    ? { role: editing ? 'group' : 'img', 'aria-label': label }
+    : { 'aria-busy': true };
   // One host element in both states, so its size is tracked across the switch.
   return (
-    <div
-      ref={host}
-      className="w-full"
-      {...(settings ? { role: 'img', 'aria-label': label } : { 'aria-busy': true })}
-    >
+    <div ref={host} className="w-full" {...role}>
       {settings ? (
         <div className="mx-auto overflow-hidden shadow-raised" style={size}>
           <div style={{ zoom: scale }}>
-            <CertificateView settings={settings} images={images} />
+            <CertificateView settings={settings} images={images} editing={editing} />
           </div>
         </div>
       ) : (
@@ -109,42 +142,38 @@ export function CertificatePreview({
 export function CertificateView({
   settings: s,
   images,
+  data: given,
+  editing,
 }: {
   settings: CertificateSettings;
   images: CertificateImages;
+  /** The trainee's data; the sample data in the certificate's language when omitted. */
+  data?: CertificateData;
+  editing?: CertificateEditing;
 }) {
   const page = PAGE[s.layout.orientation];
-  const primary = s.language === 'en' ? 'en' : 'ar';
-  const bilingual = s.language === 'bilingual';
+  // Arabic unless English (a template still marked bilingual by an older API is drawn in Arabic, as the API reads it).
+  const language = s.language === 'en' ? 'en' : 'ar';
+  const data = given ?? sampleData(language);
   const centered = s.layout.alignment === 'center';
   const gap = GAP[s.layout.spacing];
   const body = BODY_SIZE[s.typography.bodySize];
   const pad = PADDING[s.layout.spacing] + (s.layout.preset === 'modern' ? 18 : 0);
 
-  const text = (value: LocalizedText, secondaryScale = 0.62): ReactNode =>
-    bilingual ? (
-      <>
-        <span style={{ display: 'block' }}>{value.ar}</span>
-        {value.en && (
-          <span lang="en" dir="ltr" style={{ display: 'block', fontSize: `${secondaryScale}em` }}>
-            {value.en}
-          </span>
-        )}
-      </>
+  /** A static text of the template, in the certificate's language; editable in place in the editor. */
+  const staticText = (key: CertificateTextKey): ReactNode =>
+    editing ? (
+      <InlineText
+        key={`${key}-${language}`}
+        textKey={key}
+        value={s.text[key][language]}
+        editing={editing}
+      />
     ) : (
-      value[primary]
+      s.text[key][language]
     );
-  const label = (value: LocalizedText): ReactNode =>
-    bilingual ? (
-      <>
-        <span style={{ display: 'block' }}>{value.ar}</span>
-        <span lang="en" dir="ltr" style={{ display: 'block' }}>
-          {value.en}
-        </span>
-      </>
-    ) : (
-      value[primary]
-    );
+  const label = (key: string) => LABELS[key]![language];
+
   const { headingFont, bodyFont } = s.typography;
   useEffect(() => {
     // Only the four selected families are downloaded (once each).
@@ -157,17 +186,14 @@ export function CertificateView({
     document.fonts?.addEventListener('loadingdone', fit);
     return () => document.fonts?.removeEventListener('loadingdone', fit);
   });
-  const data = (value: LocalizedText) => value[primary];
 
-  const period = formatPeriod(primary);
-  const details = [
-    { key: 'university', value: data(SAMPLE_DATA.university) },
-    { key: 'period', value: period },
-    { key: 'hours', value: `${SAMPLE_DATA.totalHours} ${data(LABELS.hoursUnit!)}` },
-    ...(s.elements.showTrainerName
-      ? [{ key: 'trainer', value: data(SAMPLE_DATA.trainerName) }]
-      : []),
-    { key: 'grade', value: data(SAMPLE_DATA.grade) },
+  // The mentor's name is always shown (C7); the grade is left out when the evaluation has none (C3).
+  const details: { key: string; value: string; dynamic: boolean }[] = [
+    { key: 'university', value: data.university, dynamic: true },
+    { key: 'period', value: formatPeriod(language, data), dynamic: false },
+    { key: 'hours', value: `${data.totalHours} ${label('hoursUnit')}`, dynamic: false },
+    { key: 'trainer', value: data.trainerName, dynamic: true },
+    ...(data.grade === null ? [] : [{ key: 'grade', value: data.grade, dynamic: true }]),
   ];
 
   const root: CSSProperties = {
@@ -198,11 +224,12 @@ export function CertificateView({
     s.layout.detailsLayout === 'grid'
       ? Math.min(details.length, s.layout.orientation === 'landscape' ? 5 : 3)
       : 1;
+  const footer = s.text.footer[language];
 
   return (
     <div
-      lang={primary}
-      dir={primary === 'ar' ? 'rtl' : 'ltr'}
+      lang={language}
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
       style={root}
       data-testid="certificate"
     >
@@ -234,7 +261,7 @@ export function CertificateView({
             color: s.colors.primary,
           }}
         >
-          {text(s.text.title, 0.55)}
+          {staticText('title')}
         </h2>
         <div
           style={{
@@ -245,9 +272,11 @@ export function CertificateView({
           }}
         />
 
-        <p style={{ margin: 0 }}>{text(s.text.intro, 0.85)}</p>
+        <p style={{ margin: 0 }}>{staticText('intro')}</p>
         <p
+          data-dynamic="traineeName"
           style={{
+            ...DYNAMIC,
             margin: 0,
             fontFamily: fontStack(s.typography.headingFont),
             fontSize: NAME_SIZE[s.typography.nameSize],
@@ -256,12 +285,15 @@ export function CertificateView({
             color: s.colors.heading,
           }}
         >
-          {data(SAMPLE_DATA.traineeName)}
+          {data.traineeName}
         </p>
         <p style={{ margin: 0 }}>
-          {text(s.text.completion, 0.85)}
-          <strong style={{ display: 'block', color: s.colors.primary, fontSize: '1.15em' }}>
-            {data(SAMPLE_DATA.field)}
+          {staticText('completion')}
+          <strong
+            data-dynamic="field"
+            style={{ ...DYNAMIC, display: 'block', color: s.colors.primary, fontSize: '1.15em' }}
+          >
+            {data.field}
           </strong>
         </p>
 
@@ -287,19 +319,35 @@ export function CertificateView({
               }
             >
               <dt style={{ color: s.colors.secondary, fontSize: '0.8em', fontWeight: 600 }}>
-                {label(LABELS[item.key]!)}
+                {label(item.key)}
                 {s.layout.detailsLayout === 'list' ? ':' : ''}
               </dt>
-              <dd style={{ margin: 0, color: s.colors.heading, fontWeight: 600 }}>{item.value}</dd>
+              <dd
+                data-dynamic={item.dynamic ? item.key : undefined}
+                style={{
+                  ...(item.dynamic ? DYNAMIC : {}),
+                  margin: 0,
+                  color: s.colors.heading,
+                  fontWeight: 600,
+                }}
+              >
+                {item.value}
+              </dd>
             </div>
           ))}
         </dl>
 
         <div style={{ width: '100%' }}>
           <div style={{ color: s.colors.secondary, fontSize: '0.8em', fontWeight: 600 }}>
-            {label(LABELS.comment!)}
+            {label('comment')}
           </div>
-          <p style={{ margin: 0, fontStyle: 'italic' }}>“{data(SAMPLE_DATA.trainerComment)}”</p>
+          {/* Shown in full, with its line breaks and paragraphs (C39), never truncated (C26). */}
+          <p
+            data-dynamic="trainerComment"
+            style={{ ...DYNAMIC, margin: 0, fontStyle: 'italic', whiteSpace: 'pre-line' }}
+          >
+            “{data.trainerComment}”
+          </p>
         </div>
 
         <div style={{ flex: 1 }} />
@@ -318,27 +366,113 @@ export function CertificateView({
                 <Signature
                   settings={s}
                   image={images.signature}
-                  label={text(s.text.signatureLabel, 0.85)}
+                  label={staticText('signatureLabel')}
                 />
               )}
               {s.qrCode.position === column && (
                 <QrPlaceholder
                   size={QR_SIZE[s.qrCode.size]}
                   color={s.colors.heading}
-                  caption={label(LABELS.qrPlaceholder!)}
+                  caption={label('qrPlaceholder')}
                 />
               )}
             </div>
           ))}
         </div>
 
-        {(s.text.footer.ar || s.text.footer.en) && (
+        {(footer || editing) && (
           <p style={{ margin: 0, fontSize: '0.75em', width: '100%', textAlign: 'center' }}>
-            {text(s.text.footer, 0.9)}
+            {staticText('footer')}
           </p>
         )}
       </div>
     </div>
+  );
+}
+
+/** Line breaks and other control characters are not allowed in static texts (the API refuses them). */
+const isControl = (code: number) =>
+  code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+const cleanText = (text: string) =>
+  Array.from(text, (char) => (isControl(char.codePointAt(0)!) ? ' ' : char)).join('');
+
+/**
+ * One static text edited in place on the certificate: plain text only, in the text's own position and style. While it
+ * has focus React leaves its content alone (the snapshot taken on focus is rendered), so the caret never jumps; every
+ * keystroke is reported at once, so the preview and the fit to the page update immediately. Enter ends the editing,
+ * Escape restores the text it had when the editing started.
+ */
+function InlineText({
+  textKey,
+  value,
+  editing,
+}: {
+  textKey: CertificateTextKey;
+  value: string;
+  editing: CertificateEditing;
+}) {
+  const [snapshot, setSnapshot] = useState<string | null>(null);
+  const invalid = editing.invalid(textKey);
+  const finish = (element: HTMLElement) => {
+    element.textContent = cleanText(element.textContent ?? '');
+    setSnapshot(null);
+    editing.onActive?.(null);
+  };
+  const keyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
+    const element = event.currentTarget;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      element.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      const original = snapshot ?? value;
+      element.textContent = original;
+      editing.onChange(textKey, original);
+      element.blur();
+    } else if ((event.ctrlKey || event.metaKey) && /^[biu]$/i.test(event.key)) {
+      event.preventDefault(); // no bold, italic or underline: the style comes from the template
+    }
+  };
+  const paste = (event: ClipboardEvent<HTMLSpanElement>) => {
+    event.preventDefault();
+    const text = cleanText(event.clipboardData.getData('text/plain'));
+    const selection = window.getSelection();
+    if (!selection?.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    range.insertNode(document.createTextNode(text));
+    range.collapse(false);
+    editing.onChange(textKey, cleanText(event.currentTarget.textContent ?? ''));
+  };
+
+  return (
+    <span
+      role="textbox"
+      aria-label={editing.label(textKey)}
+      aria-invalid={invalid || undefined}
+      aria-describedby={snapshot !== null ? editing.describedBy : undefined}
+      contentEditable
+      suppressContentEditableWarning
+      tabIndex={0}
+      data-static-text={textKey}
+      data-placeholder={editing.placeholder(textKey)}
+      className={`inline-block min-w-[2em] max-w-full cursor-text rounded-[2px] outline-1 outline-offset-4 outline-dashed hover:bg-primary-soft/60 focus:bg-white/70 focus:outline-2 focus:outline-solid empty:before:opacity-50 empty:before:content-[attr(data-placeholder)] ${
+        invalid ? 'outline-primary' : 'outline-brand/70 focus:outline-brand'
+      }`}
+      onFocus={() => {
+        setSnapshot(value);
+        editing.onActive?.(textKey);
+      }}
+      onBlur={(event) => finish(event.currentTarget)}
+      onInput={(event) =>
+        editing.onChange(textKey, cleanText(event.currentTarget.textContent ?? ''))
+      }
+      onKeyDown={keyDown}
+      onPaste={paste}
+      onDrop={(event) => event.preventDefault()}
+    >
+      {snapshot ?? value}
+    </span>
   );
 }
 
@@ -519,14 +653,14 @@ function flexPosition(position: Option<'position'>): CSSProperties['justifyConte
   return position === 'start' ? 'flex-start' : position === 'end' ? 'flex-end' : 'center';
 }
 
-function formatPeriod(language: 'ar' | 'en'): string {
+function formatPeriod(language: 'ar' | 'en', data: CertificateData): string {
   const format = new Intl.DateTimeFormat(language === 'ar' ? 'ar' : 'en-GB', {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
     timeZone: 'UTC',
   });
-  const from = format.format(new Date(SAMPLE_DATA.periodStart));
-  const to = format.format(new Date(SAMPLE_DATA.periodEnd));
+  const from = format.format(new Date(data.periodStart));
+  const to = format.format(new Date(data.periodEnd));
   return language === 'ar' ? `من ${from} إلى ${to}` : `${from} – ${to}`;
 }

@@ -114,12 +114,12 @@
     },
     "certificate": {
       "title": "Certificate template",
-      "intro": "Design the certificate by choosing from the settings below; the preview updates as you go. The trainee and training details are filled in automatically when certificates are issued.",
+      "intro": "Edit the certificate's wording directly on the certificate: click a text with a dashed outline. The design and the preview language switch at once, and nothing is saved, images included, until you choose Save changes. The trainee's data are filled in automatically when certificates are issued.",
       "unsaved": "Unsaved changes",
-      "reset": "Reset to default",
-      "resetTitle": "Reset to the default design?",
-      "resetConfirm": "All design and text settings return to the default certificate. Uploaded images are kept. Nothing changes until you save.",
-      "resetAction": "Reset",
+      "reset": "Reset text to default",
+      "resetTitle": "Reset the text to the default?",
+      "resetConfirm": "The title, opening line, completion line, signature caption and footer return to their default wording, in both Arabic and English, for all three designs. The design, fonts, colors, logo, signature and other settings are kept. Nothing changes until you choose Save changes, and Cancel undoes it.",
+      "resetAction": "Reset text",
       "leaveTitle": "Leave without saving?",
       "leaveMessage": "You have unsaved changes to the certificate template. If you leave now, they will be lost.",
       "stay": "Stay on this page",
@@ -143,12 +143,12 @@
       },
       "sections": {
         "design": "Layout",
-        "text": "Language and text",
         "typography": "Typography",
         "colors": "Colors and border",
         "logo": "Company logo",
         "signature": "HR signature",
-        "elements": "Certificate elements"
+        "elements": "Certificate elements",
+        "language": "Certificate language"
       },
       "fields": {
         "preset": "Design",
@@ -156,7 +156,7 @@
         "alignment": "Text alignment",
         "spacing": "Spacing",
         "detailsLayout": "Training details",
-        "language": "Certificate language",
+        "language": "Language of issued certificates",
         "headingFont": "Heading font",
         "bodyFont": "Body text font",
         "titleSize": "Title size",
@@ -170,16 +170,16 @@
         "position": "Position (top of the page)",
         "bottomPosition": "Position (bottom of the page)",
         "signatureVisible": "Show the HR signature",
-        "showTrainerName": "Show the trainer's name",
         "qrSize": "QR code size",
-        "qrPosition": "QR code position (bottom of the page)"
+        "qrPosition": "QR code position (bottom of the page)",
+        "previewLanguage": "Preview and edit in"
       },
       "text": {
         "title": "Title",
         "intro": "Opening line (before the trainee's name)",
         "completion": "Completion line (before the training field)",
         "signatureLabel": "Signature caption",
-        "footer": "Footer (optional)"
+        "footer": "Footer"
       },
       "colors": {
         "primary": "Primary color",
@@ -190,11 +190,11 @@
       },
       "hints": {
         "preset": "Choosing a design applies its recommended fonts, border and background. You can still change each setting.",
-        "footer": "A short line at the bottom of the certificate, for example the company address.",
-        "dataPlaceholders": "The certificate always shows the trainee's name, training field, university, training period, total training hours, overall grade and the trainer's comment. They come from the training record when certificates are issued and cannot be typed here.",
-        "image": "PNG, JPEG or WebP, up to 512 KB. Changes to images are saved immediately.",
-        "trainerName": "Whether the trainer's name appears on certificates is still an open decision, so it can be turned on or off here.",
-        "qr": "Placeholder only: the verification QR code is created when certificates are issued."
+        "image": "PNG, JPEG or WebP, up to 512 KB. Image changes are saved with Save changes, and Cancel discards them.",
+        "trainerName": "The mentor's name always appears on the certificate.",
+        "qr": "Placeholder only: the verification QR code is created when certificates are issued.",
+        "language": "New certificates are issued in this language. It changes only here, when you save; the preview language does not change it.",
+        "previewLanguage": "Shows and edits the texts of this language. It does not change the language of issued certificates."
       },
       "options": {
         "preset": {
@@ -221,8 +221,7 @@
         },
         "language": {
           "ar": "Arabic",
-          "en": "English",
-          "bilingual": "Arabic and English"
+          "en": "English"
         },
         "size": {
           "small": "Small",
@@ -257,8 +256,8 @@
         }
       },
       "messages": {
-        "uploaded": "Image uploaded",
-        "removed": "Image removed"
+        "imageStaged": "Image added. It is saved when you choose Save changes.",
+        "imageRemovalStaged": "Image removed from the template. The change is saved when you choose Save changes."
       },
       "errors": {
         "fix": "Please correct the highlighted settings",
@@ -267,7 +266,8 @@
         "logoMissing": "Upload a logo first, or choose another option",
         "imageType": "Choose a PNG, JPEG or WebP image",
         "imageSize": "The image must be 512 KB or smaller",
-        "conflict": "The certificate template was changed elsewhere (for example in another tab). Reload it before saving; your unsaved changes here will be replaced."
+        "conflict": "The certificate template was changed elsewhere (for example in another tab), so your changes were not saved. Reloading shows the latest saved template and discards all your unsaved changes here, in both languages and including images. Note any changes you want to keep before reloading.",
+        "summary": "Correct these before saving:"
       },
       "fontCategories": {
         "sans": "sans-serif",
@@ -275,6 +275,20 @@
         "display": "display serif",
         "naskh": "Naskh",
         "kufi": "Kufi"
+      },
+      "save": "Save changes",
+      "saving": "Saving…",
+      "cancelTitle": "Discard the unsaved changes?",
+      "cancelConfirm": "All unsaved changes are discarded: the Arabic and English texts, the certificate language, the design, every setting and any image changes return to the last saved template. Certificates already issued are not affected.",
+      "cancelAction": "Discard changes",
+      "keepEditing": "Keep editing",
+      "editor": {
+        "legend": "Texts with a dashed outline are the certificate's fixed wording, shared by the three designs and kept separately for Arabic and English: click one to edit it in place, Enter to finish, Esc to undo. The trainee's data (sample values here) are filled in automatically and cannot be edited.",
+        "fieldLabel": "{{field}} ({{language}})",
+        "editing": "Editing: {{field}}",
+        "count": "{{count}}/{{max}} characters",
+        "footerPlaceholder": "Add a footer (optional)",
+        "issuedIn": "Certificates are issued in: {{language}}"
       }
     },
     "reports": {
