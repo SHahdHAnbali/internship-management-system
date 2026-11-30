@@ -5,7 +5,13 @@ import { useI18n } from '../../i18n/context';
 import { openFileLink } from '../../lib/fileLinks';
 import { ApplicationForm } from './ApplicationForm';
 import { CertificatePanel } from './CertificatePanel';
-import type { FieldOption, MyApplication, MyCertificate, Profile } from './models';
+import {
+  missingPersonalFields,
+  type FieldOption,
+  type MyApplication,
+  type MyCertificate,
+  type Profile,
+} from './models';
 import { traineeApi } from './traineeApi';
 
 /**
@@ -52,6 +58,16 @@ export function TraineeHome() {
           {t('trainee.applications.apply')}
         </Link>
       </div>
+
+      {form && form.profile.recorded && missingPersonalFields(form.profile).length > 0 && (
+        // Owner decision 2026-11-30: a genuinely missing full name or university can be completed (never replaced).
+        <div className="ims-card mb-6 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-heading">{t('trainee.complete.prompt')}</p>
+          <Link to="/trainee/profile/complete" className="ims-btn-outline">
+            {t('trainee.complete.promptLink')}
+          </Link>
+        </div>
+      )}
 
       {failed ? (
         <p className="ims-state">{t('training.errors.loadFailed')}</p>

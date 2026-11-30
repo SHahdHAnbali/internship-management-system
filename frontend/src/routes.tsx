@@ -52,6 +52,13 @@ export const routes: RouteObject[] = [
             lazy: () =>
               import('./features/trainee/ApplyPage').then((m) => ({ Component: m.ApplyPage })),
           },
+          {
+            path: 'profile/complete',
+            lazy: () =>
+              import('./features/trainee/ProfileCompletePage').then((m) => ({
+                Component: m.ProfileCompletePage,
+              })),
+          },
         ],
       },
     ],

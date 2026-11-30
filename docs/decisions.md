@@ -508,9 +508,36 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
   1. *Answered (owner, 2026-11-30):* the copy of A, B, C and D is approved, with the owner's exact replacement
      sentences in A (no assumed Private status) and C (no promised issuance); B and D unchanged. **This approves the
      wording only; sending is not authorized** and needs a separate authorization.
-  2. An approved post-acceptance personal-information completion route. Q34 allows profile edits only before any
-     acceptance, so it is not one. Until such a route exists, email C stays undeliverable (`TRAINEE_PROFILE_COMPLETION_PATH`
-     is null).
+  2. *Answered (owner, 2026-11-30): personal-information completion.*
+     1. A trainee may fill a **genuinely missing** full name and/or university, including after HR acceptance. Existing
+        non-blank values cannot be replaced this way.
+     2. No additional HR approval: the submitted values become the authoritative personal data, subject to the existing
+        validation and certificate-readiness checks.
+     3. The completion form is available whenever either field is missing, with or without a Preparing certificate, and
+        is hidden when both are complete.
+
+     This is a separate, narrow workflow. It is not general profile editing, and it does not change Q34 (Accepted and
+     Rejected applications stay read-only).
+
+     *Implemented locally:* `POST /api/trainee/profile/complete` and `/trainee/profile/complete`; see
+     certificate-lifecycle.md. Email C now has this destination. **Sending stays off** (CERTIFICATE_EMAILS) and needs a
+     separate authorization.
+
+     *Owner decision (2026-11-30, final):* completion requires at least one submitted internship application. A
+     trainee who never applied gets `409 profile.not_recorded`: no trainee data changes, no certificate is refreshed and
+     no notification is created. The first application records the complete initial profile. *Fix (final review, 2026-11-30):* only
+     the **first** application records the profile. A later application form's profile fields are never used, even when
+     a value is missing. Before this fix, a later application could replace a recorded university after acceptance when
+     the name was missing. The decision is taken under a lock on the trainee row, so a racing completion is serialized.
+     `GET /api/trainee/profile` reports `recorded`.
+
+     Summary of the approved completion rules:
+     - at least one submitted application;
+     - only a genuinely missing (NULL or only whitespace) full name and university can be filled;
+     - existing non-blank values cannot be replaced this way;
+     - no additional HR approval;
+     - permitted after acceptance or rejection;
+     - the Q34 application-editing restrictions are unchanged.
   3. No authorized workflow supplies a missing training-record item of a Preparing certificate. This cannot happen
      through the app today; it is recorded as a blocker, not built.
   4. NEW-19 for uncertain sends (not retried).

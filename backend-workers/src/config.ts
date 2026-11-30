@@ -46,6 +46,13 @@ export interface Bindings {
    */
   EVENT_EMAILS?: string;
   /**
+   * Certificate e-mails (Phase 2I: A ready, B reactivated, C missing personal information, D missing official information):
+   * `enabled` lets the scheduled job deliver the recorded notices; `disabled`, empty or absent (the default, and the value
+   * of every committed configuration) keeps them off: the job then opens no database connection. Sending also needs
+   * EVENT_EMAILS=enabled and a configured e-mail provider. Setting it is the owner's separate delivery authorization.
+   */
+  CERTIFICATE_EMAILS?: string;
+  /**
    * The pending-request reminder's launch cutoff (NEW-05, AD-61 item 18): the UTC instant of its first production
    * activation, e.g. `2026-11-20T10:15:00Z`. Only requests created at or after it are reminded. Set once in
    * wrangler.jsonc and never changed; empty, missing or invalid: the reminder job does nothing (fail closed).
@@ -71,6 +78,8 @@ export interface Settings {
   smtp: SmtpSettings | null;
   /** Whether event e-mails are sent (EVENT_EMAILS=enabled). Off by default. */
   eventEmails: boolean;
+  /** Whether certificate e-mails are delivered (CERTIFICATE_EMAILS=enabled). Off by default. */
+  certificateEmails: boolean;
 }
 
 export interface SmtpSettings {
@@ -114,6 +123,14 @@ export function loadSettings(env: Bindings): Settings {
   if (eventEmailsSetting !== '' && eventEmailsSetting !== 'disabled' && eventEmailsSetting !== 'enabled') {
     throw new ConfigurationError(`EVENT_EMAILS must be 'enabled' or 'disabled'.`);
   }
+  const certificateEmailsSetting = env.CERTIFICATE_EMAILS?.trim().toLowerCase() ?? '';
+  if (
+    certificateEmailsSetting !== '' &&
+    certificateEmailsSetting !== 'disabled' &&
+    certificateEmailsSetting !== 'enabled'
+  ) {
+    throw new ConfigurationError(`CERTIFICATE_EMAILS must be 'enabled' or 'disabled'.`);
+  }
 
   // Session policy (AD-44): 7 days idle, 30 days absolute.
   const sessionIdleTimeoutMinutes = positiveInteger(
@@ -151,6 +168,7 @@ export function loadSettings(env: Bindings): Settings {
     emailProvider: smtp ? 'smtp' : emailProvider === 'log' && isDevelopment ? 'log' : 'none',
     smtp,
     eventEmails: eventEmailsSetting === 'enabled',
+    certificateEmails: certificateEmailsSetting === 'enabled',
   };
 }
 

@@ -724,6 +724,21 @@
         "notEditable": "This application can no longer be changed because it has been decided. Refresh the page to see its current status.",
         "profileLocked": "Your personal details can no longer be changed because one of your applications has been accepted."
       }
+    },
+    "complete": {
+      "title": "Complete your personal details",
+      "intro": "Some of your personal details are not recorded. Enter only the missing details; recorded details cannot be changed here.",
+      "save": "Save details",
+      "saved": "Your details have been saved.",
+      "done": "Your personal details are complete.",
+      "back": "Back to my applications",
+      "prompt": "Some of your personal details are missing (full name or university). Complete them to proceed with your certificate.",
+      "promptLink": "Complete my details",
+      "errors": {
+        "alreadySet": "These details are already recorded and cannot be changed here. Refresh the page.",
+        "notRecorded": "Your details are recorded with your first application.",
+        "invalid": "Please enter a valid value for each field (at most 200 characters)."
+      }
     }
   },
   "employee": {

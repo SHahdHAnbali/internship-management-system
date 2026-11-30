@@ -24,7 +24,7 @@ import { filesBucket } from '../training/files';
  * - Correction (C18, C32–C35): a request only; the issuance completes it with a new PDF from the authoritative records
  *   (the correction module of the issuance, not part of this Worker's routes). No certificate field is typed in: no owner decision lists one.
  * - Reactivation without a correction (C19): refused unless the owner decisions in `certificateReactivation` are passed
- *   (C20: the reactivation e-mail is required; its texts are not approved): never in a deployed configuration.
+ *   (C20: the reactivation e-mail is required; its copy is approved, its delivery is not authorized): never in a deployed configuration.
  * Outcomes carry no content; an unknown certificate and one the HR is not responsible for get the same 404.
  */
 interface Row {
@@ -195,7 +195,7 @@ export const certificateManagementRoutes: Route[] = [
         return errorProblem(
           503,
           'certificate.reactivation_disabled',
-          'Reactivation is not activated yet: the reactivation e-mail (C20) is not approved.',
+          'Reactivation is not activated yet: the reactivation e-mail (C20) is not activated.',
           c.var.traceId,
         );
       }

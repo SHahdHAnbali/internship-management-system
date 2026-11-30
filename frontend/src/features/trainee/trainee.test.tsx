@@ -19,6 +19,7 @@ const NO_PROFILE = {
   university: null,
   major: null,
   studyYear: null,
+  recorded: false,
 };
 const RECORDED = {
   email: 't@uni.example',
@@ -27,6 +28,7 @@ const RECORDED = {
   university: 'Example University',
   major: 'Computer Engineering',
   studyYear: 'Fourth year',
+  recorded: true,
 };
 
 function formApi(submission: (form: FormData) => Response, profile: object = NO_PROFILE) {

@@ -32,7 +32,7 @@ import { buildIssuanceSnapshot, type IssuanceSnapshot, type SnapshotBlock, type 
 export const CORRECTION_OPEN_DECISIONS = [
   /** AD-75 C8, Deferred 1: the responsible HR's signature on the PDF. */
   'hrSignature',
-  /** AD-75 C20: the reactivation e-mail (its texts are not approved). */
+  /** AD-75 C20: the reactivation e-mail (copy approved 2026-11-30; delivery not authorized). */
   'reactivationEmail',
 ] as const;
 export type CorrectionOpenDecision = (typeof CORRECTION_OPEN_DECISIONS)[number];

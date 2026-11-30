@@ -14,6 +14,16 @@ export interface Profile {
   university: string | null;
   major: string | null;
   studyYear: string | null;
+  /** Recorded by a first application (later forms never record it). */
+  recorded: boolean;
+}
+
+/** The personal fields a trainee may complete when genuinely missing (null or only whitespace). */
+export const COMPLETABLE_PERSONAL_FIELDS = ['fullName', 'university'] as const;
+export type CompletablePersonalField = (typeof COMPLETABLE_PERSONAL_FIELDS)[number];
+
+export function missingPersonalFields(profile: Profile): CompletablePersonalField[] {
+  return COMPLETABLE_PERSONAL_FIELDS.filter((name) => (profile[name] ?? '').trim() === '');
 }
 
 export interface Attachment {

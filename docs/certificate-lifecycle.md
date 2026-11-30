@@ -433,12 +433,12 @@ trainee panel tests.
 information) are **COPY APPROVED BY OWNER — DELIVERY NOT ACTIVATED** (2026-11-30; `CERTIFICATE_EMAIL_TEXTS_STATUS` in
 `backend-workers/src/features/certificates/notifications.ts`). Approving the copy is **not** an authorization to send:
 sending needs a separate owner authorization. A and C carry the owner's exact replacement sentences (A no longer
-assumes the certificate is Private; C no longer promises issuance); B and D are approved unchanged. **C stays
-undeliverable** while no approved post-acceptance completion route exists (`TRAINEE_PROFILE_COMPLETION_PATH` is null;
-the Q34 application form is not such a route). The dispatcher `deliverCertificateNotifications` returns
-`disabled` and sends nothing unless it receives an explicit `{ textsApproved: true }`; nothing in the Worker calls it
-(no route, no Cron), so it is not in the bundle. No reminder e-mail was changed. Migration `CertificateNotifications`
-is local only (not applied on Neon).
+assumes the certificate is Private; C no longer promises issuance); B and D are approved unchanged. C links to the
+personal-information completion page (owner decision, see "Certificates operational readiness"); the Q34 application
+form is not its destination. The dispatcher `deliverCertificateNotifications` returns `disabled` and sends nothing
+unless it receives `{ deliveryAuthorized: true }`. Only the scheduled job passes it, and only when
+`CERTIFICATE_EMAILS=enabled`, which no committed configuration sets. No reminder e-mail was changed. Migration
+`CertificateNotifications` is local only (not applied on Neon).
 
 **Four notices** (table `certificate_notifications`, one row per notice, append-only, audited):
 
@@ -545,10 +545,92 @@ the message, not that it reached the inbox.
 **Tests:** `backend-workers/test/certificate-notifications.test.ts` (20), plus the catalog tests (audit protection,
 function lists).
 
+## Certificates operational readiness (2026-11-30; local, nothing activated)
+
+**A/B/D delivery: implemented locally, off.** `src/scheduled.ts` runs the dispatcher as an independent job on every run
+of the **existing** Cron triggers (`5 3,21,22 * * *` and `0 6,7 * * *`: five runs a day; no new trigger, as Workers Free
+allows only a few). It does nothing unless all of these hold, and it then opens no database connection:
+
+- `CERTIFICATE_EMAILS=enabled`, set in no committed configuration. Setting it is the owner's separate delivery
+  authorization.
+- `EVENT_EMAILS=enabled`.
+- A configured e-mail provider.
+- `TRAINEE_SIGN_IN_LINK_BASE_URL`.
+
+Free-tier safeguards:
+
+- At most `CERTIFICATE_EMAILS_PER_RUN` = 3 notices per run, each one SMTP connection, awaited inside the run.
+- Overlapping runs are safe: claims use `SKIP LOCKED` plus a lease.
+- A failure of this job never stops the transfer or reminder jobs on the same trigger (`Promise.allSettled`).
+
+**Dispatcher changes:**
+
+- A claimed notice is marked `delivery.in_flight`. If its lease expires without a recorded outcome (the Worker stopped),
+  the next run records it `Uncertain` with reason `lease.expired` and never sends it again. Before this change it was
+  resent, which retried an uncertain outcome (NEW-19 stays open).
+- A sender that is not configured transmits nothing, so it counts as a definite refusal (`FAILED`, AD-60 retries), never
+  `Uncertain`.
+- C is claimed only while `TRAINEE_PROFILE_COMPLETION_PATH` is set (now `/trainee/profile/complete`; see below).
+
+Tests: `certificate-notifications.test.ts` covers the in-flight state, lease recovery, the unconfigured sender, the job
+off by default (and with EVENT_EMAILS off), the per-run limit, overlapping runs of both triggers, and no C.
+
+**C (missing personal information): implemented locally (owner decision, 2026-11-30).** Approved rules:
+
+1. A trainee may fill a genuinely missing full name and/or university, including after HR acceptance. A recorded,
+   non-blank value can never be replaced this way.
+2. No HR approval: the submitted values become the authoritative personal data, subject to the existing validation and
+   readiness checks.
+3. The form is available whenever either field is missing, with or without a Preparing certificate, and is hidden when
+   both are recorded.
+
+Implementation:
+
+- `POST /api/trainee/profile/complete`, Trainee role, identity from the session only.
+  - JSON with only `fullName` and/or `university`; anything else is refused (400).
+  - Same validation as the application form: blank or whitespace refused, at most 200 characters.
+  - "Missing" means NULL or only whitespace, the certificate-readiness definition.
+- One transaction:
+  - lock the trainee row;
+  - a supplied field that is already recorded refuses the whole request (409 `profile.field_already_set`), so nothing
+    is applied partially;
+  - write the field;
+  - refresh, with the existing `refreshCertificate`, every Preparing certificate of the trainee. It writes only
+    Preparing records and never issues, changes visibility or touches PDFs.
+- Concurrent completions: exactly one succeeds, the others get 409. Audited by the existing triggers. No new database
+  grant.
+- **Owner decision (final):** a trainee who never applied gets 409 `profile.not_recorded`. Only the first application records the
+  profile (a later application never does, even with a value missing), decided under the trainee-row lock. Their
+  profile is recorded whole by the first application, which records it only while the name is missing, so a
+  completion before it would make the first application skip the phone, major and study year.
+- Page `/trainee/profile/complete`:
+  - shows only the missing fields, empty, so no recorded value is shown or offered for replacement;
+  - after saving, shows a completed state with a link back to the board.
+- The status board shows a prompt with a link while a field is missing. Applications stay as Q34 says (Submitted and
+  UnderReview editable; Accepted and Rejected read-only).
+- `TRAINEE_PROFILE_COMPLETION_PATH` = `/trainee/profile/complete`, so C is now deliverable by the dispatcher:
+  - it lists only the items still missing at delivery;
+  - none left: closed `no_longer_missing`.
+- Actual sending still needs CERTIFICATE_EMAILS=enabled, which is off everywhere.
+
+**Issuance and reactivation:** see the open points.
+
+- The pipelines are implemented and tested:
+  - claim with an advisory-lock rendering slot and the 10 s Quick Action spacing;
+  - Browser Run render;
+  - private R2 storage with checksum verification before and at issuance;
+  - snapshot fingerprint against stale data;
+  - `ims_issue_certificate` / `ims_reactivate_certificate_with_pdf` callable only by `ims_issuer`.
+- They stay disabled by their gates:
+  - `ISSUANCE_OPEN_DECISIONS`: `hrSignature` (C8, not built) and `certificateReadyEmail` (copy approved, delivery not
+    authorized).
+  - `CORRECTION_OPEN_DECISIONS` and HR reactivation: `hrSignature` and `reactivationEmail` (C20, the same).
+- No entry point is wired: no Cron, no route, no Browser Run binding, no `ims_issuer` credential. It cannot honestly be
+  activated before C8.
+
 ## Open points (owner decisions, not decided here)
 
-- Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized; an approved post-acceptance
-  personal-information completion route before C can be delivered (Q34 does not provide one); an authorized workflow for a missing training-record item of a Preparing certificate;
+- Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized (CERTIFICATE_EMAILS); an authorized workflow for a missing training-record item of a Preparing certificate;
   retrying an uncertain send (NEW-19). Language is decided: bilingual (AD-60).
 
 - A `Preparing` record whose training becomes ineligible before issuance: kept with `eligible = false`; its final state

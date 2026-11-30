@@ -1,14 +1,17 @@
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import pg from 'pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CERTIFICATE_SETTINGS } from '../src/domain/certificateTemplate';
-import { EmailSendError } from '../src/domain/errors';
+import type { Bindings } from '../src/config';
+import { EmailNotConfiguredError, EmailSendError } from '../src/domain/errors';
 import { calendarDate } from '../src/domain/training';
 import { Database, type Queryable } from '../src/db';
 import type { EmailMessage } from '../src/email';
 import { newVerificationCode } from '../src/features/certificates/issuance/verification';
 import {
   CERTIFICATE_EMAIL_TEXTS_STATUS,
+  CERTIFICATE_EMAILS_PER_RUN,
   deliverCertificateNotifications,
   renderCertificateEmail,
   RETRY_DELAYS_MS,
@@ -16,6 +19,8 @@ import {
 } from '../src/features/certificates/notifications';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
 import { prepareCertificate } from '../src/features/certificates/preparation';
+import { PENDING_REMINDER_CRON } from '../src/features/notifications/pendingRequestReminders';
+import { createScheduledHandler, TRANSFER_CRON } from '../src/scheduled';
 import { setRole, signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
@@ -205,7 +210,7 @@ function sender(fail?: (message: EmailMessage, call: number) => 'FAILED' | 'UNKN
   };
 }
 let clock = Date.now() + 365 * 24 * 60 * 60_000; // after every notification of this file
-const APPROVED = { textsApproved: true as const };
+const APPROVED = { deliveryAuthorized: true as const };
 async function deliver(
   s: ReturnType<typeof sender>,
   at = clock,
@@ -634,8 +639,8 @@ describe('delivery (disabled until sending is separately authorized)', () => {
     });
   });
 
-  it('missing personal information is never delivered while no page lets the trainee complete it (Q34): it stays Pending, untouched', async () => {
-    expect(TRAINEE_PROFILE_COMPLETION_PATH).toBeNull();
+  it('C: one e-mail to the trainee with the completion page and only the still-missing labels; no values; once', async () => {
+    expect(TRAINEE_PROFILE_COMPLETION_PATH).toBe('/trainee/profile/complete');
     const t = await issued({
       issue: false,
       beforePrepare: async ({ traineeId }) =>
@@ -644,19 +649,73 @@ describe('delivery (disabled until sending is separately authorized)', () => {
     const s = sender();
     clock += 60_000;
     await deliver(s);
+    const mine = forCertificate(s, t.trainee.email);
+    expect(mine.length).toBe(1);
+    const m = mine[0]!;
+    expect(m.subject).toBe('معلومات مطلوبة لإصدار شهادتك / Information needed for your certificate');
+    expect(m.textBody).toContain('https://ims.example/trainee/profile/complete');
+    expect(m.textBody).toContain('• الجامعة');
+    expect(m.textBody).toContain('• University');
+    expect(m.textBody).not.toContain('• الاسم الكامل');
+    expect(m.textBody).toContain('استكمال هذه المعلومات ضروري لمتابعة إجراءات إصدار شهادتك.');
+    for (const secret of ['PRIVATE-NAME', 'PRIVATE-COMMENT', '/c/', '.pdf'])
+      expect(m.textBody + m.htmlBody).not.toContain(secret);
+    expect(await notifications(t.id)).toMatchObject([
+      { kind: 'MissingPersonalInformation', status: 'Sent', recipient_id: t.trainee.user.id },
+    ]);
+    const again = sender();
+    clock += 60_000;
+    await deliver(again);
+    expect(forCertificate(again, t.trainee.email)).toEqual([]);
+  });
+
+  it('completion through the trainee page refreshes the Preparing certificate (nothing issued) and makes C obsolete', async () => {
+    const t = await issued({
+      issue: false,
+      beforePrepare: async ({ traineeId }) =>
+        ownerWrite('UPDATE trainees SET university = NULL, full_name = NULL WHERE id = $1', [traineeId]),
+    });
+    const certificate = () =>
+      owner((c) =>
+        c.query<{ status: string; missing_items: string[]; visibility: string; verification_code: string | null }>(
+          'SELECT status, missing_items, visibility, verification_code FROM certificates WHERE id = $1',
+          [t.id],
+        ),
+      ).then((r) => r.rows[0]!);
+    expect((await certificate()).missing_items).toEqual(['traineeName', 'university']);
+    // Only the university first: the certificate still lacks the name, the C notice still applies to it.
+    expect(
+      (await t.trainee.client.post('/api/trainee/profile/complete', { university: 'Completed University' })).status,
+    ).toBe(200);
+    expect(await certificate()).toMatchObject({ status: 'Preparing', missing_items: ['traineeName'] });
+    expect((await t.trainee.client.post('/api/trainee/profile/complete', { fullName: 'Completed Name' })).status).toBe(
+      200,
+    );
+    const after = await certificate();
+    expect(after).toMatchObject({ status: 'Preparing', missing_items: [], verification_code: null });
+    // Never issued by the completion: no PDF attempt, no Ready notice.
+    const { rows: attempts } = await owner((c) =>
+      c.query('SELECT 1 FROM certificate_pdf_attempts WHERE certificate_id = $1', [t.id]),
+    );
+    expect(attempts).toEqual([]);
+    const s = sender();
+    clock += 60_000;
+    await deliver(s);
     expect(forCertificate(s, t.trainee.email)).toEqual([]);
     expect(await notifications(t.id)).toMatchObject([
-      { kind: 'MissingPersonalInformation', status: 'Pending', attempts: 0, reason: null, recipient_id: null },
+      { kind: 'MissingPersonalInformation', status: 'Unsent', reason: 'no_longer_missing' },
     ]);
-    // The trainee has no way to edit the recorded profile (no route; a later application never overwrites it).
-    for (const method of ['put', 'post'] as const) {
-      const r = await t.trainee.client[method]('/api/trainee/profile', { university: 'Forged' });
-      expect(r.status).toBeGreaterThanOrEqual(400);
-    }
-    const { rows } = await owner((c) =>
-      c.query<{ university: string | null }>('SELECT university FROM trainees WHERE id = $1', [t.trainee.user.id]),
+    // A completed value cannot be replaced afterwards.
+    expect((await t.trainee.client.post('/api/trainee/profile/complete', { university: 'Replacement' })).status).toBe(
+      409,
     );
-    expect(rows[0]!.university).toBeNull();
+  });
+
+  it('completion leaves the C8 and C20 gates closed', async () => {
+    const { ISSUANCE_OPEN_DECISIONS } = await import('../src/features/certificates/issuance/issue');
+    const { CORRECTION_OPEN_DECISIONS } = await import('../src/features/certificates/issuance/correct');
+    expect(ISSUANCE_OPEN_DECISIONS).toContain('hrSignature');
+    expect(CORRECTION_OPEN_DECISIONS).toEqual(['hrSignature', 'reactivationEmail']);
   });
 
   it('SMTP: a definite refusal is retried on the AD-60 schedule, then Failed; an uncertain outcome is never retried', async () => {
@@ -871,7 +930,7 @@ describe('templates (draft)', () => {
       expect(d.textBody).toContain(line);
   });
 
-  it('C: only with a real completion page; never /trainee; bilingual, Arabic first', () => {
+  it('C: only with a real completion page (the completion route); bilingual, Arabic first', () => {
     const content = {
       kind: 'MissingPersonalInformation' as const,
       applicationId: 'x',
@@ -880,12 +939,142 @@ describe('templates (draft)', () => {
       fieldName: null,
       hrName: null,
     };
-    expect(() => renderCertificateEmail('t@example.test', content, 'https://ims.example')).toThrow(
+    expect(() => renderCertificateEmail('t@example.test', content, 'https://ims.example', null)).toThrow(
       'certificate.profile_completion_unavailable',
     );
-    const m = renderCertificateEmail('t@example.test', content, 'https://ims.example', '/trainee/profile-to-be-built');
+    const m = renderCertificateEmail('t@example.test', content, 'https://ims.example');
     expect(m.subject).toBe('معلومات مطلوبة لإصدار شهادتك / Information needed for your certificate');
-    expect(m.textBody).toContain('https://ims.example/trainee/profile-to-be-built');
+    expect(m.textBody).toContain('https://ims.example/trainee/profile/complete');
+    expect(m.textBody).not.toMatch(/https:\/\/ims\.example\/trainee\s/);
     expect(m.textBody.indexOf('• الجامعة')).toBeLessThan(m.textBody.indexOf('• University'));
+  });
+});
+
+describe('delivery robustness (Phase 2I operational integration)', () => {
+  it('a claimed notice is in flight while it is sent; an expired lease is recorded Uncertain and never resent (NEW-19)', async () => {
+    const t = await issued();
+    let seen: string | null = null;
+    const s = {
+      sent: [] as EmailMessage[],
+      async send(message: EmailMessage) {
+        if (message.to === t.trainee.email) seen = (await notifications(t.id))[0]!.reason;
+        this.sent.push(message);
+      },
+    };
+    clock += 60_000;
+    await deliver(s as ReturnType<typeof sender>);
+    expect(seen).toBe('delivery.in_flight');
+    expect((await notifications(t.id))[0]).toMatchObject({ status: 'Sent', reason: null });
+
+    // A run that claimed and then stopped (no outcome recorded): after the lease, Uncertain, not sent again.
+    const crashed = await issued();
+    const [n] = await notifications(crashed.id);
+    await ownerWrite(
+      "UPDATE certificate_notifications SET attempts = 1, last_attempt_at = now(), next_attempt_at = to_timestamp($2 / 1000.0), recipient_id = $3, reason = 'delivery.in_flight' WHERE id = $1",
+      [n!.id, clock, crashed.trainee.user.id],
+    );
+    const again = sender();
+    clock += 11 * 60_000;
+    await deliver(again);
+    expect(forCertificate(again, crashed.trainee.email)).toEqual([]);
+    expect((await notifications(crashed.id))[0]).toMatchObject({
+      status: 'Uncertain',
+      reason: 'lease.expired',
+      attempts: 1,
+    });
+  });
+
+  it('a sender that is not configured transmits nothing: retried on the AD-60 schedule, never Uncertain', async () => {
+    const t = await issued();
+    const s = sender();
+    const failing = {
+      sent: s.sent,
+      async send(message: EmailMessage) {
+        if (message.to === t.trainee.email) throw new EmailNotConfiguredError();
+        s.sent.push(message);
+      },
+    };
+    clock += 60_000;
+    await deliver(failing as ReturnType<typeof sender>);
+    expect((await notifications(t.id))[0]).toMatchObject({ status: 'Pending', attempts: 1, reason: 'smtp.refused' });
+  });
+});
+
+describe('the scheduled job (off unless CERTIFICATE_EMAILS=enabled)', () => {
+  async function run(cron: string, settings: Record<string, string>, s = sender(), at = clock) {
+    const ctx = createExecutionContext();
+    createScheduledHandler({
+      now: () => new Date(at),
+      emailSender: () => s,
+    })(
+      createScheduledController({ scheduledTime: at, cron }),
+      {
+        ...(env as unknown as Bindings),
+        DATABASE_URL: isolated.appUrl,
+        HYPERDRIVE: undefined,
+        EMAIL_PROVIDER: 'smtp',
+        SMTP_USER: 'synthetic@example.test',
+        SMTP_APP_PASSWORD: 'synthetic-password',
+        EVENT_EMAILS: 'enabled',
+        PENDING_REMINDERS_ACTIVATED_AT: '2099-01-01T00:00:00Z',
+        ...settings,
+      } as unknown as Bindings,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx).catch(() => undefined);
+    return { s };
+  }
+
+  it('by default (and with EVENT_EMAILS off) nothing is read, claimed or sent', async () => {
+    const t = await issued();
+    clock += 60_000;
+    const variants: Record<string, string>[] = [
+      {},
+      { CERTIFICATE_EMAILS: 'disabled' },
+      { CERTIFICATE_EMAILS: 'enabled', EVENT_EMAILS: 'disabled' },
+    ];
+    for (const settings of variants) {
+      for (const cron of [TRANSFER_CRON, PENDING_REMINDER_CRON]) {
+        // The other jobs of these triggers may run; the certificate job reads and sends nothing.
+        const { s } = await run(cron, settings);
+        expect(s.sent).toEqual([]);
+      }
+    }
+    expect((await notifications(t.id))[0]).toMatchObject({ status: 'Pending', attempts: 0 });
+  });
+
+  it('enabled: each run of either trigger delivers at most the per-run limit; overlapping runs never send a notice twice', async () => {
+    const certificates = [await issued(), await issued(), await issued(), await issued()];
+    const personal = await issued({
+      issue: false,
+      beforePrepare: async ({ traineeId }) =>
+        ownerWrite('UPDATE trainees SET university = NULL WHERE id = $1', [traineeId]),
+    });
+    const s = sender();
+    clock += 60_000;
+    await run(TRANSFER_CRON, { CERTIFICATE_EMAILS: 'enabled' }, s);
+    expect(s.sent.length).toBeLessThanOrEqual(CERTIFICATE_EMAILS_PER_RUN);
+    // Keep running both triggers, two at a time, until nothing is left.
+    for (let i = 0; i < 40; i++) {
+      const before = s.sent.length;
+      clock += 60_000;
+      await Promise.all([
+        run(PENDING_REMINDER_CRON, { CERTIFICATE_EMAILS: 'enabled' }, s),
+        run(TRANSFER_CRON, { CERTIFICATE_EMAILS: 'enabled' }, s),
+      ]);
+      expect(s.sent.length - before).toBeLessThanOrEqual(2 * CERTIFICATE_EMAILS_PER_RUN);
+      if (s.sent.length === before) break;
+    }
+    for (const t of certificates) {
+      expect(forCertificate(s, t.trainee.email).length).toBe(1);
+      expect((await notifications(t.id))[0]).toMatchObject({ status: 'Sent', attempts: 1 });
+    }
+    // C is delivered like the others now that its completion page exists: once.
+    expect(forCertificate(s, personal.trainee.email).length).toBe(1);
+    expect(await notifications(personal.id)).toMatchObject([
+      { kind: 'MissingPersonalInformation', status: 'Sent', attempts: 1 },
+    ]);
+    const tos = s.sent.map((m) => `${m.to}|${m.subject}`);
+    expect(new Set(tos).size).toBe(tos.length);
   });
 });

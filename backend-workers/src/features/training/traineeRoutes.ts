@@ -3,18 +3,22 @@ import type { AppEnv } from '../../context';
 import { DomainError, StateConflictError } from '../../domain/errors';
 import { verbalGrade } from '../../domain/evaluation';
 import { required } from '../../domain/guard';
+import { isNullOrWhiteSpace } from '../../domain/text';
 import {
   applicationHours,
   CONTENT_TYPE_MAX_LENGTH,
   FILE_NAME_MAX_LENGTH,
   period,
+  PROFILE_LIMITS,
   traineeProfile,
   type ApplicationStatus,
 } from '../../domain/training';
 import { parseGuid, uuidV7 } from '../../domain/uuid';
+import { bindJson, type RequestSchema } from '../../http/body';
 import { json, statusProblem } from '../../http/problems';
 import { routeId, type Route } from '../../http/routes';
 import { applicationReceivedEmails, applicationSubmittedEmails, sendEventEmails } from '../notifications/eventEmails';
+import { refreshCertificate } from '../certificates/preparation';
 import { notifyHr } from '../notifications/notify';
 import { readableAttachment } from './access';
 import { fileLink, filesBucket, sha256Hex } from './files';
@@ -67,8 +71,10 @@ export const traineeRoutes: Route[] = [
     path: '/api/trainee/profile',
     policy: 'Trainee',
     async handle(c) {
-      const { rows } = await c.var.db.query<Record<string, string | null>>(
-        'SELECT email, full_name, phone, university, major, study_year FROM trainees WHERE id = $1',
+      const { rows } = await c.var.db.query<Record<string, string | null> & { recorded: boolean }>(
+        `SELECT email, full_name, phone, university, major, study_year,
+                EXISTS (SELECT 1 FROM training_applications a WHERE a.trainee_id = t.id) AS recorded
+           FROM trainees t WHERE t.id = $1`,
         [c.var.user!.id],
       );
       const t = rows[0]!;
@@ -79,6 +85,8 @@ export const traineeRoutes: Route[] = [
         university: t.university,
         major: t.major,
         studyYear: t.study_year,
+        // Recorded by a first application: later forms never record it (missing values: the completion page).
+        recorded: t.recorded,
       });
     },
   },
@@ -151,13 +159,14 @@ export const traineeRoutes: Route[] = [
         return typeof value === 'string' ? value : null;
       };
 
-      // The profile (PDF §8) is recorded by the trainee's first application and never overwritten by a later one; how a
-      // recorded profile may change is not defined yet, so a later form's profile fields are not used.
-      const { rows: me } = await c.var.db.query<{ full_name: string | null }>(
-        'SELECT full_name FROM trainees WHERE id = $1',
+      // The profile (PDF §8) is recorded by the trainee's **first** application only (owner, 2026-11-30) and never by a
+      // later one, whatever is missing: a later form's profile fields are not used. A missing name or university is
+      // filled on the completion page; Q34 governs changes before an acceptance. Decided again under the lock below.
+      const { rows: me } = await c.var.db.query<{ first: boolean }>(
+        'SELECT NOT EXISTS (SELECT 1 FROM training_applications a WHERE a.trainee_id = $1) AS first',
         [c.var.user!.id],
       );
-      const profile = me[0]?.full_name == null ? profileOf(text) : null;
+      const profile = me[0]?.first ? profileOf(text) : null;
       const { fieldId, available, hours, mandatory } = requestOf(text);
 
       const cv = form.getAll('cv').filter((v): v is File => typeof v !== 'string' && v.size > 0);
@@ -202,10 +211,16 @@ export const traineeRoutes: Route[] = [
 
       const traineeId = c.var.user!.id;
       await c.var.db.transaction(c.var.actor, async (tx) => {
-        if (profile) {
+        // The trainee row is locked first, then (a new statement, so the latest commits are seen) whether this is still
+        // the first application: two concurrent first applications or a racing completion are serialized here.
+        await tx.query('SELECT 1 FROM trainees WHERE id = $1 FOR UPDATE', [traineeId]);
+        const { rows: earlier } = await tx.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM training_applications WHERE trainee_id = $1',
+          [traineeId],
+        );
+        if (profile && earlier[0]!.n === 0) {
           await tx.query(
-            `UPDATE trainees SET full_name = $2, phone = $3, university = $4, major = $5, study_year = $6
-              WHERE id = $1 AND full_name IS NULL`,
+            'UPDATE trainees SET full_name = $2, phone = $3, university = $4, major = $5, study_year = $6 WHERE id = $1',
             [traineeId, profile.fullName, profile.phone, profile.university, profile.major, profile.studyYear],
           );
         }
@@ -318,6 +333,82 @@ export const traineeRoutes: Route[] = [
     },
   },
   {
+    // Personal-information completion (owner decision, 2026-11-30; certificate e-mail C): the signed-in trainee fills a
+    // **genuinely missing** full name and/or university (NULL or only whitespace, the certificate readiness definition),
+    // also after HR accepted or rejected an application. Never a replacement: a supplied field that already has a value
+    // refuses the whole request (409), so nothing is applied partially. No HR approval: the values become the trainee's
+    // authoritative profile. Only these two fields; no application, decision, attachment or evaluation is touched (Q34
+    // stays as it is). Available once the profile was recorded by a first application (before that, the application
+    // form records the whole profile). In one transaction with the trainee row locked: the write, then the readiness of
+    // the trainee's Preparing certificates is refreshed (nothing is issued). Audited by the existing triggers.
+    method: 'POST',
+    path: '/api/trainee/profile/complete',
+    policy: 'Trainee',
+    rateLimited: true,
+    async handle(c) {
+      const bound = await bindJson<{ fullName: string | null; university: string | null }>(
+        c.req.raw,
+        completionRequest,
+        c.var.traceId,
+      );
+      if (!bound.ok) return bound.response;
+      // A supplied value is validated as on the application form (blank refused, same limits); null = not supplied.
+      const fullName =
+        bound.value.fullName === null ? null : required(bound.value.fullName, 'Name', PROFILE_LIMITS.fullName);
+      const university =
+        bound.value.university === null
+          ? null
+          : required(bound.value.university, 'University', PROFILE_LIMITS.university);
+      if (fullName === null && university === null) {
+        throw new DomainError('validation.required', 'Provide the missing full name or university.');
+      }
+      const traineeId = c.var.user!.id;
+      const now = c.var.deps.now();
+
+      await c.var.db.transaction(c.var.actor, async (tx) => {
+        const { rows } = await tx.query<{ full_name: string | null; university: string | null }>(
+          'SELECT full_name, university FROM trainees WHERE id = $1 FOR UPDATE',
+          [traineeId],
+        );
+        const me = rows[0]!;
+        // A new statement after the lock: an application committed meanwhile is seen (never a stale count).
+        const { rows: applications } = await tx.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM training_applications WHERE trainee_id = $1',
+          [traineeId],
+        );
+        if (applications[0]!.n === 0) {
+          throw new StateConflictError(
+            'profile.not_recorded',
+            'Your details are recorded with your first application.',
+          );
+        }
+        if (
+          (fullName !== null && !isNullOrWhiteSpace(me.full_name)) ||
+          (university !== null && !isNullOrWhiteSpace(me.university))
+        ) {
+          throw new StateConflictError(
+            'profile.field_already_set',
+            'Only missing information can be completed; recorded values cannot be replaced.',
+          );
+        }
+        await tx.query(
+          `UPDATE trainees SET full_name = coalesce($2, full_name), university = coalesce($3, university)
+            WHERE id = $1`,
+          [traineeId, fullName, university],
+        );
+        // The readiness of this trainee's certificates still being prepared (the existing function, same transaction;
+        // it writes only Preparing records and never issues).
+        const { rows: preparing } = await tx.query<{ application_id: string }>(
+          `SELECT c.application_id FROM certificates c JOIN training_applications a ON a.id = c.application_id
+            WHERE a.trainee_id = $1 AND c.status = 'Preparing' ORDER BY c.application_id`,
+          [traineeId],
+        );
+        for (const r of preparing) await refreshCertificate(tx, r.application_id, now);
+      });
+      return json({ completed: true });
+    },
+  },
+  {
     // A temporary link to one of the trainee's own files.
     method: 'POST',
     path: '/api/trainee/attachments/:id/link',
@@ -329,6 +420,16 @@ export const traineeRoutes: Route[] = [
     },
   },
 ];
+
+/** Personal-information completion: exactly these two fields; anything else is refused. */
+const completionRequest: RequestSchema = {
+  typeName: 'Ims.Application.Trainee.CompleteProfileRequest',
+  properties: [
+    { name: 'FullName', kind: 'string' },
+    { name: 'University', kind: 'string' },
+  ],
+  rejectUnmapped: true,
+};
 
 /** Q34: an application can be edited by its trainee only while it awaits HR's decision. */
 export const EDITABLE_STATUSES: ApplicationStatus[] = ['Submitted', 'UnderReview'];

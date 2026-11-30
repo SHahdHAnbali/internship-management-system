@@ -37,7 +37,7 @@ import { newVerificationCode } from './verification';
 export const ISSUANCE_OPEN_DECISIONS = [
   /** AD-75 C8, Deferred 1: the responsible HR's signature (collection, storage, rendering). */
   'hrSignature',
-  /** AD-75 C9, Deferred 3: the certificate-ready e-mail's texts and its link while Private. */
+  /** AD-75 C9, Deferred 3: the certificate-ready e-mail (copy approved 2026-11-30; delivery not authorized). */
   'certificateReadyEmail',
 ] as const;
 export type IssuanceOpenDecision = (typeof ISSUANCE_OPEN_DECISIONS)[number];

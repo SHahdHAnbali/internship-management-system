@@ -64,7 +64,8 @@ export function ApplicationForm({
   const lettersInput = useRef<HTMLInputElement>(null);
   const editing = application !== undefined;
   const readOnly = editing && !EDITABLE_STATUSES.includes(application.status);
-  const profileInputs = editing ? profileEditable && !readOnly : profile.fullName === null;
+  // A new application records the profile only when it is the trainee's first one.
+  const profileInputs = editing ? profileEditable && !readOnly : !profile.recorded;
   // A field closed since the submission stays shown (and may be kept) on the trainee's own application.
   const options =
     application && !fields.some((f) => f.id === application.field.id)

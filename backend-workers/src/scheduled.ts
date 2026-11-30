@@ -2,6 +2,7 @@ import { productionDependencies } from './app';
 import { loadSettings, type Bindings } from './config';
 import type { Dependencies } from './context';
 import { Database } from './db';
+import { CERTIFICATE_EMAILS_PER_RUN, deliverCertificateNotifications } from './features/certificates/notifications';
 import { deliverEventEmails, trainingTransferredEmails } from './features/notifications/eventEmails';
 import {
   isPendingReminderRun,
@@ -30,6 +31,9 @@ import { executeDueTransfers } from './features/training/transfers';
  * E-mail (AD-65): the incoming mentor of each transfer **this run** executed gets one e-mail, best effort, after its
  * transaction committed (the same delivery as every event e-mail: no delivery record, no retry). A decision executed by
  * a concurrent run, or whose commit failed, is not this run's, so no run e-mails a transfer twice.
+ *
+ * Certificate e-mails (Phase 2I, A/B/D): an independent job on **every** run of both existing triggers (no trigger of
+ * its own: Workers Free allows only a few), off unless CERTIFICATE_EMAILS=enabled (see runCertificateEmails).
  */
 export const TRANSFER_CRON = '5 3,21,22 * * *';
 
@@ -47,18 +51,86 @@ async function runScheduledJobs(
   dependencies: ScheduledDependencies,
   ctx: ExecutionContext,
 ): Promise<void> {
-  if (controller.cron === TRANSFER_CRON) return runTransfers(controller, env, dependencies, ctx);
+  if (controller.cron === TRANSFER_CRON) {
+    return settle([
+      runTransfers(controller, env, dependencies, ctx),
+      runCertificateEmails(controller, env, dependencies),
+    ]);
+  }
   if (controller.cron === PENDING_REMINDER_CRON) {
-    // Two independent jobs on the same daily check: a failure of one never stops or changes the other (AD-74).
-    const results = await Promise.allSettled([
+    // Independent jobs on the same daily check: a failure of one never stops or changes the other (AD-74).
+    return settle([
       runPendingReminders(controller, env, dependencies),
       runEvaluationReminders(controller, env, dependencies),
+      runCertificateEmails(controller, env, dependencies),
     ]);
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) throw failure.reason;
-    return;
   }
   console.warn(JSON.stringify({ level: 'warn', message: 'Unknown Cron Trigger; nothing run', cron: controller.cron }));
+}
+
+/** Waits for every job; the first failure is rethrown only after all of them have finished. */
+async function settle(jobs: Promise<void>[]): Promise<void> {
+  const results = await Promise.allSettled(jobs);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
+/**
+ * Certificate e-mails (Phase 2I: A ready, B reactivated, C missing personal information with its completion page, D
+ * missing official information). **Off by default**: unless CERTIFICATE_EMAILS=enabled, EVENT_EMAILS=enabled and an e-mail
+ * provider is configured, nothing is read, claimed or sent (no database connection). When on, at most
+ * CERTIFICATE_EMAILS_PER_RUN notices per run (Workers Free CPU; one SMTP connection each), awaited inside this run; the
+ * dispatcher claims with SKIP LOCKED and a lease, so overlapping runs never send one notice twice. A failure here never
+ * affects a certificate's state (the notices are recorded by the business transactions themselves).
+ */
+async function runCertificateEmails(
+  controller: ScheduledController,
+  env: Bindings,
+  dependencies: ScheduledDependencies,
+): Promise<void> {
+  const settings = loadSettings(env);
+  const skip = !settings.certificateEmails
+    ? 'CERTIFICATE_EMAILS is not enabled'
+    : !settings.eventEmails
+      ? 'EVENT_EMAILS is not enabled'
+      : settings.emailProvider === 'none'
+        ? 'no e-mail provider is configured'
+        : settings.trainee.signInLinkBaseUrl === ''
+          ? 'TRAINEE_SIGN_IN_LINK_BASE_URL is not set'
+          : null;
+  if (skip) {
+    console.log(
+      JSON.stringify({ level: 'info', message: `Certificate e-mails skipped: ${skip}`, cron: controller.cron }),
+    );
+    return;
+  }
+  const db = new Database(settings.databaseUrl);
+  try {
+    const summary = await deliverCertificateNotifications({
+      db,
+      sender: dependencies.emailSender(settings),
+      siteBaseUrl: settings.trainee.signInLinkBaseUrl,
+      now: dependencies.now,
+      approval: { deliveryAuthorized: true },
+      limit: CERTIFICATE_EMAILS_PER_RUN,
+    });
+    console.log(
+      JSON.stringify({ level: 'info', message: 'Certificate e-mails run', cron: controller.cron, ...summary }),
+    );
+  } catch (error) {
+    // Nothing claimed stays lost: a claim that was not recorded is resolved by the next run (lease).
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        message: 'Certificate e-mails run failed',
+        cron: controller.cron,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      }),
+    );
+    throw error;
+  } finally {
+    await db.close();
+  }
 }
 
 async function runTransfers(

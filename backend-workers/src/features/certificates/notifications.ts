@@ -1,7 +1,7 @@
 import type { AuditActor, Queryable } from '../../db';
 import type { EmailMessage, EmailSender } from '../../email';
 import { renderBilingualHtml, renderBilingualText, type EmailSection } from '../../emailTemplate';
-import { EmailSendError } from '../../domain/errors';
+import { EmailNotConfiguredError, EmailSendError } from '../../domain/errors';
 import { CURRENT_RESPONSIBLE_HR_ID } from '../training/responsibleHr';
 
 /**
@@ -17,39 +17,48 @@ import { CURRENT_RESPONSIBLE_HR_ID } from '../training/responsibleHr';
  *   LOCKED`, a 10-minute lease), resolves the recipient **now** (the trainee; for official information, the training's
  *   current responsible HR holding the HR role, never the Admin or a previous HR) and checks the notice still applies;
  *   the e-mail is sent outside any transaction; the outcome is recorded. SMTP acceptance is recorded as Sent, which is
- *   not proof of inbox delivery. A definite refusal is retried on the AD-60 schedule (5 min, 15 min, 1 h, 6 h, 24 h after
- *   the first failed attempt), then Failed; an uncertain outcome (the server may have accepted it) is not retried
- *   (Uncertain: NEW-19 is open), so a business event never produces a second e-mail by itself. If the Worker stops
- *   between sending and recording, the lease expires and the e-mail may be sent again: exactly-once delivery cannot be
- *   promised.
+ *   not proof of inbox delivery. A definite refusal (or a sender that is not configured: nothing was transmitted) is
+ *   retried on the AD-60 schedule (5 min, 15 min, 1 h, 6 h, 24 h after the first failed attempt), then Failed; an
+ *   uncertain outcome (the server may have accepted it) is not retried (Uncertain: NEW-19 is open), so a business event
+ *   never produces a second e-mail by itself. A claimed notice is marked in flight; if the Worker stops between the
+ *   claim and recording the outcome, its lease expires and the next run records it Uncertain (`lease.expired`), never
+ *   sending it again (it may or may not have been sent: the same NEW-19 case).
  * - **Content** (AD-60): one message in both languages, Arabic first; no attachment, no PDF, no storage key, no grade,
  *   comment or correction value, no name in the subject; links lead to the signed-in IMS pages, which apply their own
  *   access rules (a Private certificate is never exposed by a link). Every value is escaped by the e-mail template.
  *
  * Phase 2I.1 (owner, 2026-11-30): certificate e-mails stay bilingual in one message (AD-60); no per-user language.
- * - **Missing personal information** (to the trainee) is **not delivered** while no signed-in page lets the trainee
- *   complete it (`TRAINEE_PROFILE_COMPLETION_PATH` is null: Q34 lets a trainee edit the profile only while none of their
- *   applications is Accepted, and a certificate exists only for an accepted training, so no post-acceptance route
- *   exists). Such notices stay Pending, untouched, until that page exists.
+ * - **Missing personal information** (to the trainee) links to the personal-information completion page
+ *   (`TRAINEE_PROFILE_COMPLETION_PATH`, owner decision 2026-11-30: a trainee fills a genuinely missing full name or
+ *   university, also after acceptance, never replacing a value). Only the items still missing at delivery are listed;
+ *   none left: closed unsent (`no_longer_missing`).
  * - **Missing official information** (to the current responsible HR) waits when there is no such HR (Pending, reason
  *   `awaiting_responsible_hr`, never sent to the Admin or a previous HR) and becomes due again only when a database
  *   trigger sees an HR appointed for the training or a user gaining the HR role; never a reminder.
  *
  * The texts (A to D) are **COPY APPROVED BY OWNER — DELIVERY NOT ACTIVATED** (2026-11-30): approving the copy is not an
- * authorization to send; email C also stays undeliverable while `TRAINEE_PROFILE_COMPLETION_PATH` is null.
+ * authorization to send (CERTIFICATE_EMAILS stays off).
  */
 export const CERTIFICATE_EMAIL_TEXTS_STATUS = 'COPY APPROVED BY OWNER — DELIVERY NOT ACTIVATED' as const;
 
-/** Passed only by the future caller that activates delivery, once the owner separately authorizes sending. */
+/**
+ * The delivery authorization: passed only by the scheduled job when CERTIFICATE_EMAILS=enabled (the owner's separate
+ * authorization to send; absent from every committed configuration).
+ */
 export interface CertificateEmailApproval {
-  textsApproved: true;
+  deliveryAuthorized: true;
 }
 
+/** Notices delivered per scheduled run at most (Workers Free: CPU and one SMTP connection per e-mail). */
+export const CERTIFICATE_EMAILS_PER_RUN = 3;
+/** A claimed notice whose outcome is not recorded yet. */
+const IN_FLIGHT = 'delivery.in_flight';
+
 /**
- * The signed-in page where a trainee completes missing personal information. **None exists** (Q34), so the
- * missing-personal-information e-mail is never delivered; `/trainee` is not such a page (it cannot edit the profile).
+ * The signed-in page where a trainee completes missing personal information (owner decision 2026-11-30;
+ * `POST /api/trainee/profile/complete`). Null would make the missing-personal-information notices undeliverable again.
  */
-export const TRAINEE_PROFILE_COMPLETION_PATH: string | null = null;
+export const TRAINEE_PROFILE_COMPLETION_PATH: string | null = '/trainee/profile/complete';
 
 /** A Pending official-information notice waiting for a current responsible HR (see the module comment). */
 export const AWAITING_RESPONSIBLE_HR = 'awaiting_responsible_hr';
@@ -311,6 +320,7 @@ interface Row {
   kind: CertificateNotificationKind;
   attempts: number;
   missing_fields: string[] | null;
+  reason: string | null;
   certificate_status: string;
   current_missing: string[];
   application_id: string;
@@ -326,7 +336,7 @@ interface Row {
 export async function deliverCertificateNotifications(
   deps: CertificateNotificationDependencies,
 ): Promise<DeliveryResult> {
-  if (!deps.approval?.textsApproved) return { outcome: 'disabled' };
+  if (!deps.approval?.deliveryAuthorized) return { outcome: 'disabled' };
   const result = { sent: 0, retrying: 0, failed: 0, uncertain: 0, unsent: 0, awaiting: 0 };
   const claimed = await deps.db.transaction(SYSTEM, (tx) => claim(tx, deps.now(), deps.limit ?? 10, result));
 
@@ -336,7 +346,13 @@ export async function deliverCertificateNotifications(
       await deps.sender.send(renderCertificateEmail(item.to, item.content, deps.siteBaseUrl));
       outcome = 'Sent';
     } catch (error) {
-      outcome = error instanceof EmailSendError ? error.outcome : 'UNKNOWN';
+      // Not configured: nothing was transmitted (a definite non-delivery). Anything else unexpected: unknown.
+      outcome =
+        error instanceof EmailSendError
+          ? error.outcome
+          : error instanceof EmailNotConfiguredError
+            ? 'FAILED'
+            : 'UNKNOWN';
     }
     const now = deps.now();
     await deps.db.transaction(SYSTEM, async (tx) => {
@@ -384,12 +400,12 @@ async function claim(
   tx: Queryable,
   now: Date,
   limit: number,
-  result: { unsent: number; awaiting: number },
+  result: { unsent: number; awaiting: number; uncertain: number },
 ): Promise<Claimed[]> {
-  // Kinds with no working destination are not claimed at all: they stay Pending, untouched (Q34).
+  // Kinds with no working destination are not claimed at all: they stay Pending, untouched.
   const blocked = TRAINEE_PROFILE_COMPLETION_PATH ? [] : ['MissingPersonalInformation'];
   const { rows } = await tx.query<Row>(
-    `SELECT n.id, n.kind, n.attempts, n.missing_fields, c.status AS certificate_status, c.missing_items AS current_missing,
+    `SELECT n.id, n.kind, n.attempts, n.missing_fields, n.reason, c.status AS certificate_status, c.missing_items AS current_missing,
             a.id AS application_id, t.id AS trainee_id, t.email AS trainee_email, t.full_name AS trainee_name,
             f.name AS field_name, hr.id AS hr_id, hr.email AS hr_email, hr.full_name AS hr_name
        FROM certificate_notifications n
@@ -414,6 +430,15 @@ async function claim(
         [r.id, reason],
       );
     };
+    if (r.reason === IN_FLIGHT) {
+      // Claimed by a run that never recorded the outcome (its lease expired): it may have been sent. Never resent.
+      result.uncertain++;
+      await tx.query(
+        "UPDATE certificate_notifications SET status = 'Uncertain', reason = 'lease.expired', next_attempt_at = NULL WHERE id = $1",
+        [r.id],
+      );
+      continue;
+    }
     const toHr = r.kind === 'MissingOfficialInformation';
     let missing: string[] = [];
     if (r.kind === 'CertificateReady' || r.kind === 'CertificateReactivated') {
@@ -447,9 +472,10 @@ async function claim(
     }
     const recipientId = toHr ? r.hr_id! : r.trainee_id;
     await tx.query(
-      `UPDATE certificate_notifications SET attempts = attempts + 1, last_attempt_at = $2, next_attempt_at = $3, recipient_id = $4
+      `UPDATE certificate_notifications
+          SET attempts = attempts + 1, last_attempt_at = $2, next_attempt_at = $3, recipient_id = $4, reason = $5
         WHERE id = $1`,
-      [r.id, now, new Date(now.getTime() + DELIVERY_LEASE_MS), recipientId],
+      [r.id, now, new Date(now.getTime() + DELIVERY_LEASE_MS), recipientId, IN_FLIGHT],
     );
     claimed.push({
       id: r.id,

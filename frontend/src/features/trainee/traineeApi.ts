@@ -5,6 +5,9 @@ import type { FieldOption, MyApplication, MyCertificate, Profile } from './model
 export const traineeApi = {
   fields: () => apiRequest<FieldOption[]>('GET', '/trainee/fields'),
   profile: () => apiRequest<Profile>('GET', '/trainee/profile'),
+  /** Fills a genuinely missing full name and/or university (never replaces a recorded value). */
+  completeProfile: (body: { fullName?: string; university?: string }) =>
+    apiRequest<{ completed: true }>('POST', '/trainee/profile/complete', body),
   applications: () => apiRequest<MyApplication[]>('GET', '/trainee/applications'),
   /** The application form (PDF §4) as multipart: profile, request, `cv` and any `letters`. */
   submit: (form: FormData) => apiRequest<{ id: string }>('POST', '/trainee/applications', form),

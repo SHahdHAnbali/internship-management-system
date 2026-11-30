@@ -27,7 +27,7 @@ export interface Dependencies {
   rateLimit: (env: Bindings, key: string) => Promise<boolean>;
   /**
    * Certificates Phase 2H: the owner decisions that activate HR reactivation (AD-75 C20: the reactivation e-mail is
-   * required and its texts are not approved). Absent in every deployed configuration, so reactivation is refused there.
+   * required: its copy is approved (2026-11-30) but its delivery is not authorized). Absent in every deployed configuration, so reactivation is refused there.
    */
   certificateReactivation?: { ownerDecisions: readonly string[] } | null;
 }
