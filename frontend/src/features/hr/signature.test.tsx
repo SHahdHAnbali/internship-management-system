@@ -5,40 +5,11 @@ import enMessages from '../../../public/i18n/en.json?raw';
 import { fakeAuth, renderRoutes, testI18n } from '../../test/render';
 import { HrArea } from './HrArea';
 import { SignaturePage } from './SignaturePage';
+import { testPng } from './testPng';
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** The header of a PNG of the given size (signature and IHDR): what the page reads before upload (synthetic). */
-function pngBytes(width: number, height: number, padding = 0) {
-  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  return new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...u32(13),
-    0x49,
-    0x48,
-    0x44,
-    0x52,
-    ...u32(width),
-    ...u32(height),
-    8,
-    6,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    ...new Array<number>(padding).fill(0),
-  ]);
-}
+const pngBytes = testPng;
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

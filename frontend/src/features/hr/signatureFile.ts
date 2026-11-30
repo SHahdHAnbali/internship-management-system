@@ -106,6 +106,41 @@ const ascii = (b: Uint8Array, at: number, n: number) =>
 const u32be = (b: Uint8Array, at: number) =>
   ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
 
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+const crc32 = (b: Uint8Array, start: number, end: number) => {
+  let c = 0xffffffff;
+  for (let i = start; i < end; i++) c = CRC_TABLE[(c ^ b[i]!) & 255]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+/**
+ * The PNG's chunk structure, as the server checks it: IHDR first, an IDAT, every chunk CRC, IEND last and nothing after
+ * it. Browsers' decoders differ here (Firefox decodes a truncated PNG or one with a bad CRC), so the page checks it
+ * itself, and such a file is never sent.
+ */
+function pngStructureValid(b: Uint8Array): boolean {
+  let at = 8;
+  let idat = false;
+  while (at + 12 <= b.length) {
+    const end = at + 12 + u32be(b, at);
+    if (end > b.length || u32be(b, end - 4) !== crc32(b, at + 4, end - 4)) return false;
+    const type = ascii(b, at + 4, 4);
+    if (at === 8 && type !== 'IHDR') return false;
+    if (type === 'IDAT') idat = true;
+    if (type === 'IEND') return idat && end === b.length;
+    at = end;
+  }
+  return false;
+}
+
 /** The format from the file's own bytes (the name and the picker's `accept` are not trusted). */
 function kindOf(b: Uint8Array): Kind | null {
   if (starts(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
@@ -185,6 +220,7 @@ export async function prepareSignaturePng(
 
   if (kind === 'png') {
     if (file.size > SIGNATURE_LIMITS.maxBytes) throw new SignatureFileError('tooLarge');
+    if (!pngStructureValid(await bytesOf(file))) throw new SignatureFileError('invalidImage');
     // A PNG the browser cannot decode (damaged or truncated data) is not sent. It is only decoded to check it: the
     // original bytes are uploaded. Without a decoder, the server's own validation decides.
     if (apis.decode) {

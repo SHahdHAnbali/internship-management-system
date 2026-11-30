@@ -24,6 +24,9 @@
   "alias": {
     "@ims/certificate-renderer": "../frontend/src/features/admin/certificate/renderCertificateMarkup.ts",
   },
+  // The renderer's JSX is compiled with the automatic runtime (tsconfig.issuer.json); checked on the built bundle by
+  // scripts/check-issuer-bundle.mjs (npm run build:issuer).
+  "tsconfig": "tsconfig.issuer.json",
   // Private R2 storage (the same private bucket as ims-api; PDFs under certificates/, never public).
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "ims-files" }],
   // Browser Run (Workers Free allowance; one PDF Quick Action per run, at least 10 s apart).

@@ -763,7 +763,26 @@ To verify the issuer locally (disposable database only):
   React and `react-dom/server` resolve from `frontend/node_modules` (the frontend's `npm ci` is required before the
   build).
 - The fonts and the default logo are bundled (`pdf/bundled`).
-- `npm run build:issuer` (a dry run) succeeds: 3,176 KiB (gzip 1,858 KiB). `ims-api` is unchanged at about 1,056 KiB.
+- **JSX (fixed 2026-12-01).** The renderer's `CertificateView.tsx` is compiled with the automatic JSX runtime through
+  `tsconfig.issuer.json` (`wrangler.issuer.jsonc` `tsconfig`; the Worker settings plus `jsx: react-jsx`, and
+  `alwaysStrict: false` so CommonJS packages such as `pg` are bundled exactly as before). Without it, esbuild read
+  `frontend/tsconfig.json` (no compilerOptions; it does not follow the referenced `tsconfig.app.json`), emitted
+  `React.createElement` with no `React` in scope, and the first PDF would have failed with `ReferenceError: React is
+  not defined`. The Vitest configuration forces the automatic runtime, so the tests did not show it; it was found by
+  running the real renderer with Browser Run.
+- `npm run build:issuer` = the dry run, then `scripts/check-issuer-bundle.mjs` on the **built** bundle (offline, about
+  2 s): no `React.createElement` without `React`, the automatic runtime present; the bundle run unchanged in workerd
+  (Miniflare, the issuer's compatibility date and flags): module initialisation, the empty 404, a scheduled run refused
+  for `hrSignature`; and a synthetic certificate rendered to HTML by the bundle's own renderer (a copy with one appended
+  test-only `export` line; the emitted code is byte-identical). The build fails if any of it fails.
+- Size: 3,185 KiB (gzip 1,860 KiB; Workers limit: 64 MiB uncompressed, no compressed limit). `ims-api` is unchanged
+  (1,065 KiB, gzip 238 KiB) and contains no renderer.
+- **Verified with the real Browser Run (2026-12-01, local only, nothing deployed):** the built bundle, run without
+  rebundling (`wrangler dev`, `no_bundle`, a remote `BROWSER` binding, a test-only harness outside the repository),
+  rendered 12 synthetic certificates (Classic, Modern, Elegant × portrait, landscape × Arabic, English) with its own
+  renderer and Browser Run adapter: one A4 page each in the right orientation, 93 to 124 KB, the HR signature, the QR
+  code apart from it, the logo and the embedded fonts (checked with PDF.js, and visually). No database, R2, issuance
+  function or certificate record was used. Production CPU time is still not measured (no Worker was deployed).
 
 **Activation (fail closed, in code).** Refused before any database, R2 or Browser Run access unless all of these hold:
 
@@ -782,7 +801,7 @@ preserved.
 ```bash
 cd frontend && npm ci                # React for the shared renderer
 cd ../backend-workers
-npm run build:issuer                 # dry run of ims-certificate-issuer -> dist-issuer/
+npm run build:issuer                 # dry run of ims-certificate-issuer -> dist-issuer/, then the bundle check
 npm run build                        # dry run of ims-api (no pipeline)
 npx vitest --run test/certificate-operations.test.ts test/certificate-issuance.test.ts
 ```
@@ -804,7 +823,8 @@ npx vitest --run test/certificate-operations.test.ts test/certificate-issuance.t
 account**.
 
 - **Cron Triggers:** a per-account limit (5 on Free). `ims-api` 2 plus the issuer 2 makes 4.
-- **Script size:** 3 MB compressed. The issuer is about 1.86 MB gzip.
+- **Script size:** 64 MiB uncompressed; no compressed limit (Workers documentation, checked 2026-12-01). The issuer is
+  about 3.1 MiB (1.86 MB gzip).
 - **CPU:** 10 ms per invocation. The renderer's cold start can exceed it (Phase 2E.2); a live measurement is
   required.
 - **Browser Run:** the Free allowance, and one Quick Action per 10 s.
@@ -948,8 +968,10 @@ Implementation:
     guard refuses a new version that is not `image/png` (`hr_signatures_png_only`), whatever the caller.
   - **Browser conversion** (`frontend/src/features/hr/signatureFile.ts`): the HR user may pick a PNG, JPEG or WebP.
     The format is read from the bytes; the dimensions are read from the header and checked **before** decoding or
-    allocating a canvas. A PNG is uploaded unchanged, after the browser decodes it once to check it (a PNG it cannot decode,
-    or whose decoded size differs from its header, is not sent). A JPEG or WebP is decoded by `createImageBitmap` (EXIF
+    allocating a canvas. A PNG is uploaded unchanged, after the page checks its chunk structure as the server does (IHDR
+    first, an IDAT, every chunk CRC, IEND last, nothing after; browsers' decoders differ here, Firefox decodes a truncated
+    PNG) and the browser decodes it once to check it (a PNG it cannot decode, or whose decoded size differs from its
+    header, is not sent). A JPEG or WebP is decoded by `createImageBitmap` (EXIF
     orientation applied, alpha not premultiplied), drawn 1:1 on a canvas of the decoded size and exported as PNG; the
     decoded size and the PNG produced (type, size ≤ 512 KB, IHDR dimensions) are checked again. The bitmap and canvas
     are released in every case. A failed conversion sends no request and leaves the current signature as it was; the

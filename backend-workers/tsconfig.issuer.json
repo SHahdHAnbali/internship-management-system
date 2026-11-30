@@ -1,0 +1,14 @@
+{
+  // The ims-certificate-issuer build only (wrangler.issuer.jsonc `tsconfig`): the Worker settings, plus the automatic JSX
+  // runtime for the bundled frontend renderer (CertificateView.tsx). Without it, esbuild reads frontend/tsconfig.json
+  // (no compilerOptions; `jsx: react-jsx` is in a referenced file it does not follow), emits `React.createElement` with
+  // no `React` in scope, and the first PDF fails with "React is not defined". scripts/check-issuer-bundle.mjs checks it.
+  // An explicit tsconfig applies to every bundled file, node_modules included: `alwaysStrict: false` keeps esbuild from
+  // adding "use strict" to CommonJS packages (pg, pg-types, qrcode-generator), so only the JSX transform changes. The
+  // project's own code is ES modules, strict in any case.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "alwaysStrict": false
+  }
+}

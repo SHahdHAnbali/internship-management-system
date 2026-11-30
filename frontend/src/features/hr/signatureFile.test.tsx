@@ -10,6 +10,7 @@ import {
   type BrowserImageApis,
   type PngCanvas,
 } from './signatureFile';
+import { testPng } from './testPng';
 
 /**
  * C8 / D2: the browser-side preparation of a signature (PNG as it is; JPEG and WebP decoded and converted to PNG).
@@ -18,35 +19,7 @@ import {
  */
 afterEach(() => vi.unstubAllGlobals());
 
-const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-const png = (w: number, h: number, padding = 0) =>
-  new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...u32(13),
-    0x49,
-    0x48,
-    0x44,
-    0x52,
-    ...u32(w),
-    ...u32(h),
-    8,
-    6,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    ...new Array<number>(padding).fill(0),
-  ]);
+const png = testPng;
 const jpeg = (w: number, h: number, frame = true) =>
   new Uint8Array([
     0xff,
@@ -238,6 +211,21 @@ describe('signature preparation in the browser (C8, D2; mocked browser features)
     );
     expect(log.decoded).toBe(0);
     expect(log.canvases).toEqual([]);
+  });
+
+  it('a PNG with a broken structure is refused before decoding (a bad CRC, truncated, data after IEND)', async () => {
+    const { apis, log } = fakeApis({ width: 300, height: 100 });
+    const good = png(300, 100, 40);
+    const badCrc = good.slice();
+    badCrc[40] = badCrc[40]! ^ 0xff;
+    const truncated = good.slice(0, good.length - 6);
+    const trailing = new Uint8Array([...good, 1, 2, 3]);
+    for (const bytes of [badCrc, truncated, trailing]) {
+      expect(await problem(prepareSignaturePng(file(bytes, 'image/png'), apis))).toBe(
+        'invalidImage',
+      );
+    }
+    expect(log.decoded).toBe(0);
   });
 
   it('a PNG the browser cannot decode, or whose decoded size differs from its header, is not sent', async () => {
