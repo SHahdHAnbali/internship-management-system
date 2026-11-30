@@ -556,6 +556,38 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
   preserved). `ims-api` stays separate and unchanged in configuration. Workers Free; no paid upgrade. Implemented
   locally, not deployed; see certificate-lifecycle.md.
 
+**C8: HR signature upload and historical preservation (owner approval 2026-11-30; implemented locally, not activated)**
+
+- *Approved:* an HR user uploads an image of their signature from their own IMS account. The issuance uses the
+  responsible HR's signature, fixed historically at issuance. No external digital-signature service.
+- *Implemented (local):*
+  - own-account upload with byte-level validation;
+  - immutable versions in the private database (`hr_signatures`);
+  - the signatory and the exact version recorded on the certificate by `ims_issue_certificate`;
+  - corrections reuse the historical version; a replacement or reassignment never changes an issued certificate.
+  - See certificate-lifecycle.md (C8).
+- `HR_SIGNATURE_IMPLEMENTED` remains false until the owner reviews the implementation.
+- *Owner decisions (2026-11-30, template):*
+  1. The actual HR signature is mandatory and always visible on new certificates and regenerated corrected PDFs.
+  2. The Admin can no longer upload, replace, select or configure a generic signature image; the Admin still sets its
+     size and place.
+
+  Implemented locally: no visibility setting, a hidden signature refused by the API and ignored in legacy data, the
+  template signature routes removed, and legacy image data kept but unused (see certificate-lifecycle.md).
+- *Owner decisions D1–D3 (2026-11-30):*
+  - **D1:** signatures in private Neon PostgreSQL, subject to a least-privilege review. Done: metadata-only column
+    SELECT for both roles, and bytes only through two narrow SECURITY DEFINER functions.
+  - **D2 (final, owner 2026-11-30):** the HR page accepts PNG, JPEG or WebP; JPEG and WebP are decoded by the
+    browser and converted to PNG before upload (EXIF orientation applied, transparency kept, no scaling, cropping or
+    stretching), a PNG is uploaded as it is. The **server accepts PNG only** (415 otherwise, and the database guard
+    refuses a new non-PNG version, `hr_signatures_png_only`) and decodes and validates it on its own. Limits: 512 KB,
+    16–4096 px per side, at most 2,000,000 pixels. Existing JPEG/WebP versions stay valid and printable (new uploads
+    only are restricted). No new dependency, no new privilege.
+  - **D3:** an in-account HR warning only, with no e-mail.
+  - See certificate-lifecycle.md (C8 final decisions).
+- Business rules approved; implementation ready for the owner's final C8 review (locally complete, not activated).
+  `HR_SIGNATURE_IMPLEMENTED` stays false.
+
 **Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
 
 - **C79 Verification code:** at least **128 bits of cryptographically secure randomness**, generated once per

@@ -101,7 +101,11 @@ export interface CertificateSettings {
   background: { style: Option<'backgroundStyle'> };
   border: { style: Option<'borderStyle'>; width: Option<'borderWidth'> };
   logo: { source: Option<'logoSource'>; size: Option<'size'>; position: Option<'position'> };
-  signature: { visible: boolean; size: Option<'size'>; position: Option<'position'> };
+  /**
+   * C8 (owner, 2026-11-30): the responsible HR's signature is always shown; the Admin sets only its size and place. A
+   * stored legacy `visible` is read and ignored (never hides it).
+   */
+  signature: { size: Option<'size'>; position: Option<'position'> };
   /** Placeholder only: the verification QR code is generated with the certificate (later module, PDF §5). */
   qrCode: { size: Option<'size'>; position: Option<'position'> };
   /**
@@ -152,7 +156,7 @@ export const DEFAULT_CERTIFICATE_SETTINGS: CertificateSettings = {
   background: { style: 'plain' },
   border: { style: 'double', width: 'medium' },
   logo: { source: 'default', size: 'medium', position: 'center' },
-  signature: { visible: true, size: 'medium', position: 'start' },
+  signature: { size: 'medium', position: 'start' },
   qrCode: { size: 'medium', position: 'end' },
   elements: { showTrainerName: true },
   text: {
@@ -174,7 +178,16 @@ export const DEFAULT_CERTIFICATE_SETTINGS: CertificateSettings = {
  * upgraded the same way, on read and on save, keeping every other setting: the removed `bilingual` language becomes
  * Arabic (AD-75 C25), and a hidden trainer's name is shown again (AD-75 C7).
  */
-export function validateCertificateSettings(input: unknown): CertificateSettings {
+/**
+ * `request`: a template sent by the Admin (a hidden signature, `signature.visible: false`, is refused; the signature
+ * and the QR code must be in different places). `stored`: a saved template or an issued certificate's design, read as
+ * it is (a legacy `visible` is ignored, so the signature is always drawn; a legacy place shared with the QR code is
+ * returned unchanged and reported by `signatureConflict`, never moved silently).
+ */
+export function validateCertificateSettings(
+  input: unknown,
+  mode: 'stored' | 'request' = 'stored',
+): CertificateSettings {
   const root = object(input, 'settings', [
     'schemaVersion',
     'layout',
@@ -224,6 +237,13 @@ export function validateCertificateSettings(input: unknown): CertificateSettings
 
   // AD-75 C7: the mentor's name cannot be hidden; the stored switch is still checked but no longer applies.
   bool(elements.showTrainerName, 'elements.showTrainerName');
+  // C8: the HR signature cannot be hidden. A request may not ask for it; a stored legacy value is ignored.
+  if ('visible' in signature) {
+    const visible = bool(signature.visible, 'signature.visible');
+    if (mode === 'request' && !visible) {
+      throw new DomainError('certificate.signature_required', 'The HR signature is always shown on certificates.');
+    }
+  }
 
   const settings: CertificateSettings = {
     schemaVersion: CERTIFICATE_SCHEMA_VERSION,
@@ -260,7 +280,6 @@ export function validateCertificateSettings(input: unknown): CertificateSettings
       position: choice(logo.position, 'logo.position', 'position'),
     },
     signature: {
-      visible: bool(signature.visible, 'signature.visible'),
       size: choice(signature.size, 'signature.size', 'size'),
       position: choice(signature.position, 'signature.position', 'position'),
     },
@@ -278,11 +297,19 @@ export function validateCertificateSettings(input: unknown): CertificateSettings
   };
 
   // The signature and the QR code share the bottom row: they need different places.
-  if (settings.signature.visible && settings.signature.position === settings.qrCode.position) {
+  if (mode === 'request' && signatureConflict(settings)) {
     invalid('qrCode.position', 'must differ from the signature position');
   }
 
   return settings;
+}
+
+/**
+ * C8: a (legacy) design whose signature shares its place with the QR code. The signature was hidden there before; it is
+ * always shown now, so such a design cannot print a certificate until the Admin moves one of them (never moved here).
+ */
+export function signatureConflict(settings: CertificateSettings): boolean {
+  return settings.signature.position === settings.qrCode.position;
 }
 
 function invalid(path: string, reason: string): never {

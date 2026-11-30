@@ -4,7 +4,7 @@ import { refreshCertificate, revalidatePreparing } from '../preparation';
 import { CertificatePdfError, type CertificatePdfErrorCode } from '../pdf/errors';
 import { generateCertificatePdf, type PdfGenerationDependencies } from '../pdf/generate';
 import { newCertificatePdfKey, verifyStoredPdf, type StoredPdf } from '../pdf/storage';
-import { buildIssuanceSnapshot, type IssuanceSnapshot, type SnapshotBlock } from './snapshot';
+import { buildIssuanceSnapshot, withSignatureImage, type IssuanceSnapshot, type SnapshotBlock } from './snapshot';
 import { newVerificationCode } from './verification';
 
 /**
@@ -129,13 +129,18 @@ export async function issueNextCertificate(deps: IssuanceDependencies): Promise<
   if (claimed.kind === 'throttled') return { outcome: 'throttled', retryAfterSeconds: claimed.retryAfterSeconds };
   if (claimed.kind === 'idle') return { outcome: 'idle', blocked: claimed.blocked };
 
+  /**
+   * `nothingWritten`: the failure happened before rendering (the signature version could not be read), so no object
+   * exists: `Failed`, as for the other before-upload failures, whatever the reason code (C8 / D1 review).
+   */
   const notIssued = async (
     reason: AttemptReason,
     retryable: boolean,
     retryAfterSeconds: number | null,
     pdf: StoredPdf | null,
+    nothingWritten = false,
   ): Promise<IssuanceResult> => {
-    const status = BEFORE_UPLOAD.has(reason) ? 'Failed' : 'Unreferenced';
+    const status = nothingWritten || BEFORE_UPLOAD.has(reason) ? 'Failed' : 'Unreferenced';
     try {
       await deps.db.transaction(SYSTEM, (tx) => resolveAttempt(tx, claimed.attemptId, status, reason, pdf, deps.now()));
     } catch {
@@ -151,8 +156,15 @@ export async function issueNextCertificate(deps: IssuanceDependencies): Promise<
     };
   };
 
-  // 2. Generate and store (no transaction open).
-  const generated = await generateCertificatePdf(deps, claimed.snapshot.snapshot, { key: claimed.key });
+  // 2. Generate and store (no transaction open). C8 / D1: the signature bytes through the issuance role only.
+  let signed: Awaited<ReturnType<typeof withSignatureImage>>;
+  try {
+    signed = await withSignatureImage(deps.issuerDb, claimed.certificateId, claimed.snapshot);
+  } catch {
+    return notIssued('issuance.failed', true, null, null, true); // nothing rendered or stored: Failed
+  }
+  if (!signed) return notIssued('source.stale', true, null, null, true); // nothing rendered or stored: Failed
+  const generated = await generateCertificatePdf(deps, signed, { key: claimed.key });
   if (!generated.ok) {
     const { code, retryable, retryAfterSeconds } = generated.error;
     return notIssued(code, retryable, retryAfterSeconds, null);
@@ -304,7 +316,7 @@ async function issue(
 
   const s = claimed.snapshot;
   const { rows: result } = await tx.query<{ outcome: string }>(
-    'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, $9) AS outcome',
+    'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS outcome',
     [
       claimed.certificateId,
       claimed.attemptId,
@@ -315,6 +327,8 @@ async function issue(
       pdf.sha256,
       pdf.size,
       now,
+      s.signatoryHrId,
+      s.signatureId,
     ],
   );
   switch (result[0]!.outcome) {
@@ -323,6 +337,10 @@ async function issue(
       return { ok: true };
     case 'issued_with_other_pdf':
       return refuse('certificate.already_issued', false);
+    case 'signatory_invalid':
+    case 'signature_invalid':
+      // C8: the responsibility or the HR's latest signature changed since the rendering: stale, rendered again.
+      return refuse('source.stale', true);
     default:
       return refuse('issuance.refused', false);
   }

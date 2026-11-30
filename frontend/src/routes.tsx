@@ -182,6 +182,13 @@ export const routes: RouteObject[] = [
               })),
           },
           {
+            path: 'signature',
+            lazy: () =>
+              import('./features/hr/SignaturePage').then((m) => ({
+                Component: m.SignaturePage,
+              })),
+          },
+          {
             path: 'evaluations/:applicationId',
             lazy: () =>
               import('./features/evaluation/EvaluationPage').then((m) => ({

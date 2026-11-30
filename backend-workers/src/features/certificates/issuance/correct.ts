@@ -14,7 +14,13 @@ import {
   type AttemptReason,
   type IssuanceDependencies,
 } from './issue';
-import { buildIssuanceSnapshot, type IssuanceSnapshot, type SnapshotBlock, type StoredDesign } from './snapshot';
+import {
+  buildIssuanceSnapshot,
+  withSignatureImage,
+  type IssuanceSnapshot,
+  type SnapshotBlock,
+  type StoredDesign,
+} from './snapshot';
 
 /**
  * Certificates Phase 2H (AD-75 C18, C19, C32–C36, C41, C55): completing a correction requested by the current
@@ -71,6 +77,8 @@ interface Row {
   template_settings: CertificateSettings;
   template_logo_sha256: string | null;
   language: 'ar' | 'en';
+  signatory_hr_id: string;
+  signature_id: string;
 }
 
 /**
@@ -79,7 +87,8 @@ interface Row {
  * current responsible HR decides again.
  */
 const PENDING_CORRECTIONS = `
-  SELECT c.id, c.application_id, c.verification_code, c.template_settings, c.template_logo_sha256, c.language
+  SELECT c.id, c.application_id, c.verification_code, c.template_settings, c.template_logo_sha256, c.language,
+         c.signatory_hr_id, c.signature_id
     FROM certificates c
     JOIN training_applications a ON a.id = c.application_id
     JOIN LATERAL (SELECT e.kind, e.hr_id FROM certificate_lifecycle_events e WHERE e.certificate_id = c.id
@@ -91,6 +100,9 @@ const designOf = (row: Row): StoredDesign => ({
   settings: row.template_settings,
   language: row.language,
   templateLogoSha256: row.template_logo_sha256,
+  // C8: the historical signatory and version, never the current responsible HR's signature.
+  signatoryHrId: row.signatory_hr_id,
+  signatureId: row.signature_id,
 });
 
 export async function correctNextCertificate(deps: CorrectionDependencies): Promise<CorrectionResult> {
@@ -104,13 +116,18 @@ export async function correctNextCertificate(deps: CorrectionDependencies): Prom
       : { outcome: 'idle', blocked: claimed.blocked };
   }
 
+  /**
+   * `nothingWritten`: the failure happened before rendering (the signature version could not be read), so no object
+   * exists: `Failed`, as for the other before-upload failures, whatever the reason code (C8 / D1 review).
+   */
   const notReactivated = async (
     reason: AttemptReason,
     retryable: boolean,
     retryAfterSeconds: number | null,
     pdf: StoredPdf | null,
+    nothingWritten = false,
   ): Promise<CorrectionResult> => {
-    const status = BEFORE_UPLOAD.has(reason) ? 'Failed' : 'Unreferenced';
+    const status = nothingWritten || BEFORE_UPLOAD.has(reason) ? 'Failed' : 'Unreferenced';
     try {
       await deps.db.transaction(SYSTEM, (tx) => resolveAttempt(tx, claimed.attemptId, status, reason, pdf, deps.now()));
     } catch {
@@ -119,7 +136,15 @@ export async function correctNextCertificate(deps: CorrectionDependencies): Prom
     return { outcome: 'not_reactivated', certificateId: claimed.certificateId, reason, retryable, retryAfterSeconds };
   };
 
-  const generated = await generateCertificatePdf(deps, claimed.snapshot.snapshot, { key: claimed.key });
+  // C8 / D1: the historical signature version's bytes, through the issuance role only.
+  let signed: Awaited<ReturnType<typeof withSignatureImage>>;
+  try {
+    signed = await withSignatureImage(deps.issuerDb, claimed.certificateId, claimed.snapshot);
+  } catch {
+    return notReactivated('issuance.failed', true, null, null, true); // nothing rendered or stored: Failed
+  }
+  if (!signed) return notReactivated('source.stale', true, null, null, true); // nothing rendered or stored: Failed
+  const generated = await generateCertificatePdf(deps, signed, { key: claimed.key });
   if (!generated.ok) {
     const { code, retryable, retryAfterSeconds } = generated.error;
     return notReactivated(code, retryable, retryAfterSeconds, null);
@@ -202,7 +227,8 @@ async function complete(
     return { ok: false as const, reason, retryable };
   };
   const { rows } = await tx.query<Row & { status: string }>(
-    `SELECT c.id, c.application_id, c.verification_code, c.template_settings, c.template_logo_sha256, c.language, c.status
+    `SELECT c.id, c.application_id, c.verification_code, c.template_settings, c.template_logo_sha256, c.language,
+            c.signatory_hr_id, c.signature_id, c.status
        FROM certificates c WHERE c.id = $1 FOR UPDATE`,
     [claimed.certificateId],
   );

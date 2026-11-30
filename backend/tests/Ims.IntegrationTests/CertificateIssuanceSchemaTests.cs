@@ -57,7 +57,7 @@ public sealed class CertificateIssuanceSchemaTests(ImsApiFactory factory) : ICla
             $"UPDATE certificates SET status = 'Valid' WHERE id = '{id}'")).ConstraintName);
         // Phase 2F.1: only a session of the issuance role ims_issuer (not created in this schema-only database) may issue.
         Assert.Equal("certificates_issuer_role", (await EvaluationSql.RefusedAsync(connection,
-            $"SELECT ims_issue_certificate('{id}', gen_random_uuid(), 'ar', '{{}}', NULL, gen_random_uuid(), repeat('a', 64), 2048, now())")).ConstraintName);
+            $"SELECT ims_issue_certificate('{id}', gen_random_uuid(), 'ar', '{{}}', NULL, gen_random_uuid(), repeat('a', 64), 2048, now(), gen_random_uuid(), gen_random_uuid())")).ConstraintName);
 
         // C79: 128 bits as 26 Crockford Base32 characters; the 60-bit form of Phase 2F is refused.
         Assert.Equal("ck_certificates_verification_code", (await EvaluationSql.RefusedAsync(connection,

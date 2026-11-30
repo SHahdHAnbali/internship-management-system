@@ -134,8 +134,7 @@
       "replaceImage": "Replace image",
       "removeImage": "Remove image",
       "upload": {
-        "logo": "Upload a logo",
-        "signature": "Upload the HR signature"
+        "logo": "Upload a logo"
       },
       "languages": {
         "ar": "Arabic",
@@ -169,7 +168,6 @@
         "size": "Size",
         "position": "Position (top of the page)",
         "bottomPosition": "Position (bottom of the page)",
-        "signatureVisible": "Show the HR signature",
         "qrSize": "QR code size",
         "qrPosition": "QR code position (bottom of the page)",
         "previewLanguage": "Preview and edit in"
@@ -194,7 +192,8 @@
         "trainerName": "The mentor's name always appears on the certificate.",
         "qr": "Placeholder only: the verification QR code is created when certificates are issued.",
         "language": "New certificates are issued in this language. It changes only here, when you save; the preview language does not change it.",
-        "previewLanguage": "Shows and edits the texts of this language. It does not change the language of issued certificates."
+        "previewLanguage": "Shows and edits the texts of this language. It does not change the language of issued certificates.",
+        "signature": "The responsible HR's signature always appears on the certificate: their own signature, uploaded from their account, as it was at issuance. Here you set only its size and place; the preview shows a placeholder."
       },
       "options": {
         "preset": {
@@ -806,7 +805,8 @@
       "trainings": "Trainings",
       "reports": "Reports",
       "evaluations": "Evaluations",
-      "certificates": "Certificates"
+      "certificates": "Certificates",
+      "signature": "My signature"
     },
     "applications": {
       "title": "Training applications",
@@ -1072,6 +1072,31 @@
       "removeCorrectionFor": "Remove the correction of {{field}} and use the official value",
       "removeCorrectionConfirm": "Remove the correction of {{field}}? When the certificate is reactivated, it will use the official value from the IMS records again. The other corrections stay.",
       "removeCorrectionConfirmAction": "Remove correction"
+    },
+    "signature": {
+      "title": "My signature",
+      "intro": "Upload an image of your signature. It appears on the certificates issued for trainings you are the current responsible HR for at the time of issuance.",
+      "current": "Current signature",
+      "none": "You have not uploaded a signature yet. No certificate is issued for your trainings until you do.",
+      "previewAlt": "Preview of your signature",
+      "uploadedAt": "Uploaded on {{date}}",
+      "history": "A new signature is used for future certificates only. Issued certificates always keep the signature they were issued with.",
+      "file": "Signature file",
+      "hint": "A PNG, JPEG or WebP image. JPEG and WebP images are converted to PNG in your browser before upload. Limits: 512 KB for the resulting PNG, 16 to 4096 pixels on each side, at most 2,000,000 pixels. A PNG with a transparent background is recommended.",
+      "upload": "Upload signature",
+      "replace": "Replace signature",
+      "saved": "Your signature has been saved.",
+      "errors": {
+        "required": "Choose your signature image file.",
+        "invalidImage": "The image could not be read: the file is damaged or is not a valid image.",
+        "dimensions": "The image must be between 16 and 4096 pixels on each side.",
+        "tooLarge": "The PNG image is larger than 512 KB. Use a smaller or simpler image.",
+        "unsupported": "This kind of image is not supported. Use a regular PNG (not interlaced, 8-bit), JPEG or WebP image.",
+        "tooManyPixels": "The image is too large: it must have at most 2,000,000 pixels.",
+        "unsupportedType": "This file type is not supported. Choose a PNG, JPEG or WebP image.",
+        "decodeUnsupported": "Your browser could not convert this image. Try a PNG image or another browser."
+      },
+      "missingWarning": "You have not uploaded your signature yet. Upload your signature so the system can issue certificates for trainings under your responsibility."
     }
   },
   "notifications": {

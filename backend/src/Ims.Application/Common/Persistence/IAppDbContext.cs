@@ -57,6 +57,8 @@ public interface IAppDbContext
 
     DbSet<CertificateNotification> CertificateNotifications { get; }
 
+    DbSet<Ims.Domain.Staff.HrSignature> HrSignatures { get; }
+
     DbSet<UserSession> UserSessions { get; }
 
     DbSet<TrainingApplication> TrainingApplications { get; }

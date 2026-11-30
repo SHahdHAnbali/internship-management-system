@@ -22,6 +22,7 @@ import { prepareCertificate } from '../src/features/certificates/preparation';
 import { PENDING_REMINDER_CRON } from '../src/features/notifications/pendingRequestReminders';
 import { createScheduledHandler, TRANSFER_CRON } from '../src/scheduled';
 import { setRole, signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
+import { signatoryFor } from './signature-fixtures';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
 
@@ -164,11 +165,22 @@ async function issued(
     httpMetadata: { contentType: 'application/pdf' },
     customMetadata: { certificateId: id, sha256 },
   });
+  const [hrId, signatureId] = await signatoryFor(applicationId, isolated.ownerUrl);
   expect(
     await outcome(
       isolated.issuerUrl,
-      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now()) AS o',
-      [id, attemptId, 'ar', JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS), assignmentId, sha256, bytes.length],
+      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now(), $8, $9) AS o',
+      [
+        id,
+        attemptId,
+        'ar',
+        JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS),
+        assignmentId,
+        sha256,
+        bytes.length,
+        hrId,
+        signatureId,
+      ],
       ['System', ''],
     ),
   ).toBe('issued');
@@ -261,6 +273,7 @@ describe('recording: one notification per business event, inside its transaction
     const { rows } = await owner((c) =>
       c.query<{ final: string }>('SELECT final_assignment_id AS final FROM certificates WHERE id = $1', [t.id]),
     );
+    const [hrId, signatureId] = await signatoryFor(t.applicationId, isolated.ownerUrl);
     await withDb(async (c) => {
       await c.query('BEGIN');
       await c.query("SELECT set_config('ims.actor_type', 'System', true)");
@@ -269,14 +282,19 @@ describe('recording: one notification per business event, inside its transaction
       ]);
       expect(
         (
-          await c.query<{ o: string }>('SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, 2048, now()) AS o', [
-            t.id,
-            attemptId,
-            'ar',
-            JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS),
-            a[0]!.id,
-            'a'.repeat(64),
-          ])
+          await c.query<{ o: string }>(
+            'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, 2048, now(), $7, $8) AS o',
+            [
+              t.id,
+              attemptId,
+              'ar',
+              JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS),
+              a[0]!.id,
+              'a'.repeat(64),
+              hrId,
+              signatureId,
+            ],
+          )
         ).rows[0]!.o,
       ).toBe('issued');
       await c.query('ROLLBACK');

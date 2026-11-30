@@ -1,4 +1,4 @@
-import { apiRequest } from '../../lib/api';
+import { API_BASE_URL, apiRequest } from '../../lib/api';
 import type {
   ApplicationStatus,
   ContactLogEntry,
@@ -16,6 +16,18 @@ import type {
 /** HR API (`/api/hr/...`, HR role only). */
 export const hrApi = {
   /** Certificates Phase 2H: the certificates the HR manages now, and the lifecycle actions (C16, C18, C19). */
+  /** C8: the signed-in HR user's own signature (never another's). */
+  signature: () => apiRequest<HrSignatureStatus>('GET', '/hr/signature'),
+  /** A new immutable version of the HR user's own signature (the raw image file). */
+  uploadSignature: (file: Blob) => apiRequest<HrSignatureStatus>('PUT', '/hr/signature', file),
+  /** The HR user's own current signature image, as a local object URL (private, never a public link). */
+  signatureImageUrl: async () => {
+    const response = await fetch(`${API_BASE_URL}/hr/signature/image`, {
+      credentials: 'same-origin',
+    });
+    if (!response.ok) return null;
+    return URL.createObjectURL(await response.blob());
+  },
   certificates: () => apiRequest<HrCertificate[]>('GET', '/hr/certificates'),
   revokeCertificate: (id: string, reason: string) =>
     apiRequest<{ id: string; status: string }>('POST', `/hr/certificates/${id}/revoke`, { reason }),
@@ -110,3 +122,15 @@ export const hrApi = {
   rejectRequest: (id: string) =>
     apiRequest<HrMentorRequest>('POST', `/hr/mentor-requests/${id}/reject`),
 };
+
+/** C8: the HR user's own signature status (no id, hash or storage key). */
+export type HrSignatureStatus =
+  | { uploaded: false }
+  | {
+      uploaded: true;
+      contentType: string;
+      sizeBytes: number;
+      width: number;
+      height: number;
+      uploadedAt: string;
+    };

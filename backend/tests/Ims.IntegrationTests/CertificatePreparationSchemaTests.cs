@@ -47,7 +47,9 @@ public sealed class CertificatePreparationSchemaTests(ImsApiFactory factory) : I
             "final_assignment_id uuid YES, issued_at timestamp with time zone YES, language character varying(2) YES, " +
             "pdf_sha256 character varying(64) YES, pdf_size_bytes integer YES, pdf_storage_key character varying(128) YES, " +
             "template_logo_sha256 character varying(64) YES, template_settings jsonb YES, verification_code character varying(26) YES, " +
-            "visibility character varying(32) YES",
+            "visibility character varying(32) YES, " +
+            // C8: the signatory and the signature version, fixed at issuance.
+            "signatory_hr_id uuid YES, signature_id uuid YES",
             await EvaluationSql.ScalarAsync(connection, """
                 SELECT string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' ' || CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, ', ' ORDER BY a.attnum)
                   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid

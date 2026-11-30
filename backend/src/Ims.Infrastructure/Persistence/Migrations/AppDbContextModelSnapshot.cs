@@ -425,6 +425,14 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(128)")
                         .HasColumnName("pdf_storage_key");
 
+                    b.Property<Guid?>("SignatoryHrId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("signatory_hr_id");
+
+                    b.Property<Guid?>("SignatureId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("signature_id");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -478,13 +486,19 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_certificates_pdf_storage_key");
 
+                    b.HasIndex("SignatoryHrId")
+                        .HasDatabaseName("ix_certificates_signatory_hr_id");
+
                     b.HasIndex("VerificationCode")
                         .IsUnique()
                         .HasDatabaseName("ux_certificates_verification_code");
 
+                    b.HasIndex("SignatureId", "SignatoryHrId")
+                        .HasDatabaseName("ix_certificates_signature_id_signatory_hr_id");
+
                     b.ToTable("certificates", null, t =>
                         {
-                            t.HasCheckConstraint("ck_certificates_issuance", "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status IN ('Valid', 'Invalid') AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL)");
+                            t.HasCheckConstraint("ck_certificates_issuance", "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL AND signatory_hr_id IS NULL AND signature_id IS NULL) OR (status IN ('Valid', 'Invalid') AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL AND signatory_hr_id IS NOT NULL AND signature_id IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_certificates_language", "language IN ('ar', 'en')");
 
@@ -2033,6 +2047,73 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ims.Domain.Staff.HrSignature", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("content_type");
+
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("employee_id");
+
+                    b.Property<int>("Height")
+                        .HasColumnType("integer")
+                        .HasColumnName("height");
+
+                    b.Property<byte[]>("Image")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("image");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<DateTimeOffset>("UploadedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("uploaded_at");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<int>("Width")
+                        .HasColumnType("integer")
+                        .HasColumnName("width");
+
+                    b.HasKey("Id")
+                        .HasName("pk_hr_signatures");
+
+                    b.HasIndex("EmployeeId", "UploadedAt")
+                        .HasDatabaseName("ix_hr_signatures_employee_id_uploaded_at");
+
+                    b.ToTable("hr_signatures", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_hr_signatures_content_type", "content_type IN ('image/png', 'image/jpeg', 'image/webp')");
+
+                            t.HasCheckConstraint("ck_hr_signatures_dimensions", "width BETWEEN 16 AND 4096 AND height BETWEEN 16 AND 4096");
+
+                            t.HasCheckConstraint("ck_hr_signatures_sha256", "sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_hr_signatures_size", "size_bytes BETWEEN 1 AND 524288 AND octet_length(image) = size_bytes");
+                        });
+                });
+
             modelBuilder.Entity("Ims.Domain.Trainees.Trainee", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2254,6 +2335,19 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasForeignKey("FinalAssignmentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_certificates_assignments_final_assignment_id");
+
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("SignatoryHrId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_certificates_employees_signatory_hr_id");
+
+                    b.HasOne("Ims.Domain.Staff.HrSignature", null)
+                        .WithMany()
+                        .HasForeignKey("SignatureId", "SignatoryHrId")
+                        .HasPrincipalKey("Id", "EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_certificates_hr_signatures_signature_id_signatory_hr_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Certificates.CertificateCorrection", b =>
@@ -2603,6 +2697,16 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_employees_roles_role");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Staff.HrSignature", b =>
+                {
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_hr_signatures_employees_employee_id");
                 });
 #pragma warning restore 612, 618
         }

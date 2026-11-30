@@ -148,12 +148,11 @@ export class AdminPreviewStore {
     const template = this.data.certificateTemplate;
     if (typeof body['settings'] !== 'object' || body['settings'] === null) return this.error(400);
     if ((body['version'] ?? null) !== template.version) return this.error(409);
-    // Staged image changes travel with the settings (null removes an image), as with the API.
+    // Staged image changes travel with the settings (null removes an image), as with the API. C8: the logo only.
     const images = (body['images'] ?? {}) as Record<string, { contentType: string } | null>;
-    for (const kind of ['logo', 'signature'] as const) {
-      if (kind in images)
-        template[kind] = images[kind] ? { contentType: images[kind].contentType } : null;
-    }
+    if (Object.keys(images).some((kind) => kind !== 'logo')) return this.error(400);
+    if ('logo' in images)
+      template.logo = images['logo'] ? { contentType: images['logo'].contentType } : null;
     Object.assign(template, {
       settings: structuredClone(body['settings']),
       isDefault: false,
@@ -164,9 +163,9 @@ export class AdminPreviewStore {
   }
 
   private setCertificateImage(kind: string, file: unknown) {
-    if (kind !== 'logo' && kind !== 'signature') return this.error(404);
+    if (kind !== 'logo') return this.error(404); // C8: no generic signature image
     const template = this.data.certificateTemplate;
-    template[kind] = file instanceof Blob ? { contentType: file.type } : null;
+    template.logo = file instanceof Blob ? { contentType: file.type } : null;
     template.version = String(Number(template.version ?? 0) + 1);
     template.isDefault = false;
     return this.ok(template);

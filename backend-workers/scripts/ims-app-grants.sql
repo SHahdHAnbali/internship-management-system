@@ -134,7 +134,7 @@ GRANT UPDATE (verification_code) ON certificates TO ims_app;
 GRANT SELECT ON certificate_pdf_attempts TO ims_app;
 GRANT INSERT (id, certificate_id, storage_key, status, created_at) ON certificate_pdf_attempts TO ims_app;
 GRANT UPDATE (status, reason, pdf_sha256, pdf_size_bytes, resolved_at) ON certificate_pdf_attempts TO ims_app;
-REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
+REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz, uuid, uuid)
     FROM ims_app;
 -- Certificates Phase 2G (AD-75 C10–C12, C50, C63; migration CertificateVisibility; local only): the trainee's own
 -- Private ⇄ Public switch. Still no UPDATE on `visibility` (or any column of an issued certificate): only through
@@ -165,3 +165,13 @@ GRANT EXECUTE ON FUNCTION ims_reset_certificate_correction(uuid, uuid, text, tim
 -- dispatcher (disabled: copy approved, sending not authorized) reads them and records the delivery state only.
 GRANT SELECT ON certificate_notifications TO ims_app;
 GRANT UPDATE (status, attempts, next_attempt_at, last_attempt_at, sent_at, recipient_id, reason) ON certificate_notifications TO ims_app;
+-- Certificates C8 (owner approval 2026-11-30; migration HrSignatures; local only): an HR user's own signature versions.
+-- INSERT only (a replacement is a new version; the guard refuses any UPDATE, an upload for another user or by a non-HR
+-- actor, and a hash that does not match the bytes); never UPDATE or DELETE. D1 least privilege: SELECT on the metadata
+-- columns only (the HR user's status, the claim's snapshot), never on `image`; the HR user's own image only through
+-- ims_hr_signature_own_image() (the session's Staff actor, HR role now). The REVOKE makes an earlier table-wide SELECT
+-- go away on an existing database.
+REVOKE SELECT ON hr_signatures FROM ims_app;
+GRANT SELECT (id, employee_id, content_type, sha256, size_bytes, width, height, uploaded_at) ON hr_signatures TO ims_app;
+GRANT EXECUTE ON FUNCTION ims_hr_signature_own_image() TO ims_app;
+GRANT INSERT (id, employee_id, image, content_type, sha256, size_bytes, width, height, uploaded_at) ON hr_signatures TO ims_app;

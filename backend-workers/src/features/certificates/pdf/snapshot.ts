@@ -37,8 +37,11 @@ export interface CertificateSnapshot {
   };
   /** The template's uploaded logo when `settings.logo.source` is `uploaded`; null otherwise (default: from the assets). */
   logo: CertificateImage | null;
-  /** Not decided (AD-75 C8): until it is, callers pass null and the signature line stays empty. */
-  signature: CertificateImage | null;
+  /**
+   * C8 (owner, 2026-11-30): the HR signature version bound to the certificate, always printed. Required: a PDF is never
+   * rendered without it (no empty line, no generic or placeholder image).
+   */
+  signature: CertificateImage;
   /** The verification QR code's module matrix; null until the verification phase. */
   verification: { modules: readonly (readonly boolean[])[] } | null;
 }
@@ -79,7 +82,7 @@ export function validateSnapshot(snapshot: CertificateSnapshot): CertificateSett
 
   // An uploaded logo comes with the snapshot (from the template); the default logo from the assets; `none` has none.
   if (settings.logo.source === 'uploaded' ? !validImage(snapshot.logo) : snapshot.logo !== null) throw invalid('logo');
-  if (snapshot.signature !== null && !validImage(snapshot.signature)) throw invalid('signature');
+  if (!validImage(snapshot.signature)) throw invalid('signature');
   if (snapshot.verification !== null && !validMatrix(snapshot.verification.modules)) throw invalid('verification');
 
   return { ...settings, language: snapshot.language };

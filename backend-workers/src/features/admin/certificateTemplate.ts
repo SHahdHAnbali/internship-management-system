@@ -14,8 +14,10 @@ import type { Route } from '../../http/routes';
 
 /**
  * Admin: the certificate template (PDF §4, §5; AD-43). One row (`certificate_templates`, id 1) created on the first
- * save; until then the default design is returned. Images (company logo, HR signature) are stored in the row: PNG, JPEG
- * or WebP up to 512 KB, checked by their file signature. Every write is a normal audited transaction; nothing is
+ * save; until then the default design is returned. The company logo is stored in the row: PNG, JPEG or WebP up to
+ * 512 KB, checked by its file signature. C8 (owner, 2026-11-30): the Admin no longer uploads, replaces or removes a
+ * generic signature image (no route, no staged change); the certificate prints the responsible HR's own signature. A
+ * legacy image stays in its columns, unused, never deleted. Every write is a normal audited transaction; nothing is
  * deleted (removing an image clears its columns). Optimistic concurrency uses the row's `xmin` as `version`.
  *
  * The editor stages image changes and sends them with "Save changes" (`images` in the PUT body: a new image as base64,
@@ -26,7 +28,7 @@ import type { Route } from '../../http/routes';
 export const CERTIFICATE_IMAGE_MAX_BYTES = 512 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 type ImageType = (typeof IMAGE_TYPES)[number];
-type ImageKind = 'logo' | 'signature';
+type ImageKind = 'logo';
 
 const BASE = '/api/admin/certificate-template';
 
@@ -46,7 +48,6 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 interface TemplateRow {
   settings: CertificateSettings;
   logo_content_type: string | null;
-  signature_content_type: string | null;
   updated_at: Date;
   version: string;
 }
@@ -54,7 +55,7 @@ interface TemplateRow {
 /** The template as the editor needs it: saved (or default) settings, the defaults for "Reset", and image presence. */
 async function readTemplate(db: Queryable) {
   const { rows } = await db.query<TemplateRow>(
-    `SELECT settings, logo_content_type, signature_content_type, updated_at, xmin::text AS version
+    `SELECT settings, logo_content_type, updated_at, xmin::text AS version
        FROM certificate_templates WHERE id = 1`,
   );
   const row = rows[0];
@@ -66,7 +67,6 @@ async function readTemplate(db: Queryable) {
     version: row?.version ?? null,
     updatedAt: row?.updated_at.toISOString() ?? null,
     logo: row?.logo_content_type ? { contentType: row.logo_content_type } : null,
-    signature: row?.signature_content_type ? { contentType: row.signature_content_type } : null,
   };
 }
 
@@ -91,7 +91,7 @@ export const certificateTemplateRoutes: Route[] = [
       }>(c.req.raw, saveRequest, c.var.traceId);
       if (!body.ok) return body.response;
 
-      const settings = validateCertificateSettings(body.value.settings);
+      const settings = validateCertificateSettings(body.value.settings, 'request');
       const images = imageChanges(body.value.images);
       const now = c.var.deps.now().toISOString();
       await c.var.db.transaction(c.var.actor, async (tx) => {
@@ -122,7 +122,7 @@ export const certificateTemplateRoutes: Route[] = [
       return json(await readTemplate(c.var.db));
     },
   },
-  ...(['logo', 'signature'] as const).flatMap((kind): Route[] => [
+  ...(['logo'] as const).flatMap((kind): Route[] => [
     { method: 'GET', path: `${BASE}/${kind}`, policy: 'Admin', handle: (c) => getImage(c, kind) },
     { method: 'PUT', path: `${BASE}/${kind}`, policy: 'Admin', handle: (c) => putImage(c, kind) },
     { method: 'DELETE', path: `${BASE}/${kind}`, policy: 'Admin', handle: (c) => removeImage(c, kind) },
@@ -197,15 +197,16 @@ function checkImage(bytes: Uint8Array, contentType: ImageType) {
 }
 
 /**
- * Validates the staged image changes of a save: `{ logo?, signature? }`, each `{ contentType, data }` (base64) or null to
- * remove it; a missing key leaves that image unchanged. Throws before anything is written.
+ * Validates the staged image changes of a save: `{ logo? }`, `{ contentType, data }` (base64) or null to remove it; a
+ * missing key leaves the image unchanged. A `signature` is refused (C8: no generic signature). Throws before anything
+ * is written.
  */
 function imageChanges(value: Record<string, unknown> | null): [ImageKind, ImageChange][] {
   if (value === null) return [];
   const invalid = (detail: string) => new DomainError('certificate.invalid_image', detail);
-  const unknown = Object.keys(value).find((key) => key !== 'logo' && key !== 'signature');
+  const unknown = Object.keys(value).find((key) => key !== 'logo');
   if (unknown !== undefined) throw invalid(`'${unknown}' is not a certificate image.`);
-  return (['logo', 'signature'] as const)
+  return (['logo'] as const)
     .filter((kind) => kind in value)
     .map((kind): [ImageKind, ImageChange] => {
       const change = value[kind];

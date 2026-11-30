@@ -57,7 +57,8 @@ export interface CertificateSettings {
   background: { style: Option<'backgroundStyle'> };
   border: { style: Option<'borderStyle'>; width: Option<'borderWidth'> };
   logo: { source: Option<'logoSource'>; size: Option<'size'>; position: Option<'position'> };
-  signature: { visible: boolean; size: Option<'size'>; position: Option<'position'> };
+  /** C8: the responsible HR's signature is always shown; the Admin sets only its size and place. */
+  signature: { size: Option<'size'>; position: Option<'position'> };
   qrCode: { size: Option<'size'>; position: Option<'position'> };
   /** Always `true`: the mentor's name cannot be hidden (AD-75 C7); kept for saved templates. */
   elements: { showTrainerName: true };
@@ -78,7 +79,8 @@ export const TEXT_LIMITS: Record<CertificateTextKey, { max: number; required: bo
   footer: { max: 200, required: false },
 };
 
-export type CertificateImageKind = 'logo' | 'signature';
+/** C8: the Admin uploads the logo only; the signature is each responsible HR's own (never a template image). */
+export type CertificateImageKind = 'logo';
 
 /** The certificate page at A4 size, 96 dpi (CSS pixels): 297 × 210 mm landscape, 210 × 297 mm portrait. */
 export const CERTIFICATE_PAGE = {
@@ -102,7 +104,6 @@ export interface CertificateTemplate {
   version: string | null;
   updatedAt: string | null;
   logo: { contentType: string } | null;
-  signature: { contentType: string } | null;
 }
 
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -178,7 +179,7 @@ export function validateSettings(
     }
   }
 
-  if (settings.signature.visible && settings.signature.position === settings.qrCode.position) {
+  if (settings.signature.position === settings.qrCode.position) {
     errors['qrCode.position'] = 'admin.certificate.errors.samePosition';
   }
 

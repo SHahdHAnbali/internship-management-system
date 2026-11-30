@@ -34,8 +34,15 @@ REVOKE CREATE ON SCHEMA public FROM ims_issuer;
 -- The record, its attempts and the sources of eligibility and of the certificate snapshot.
 GRANT SELECT ON
     certificates, certificate_pdf_attempts, certificate_templates, training_applications, trainees, fields, assignments,
-    assignment_transfers, employees, evaluations, evaluation_scores
+    assignment_transfers, employees, evaluations, evaluation_scores,
+    -- C8: the current responsible HR (AD-64).
+    responsible_hr_changes
 TO ims_issuer;
+-- C8 (D1 least privilege): the signature metadata only; the bytes of the one version a certificate needs only through
+-- ims_certificate_signature_image (an active claim of that certificate; never another HR's arbitrary version).
+REVOKE SELECT ON hr_signatures FROM ims_issuer;
+GRANT SELECT (id, employee_id, content_type, sha256, size_bytes, width, height, uploaded_at) ON hr_signatures TO ims_issuer;
+GRANT EXECUTE ON FUNCTION ims_certificate_signature_image(uuid, uuid) TO ims_issuer;
 -- refreshCertificate (the same columns as ims_app; also what `SELECT … FOR UPDATE` needs); never the status, the code or
 -- an issuance column (only the function writes those).
 GRANT UPDATE (eligible, missing_items, updated_at) ON certificates TO ims_issuer;
@@ -44,7 +51,7 @@ GRANT UPDATE (status, reason, pdf_sha256, pdf_size_bytes, resolved_at) ON certif
 -- The audit trigger runs as the invoker, so the role writes its own audit rows (append-only trigger as for ims_app).
 GRANT INSERT ON audit_logs TO ims_issuer;
 -- The only way to Valid.
-GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
+GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz, uuid, uuid)
     TO ims_issuer;
 -- Certificates Phase 2H: completing a correction (a new PDF for an Invalid certificate whose current responsible HR
 -- requested it) through ims_reactivate_certificate_with_pdf only; never revocation or the HR functions.

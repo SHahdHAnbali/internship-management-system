@@ -8,6 +8,7 @@ import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/
 import { prepareCertificate } from '../src/features/certificates/preparation';
 import type { Queryable } from '../src/db';
 import { setRole, signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
+import { signatoryFor } from './signature-fixtures';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
 
@@ -149,11 +150,22 @@ async function issued(): Promise<Issued> {
     httpMetadata: { contentType: 'application/pdf' },
     customMetadata: { certificateId: id, sha256 },
   });
+  const [hrId, signatureId] = await signatoryFor(applicationId, isolated.ownerUrl);
   expect(
     await outcome(
       isolated.issuerUrl,
-      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now()) AS o',
-      [id, attemptId, 'ar', JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS), assignmentId, sha256, bytes.length],
+      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now(), $8, $9) AS o',
+      [
+        id,
+        attemptId,
+        'ar',
+        JSON.stringify(DEFAULT_CERTIFICATE_SETTINGS),
+        assignmentId,
+        sha256,
+        bytes.length,
+        hrId,
+        signatureId,
+      ],
       ['System', ''],
     ),
   ).toBe('issued');
@@ -507,6 +519,7 @@ describe('database protections (real roles)', () => {
       {
         role: 'ims_app',
         functions: [
+          'ims_hr_signature_own_image', // C8 / D1: the session's own HR actor's current signature only
           'ims_reactivate_certificate',
           'ims_request_certificate_correction',
           'ims_reset_certificate_correction',
@@ -515,7 +528,11 @@ describe('database protections (real roles)', () => {
           'ims_set_certificate_visibility',
         ],
       },
-      { role: 'ims_issuer', functions: ['ims_issue_certificate', 'ims_reactivate_certificate_with_pdf'] },
+      {
+        role: 'ims_issuer',
+        // C8 / D1: the bytes of the one signature version an active claim or correction needs.
+        functions: ['ims_certificate_signature_image', 'ims_issue_certificate', 'ims_reactivate_certificate_with_pdf'],
+      },
     ]);
     const { rows: internal } = await owner((c) =>
       c.query<{ proname: string; prosecdef: boolean; config: string[] }>(

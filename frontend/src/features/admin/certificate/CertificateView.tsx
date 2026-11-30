@@ -53,6 +53,8 @@ const LABELS: Record<string, LocalizedText> = {
     ar: 'مكان رمز QR (ليس رمز تحقق)',
     en: 'QR code placeholder (not a verification code)',
   },
+  // C8: the template preview has no signature; each certificate prints its responsible HR's own.
+  signaturePlaceholder: { ar: 'توقيع الموارد البشرية', en: 'HR Signature' },
 };
 
 /**
@@ -64,7 +66,10 @@ const DYNAMIC: CSSProperties = { unicodeBidi: 'plaintext', overflowWrap: 'anywhe
 export interface CertificateImages {
   /** Company logo URL (the default ProGineer logo, an uploaded one), or null for none. */
   logo: string | null;
-  /** HR signature image URL, or null to show an empty signature line. */
+  /**
+   * C8: the certificate's HR signature image (data URI), always shown. Null only in the template preview, which shows a
+   * neutral "HR Signature" placeholder (an issued certificate never renders without its signature).
+   */
   signature: string | null;
 }
 
@@ -370,10 +375,11 @@ export function CertificateView({
         >
           {(['start', 'center', 'end'] as const).map((column) => (
             <div key={column} style={{ display: 'flex', justifyContent: 'center' }}>
-              {s.signature.visible && s.signature.position === column && (
+              {s.signature.position === column && (
                 <Signature
                   settings={s}
                   image={images.signature}
+                  placeholder={label('signaturePlaceholder')}
                   label={staticText('signatureLabel')}
                 />
               )}
@@ -556,17 +562,34 @@ function Frame({ settings: s }: { settings: CertificateSettings }) {
 function Signature({
   settings: s,
   image,
+  placeholder,
   label,
 }: {
   settings: CertificateSettings;
   image: string | null;
+  placeholder: string;
   label: ReactNode;
 }) {
   const height = SIGNATURE_HEIGHT[s.signature.size];
   return (
     <div style={{ textAlign: 'center', minWidth: 200 }}>
       <div style={{ height, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
-        {image && <img src={image} alt="" style={{ maxHeight: height, maxWidth: 240 }} />}
+        {image ? (
+          <img src={image} alt="" style={{ maxHeight: height, maxWidth: 240 }} />
+        ) : (
+          <span
+            data-signature-placeholder=""
+            style={{
+              border: `1px dashed ${s.colors.text}`,
+              borderRadius: 4,
+              padding: '4px 12px',
+              fontSize: '0.8em',
+              opacity: 0.7,
+            }}
+          >
+            {placeholder}
+          </span>
+        )}
       </div>
       <div
         style={{

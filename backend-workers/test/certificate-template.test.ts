@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ARABIC_FONTS,
   DEFAULT_CERTIFICATE_SETTINGS,
+  signatureConflict,
+  validateCertificateSettings,
   ENGLISH_FONTS,
   type CertificateSettings,
 } from '../src/domain/certificateTemplate';
@@ -28,7 +30,6 @@ interface TemplateResponse {
   version: string | null;
   updatedAt: string | null;
   logo: { contentType: string } | null;
-  signature: { contentType: string } | null;
 }
 
 const clone = (settings: CertificateSettings): CertificateSettings => structuredClone(settings);
@@ -48,7 +49,7 @@ describe('authorization', () => {
     ['PUT', URL],
     ['GET', `${URL}/logo`],
     ['PUT', `${URL}/logo`],
-    ['DELETE', `${URL}/signature`],
+    ['DELETE', `${URL}/logo`],
   ];
 
   it('signed-out requests are 401', async () => {
@@ -88,7 +89,6 @@ describe('template', () => {
       version: null,
       updatedAt: null,
       logo: null,
-      signature: null,
     });
   });
 
@@ -198,14 +198,37 @@ describe('validation', () => {
     expect((await body<TemplateResponse>(await client.get(URL))).version).toBe(current.version); // nothing written
   });
 
-  it('accepts texts only in the certificate language, and a hidden signature anywhere', async () => {
+  it('accepts texts only in the certificate language', async () => {
     const client = await admin();
     const current = await body<TemplateResponse>(await client.get(URL));
     const settings = clone(current.settings);
     settings.language = 'en';
     settings.text.title.ar = '';
-    settings.signature = { visible: false, size: 'small', position: settings.qrCode.position };
     expect((await client.put(URL, { settings, version: current.version })).status).toBe(200);
+  });
+
+  it('C8: the HR signature cannot be hidden: `visible: false` is refused; size and place stay editable', async () => {
+    const client = await admin();
+    const current = await body<TemplateResponse>(await client.get(URL));
+    expect(current.settings.signature).toEqual({ size: 'medium', position: 'start' }); // no visibility setting
+    const hidden = clone(current.settings) as CertificateSettings & { signature: Record<string, unknown> };
+    hidden.signature = { visible: false, size: 'small', position: 'end' };
+    const refused = await client.put(URL, { settings: hidden, version: current.version });
+    expect(refused.status).toBe(400);
+    expect((await body(refused)).code).toBe('certificate.signature_required');
+    expect((await body<TemplateResponse>(await client.get(URL))).version).toBe(current.version); // nothing written
+    // An older client sending `visible: true` is accepted; the value is not stored.
+    hidden.signature = { visible: true, size: 'large', position: 'end' };
+    hidden.qrCode.position = 'start';
+    const saved = await client.put(URL, { settings: hidden, version: current.version });
+    expect(saved.status).toBe(200);
+    const after = await body<TemplateResponse>(saved);
+    expect(after.settings.signature).toEqual({ size: 'large', position: 'end' });
+    // Back to the defaults the next tests expect.
+    const reset = clone(after.settings);
+    reset.signature = { size: 'medium', position: 'start' };
+    reset.qrCode.position = 'end';
+    expect((await client.put(URL, { settings: reset, version: after.version })).status).toBe(200);
   });
 
   it('accepts every catalogue font for headings and body text, in English and Arabic', async () => {
@@ -334,7 +357,7 @@ describe('validation', () => {
 });
 
 describe('images', () => {
-  it('uploads, serves and removes the logo and the signature (PNG, JPEG, WebP)', async () => {
+  it('uploads, serves and removes the logo (PNG, JPEG, WebP)', async () => {
     const client = await admin();
     const before = await body<TemplateResponse>(await client.get(URL));
 
@@ -351,14 +374,24 @@ describe('images', () => {
     expect(served.headers.get('cache-control')).toBe('private, no-store');
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(PNG);
 
-    expect((await upload(client, 'signature', JPEG, 'image/jpeg')).status).toBe(200);
-    const webp = await body<TemplateResponse>(await upload(client, 'signature', WEBP, 'image/webp'));
-    expect(webp.signature).toEqual({ contentType: 'image/webp' });
-
     const removed = await body<TemplateResponse>(await client.request('DELETE', `${URL}/logo`));
     expect(removed.logo).toBeNull();
-    expect(removed.signature).toEqual({ contentType: 'image/webp' });
     expect((await client.get(`${URL}/logo`)).status).toBe(404);
+  });
+
+  it('C8: the Admin can no longer upload, replace, read or remove a generic signature image', async () => {
+    const client = await admin();
+    expect((await upload(client, 'signature', PNG, 'image/png')).status).toBe(404);
+    expect((await client.get(`${URL}/signature`)).status).toBe(404);
+    expect((await client.request('DELETE', `${URL}/signature`)).status).toBe(404);
+    const current = await body<TemplateResponse>(await client.get(URL));
+    expect(current).not.toHaveProperty('signature');
+    for (const images of [{ signature: { contentType: 'image/png', data: b64(PNG) } }, { signature: null }]) {
+      const staged = await client.put(URL, { settings: current.settings, version: current.version, images });
+      expect(staged.status).toBe(400);
+      expect((await body(staged)).code).toBe('certificate.invalid_image');
+    }
+    expect(await body<TemplateResponse>(await client.get(URL))).toEqual(current);
   });
 
   it('saves staged image changes with the settings in one transaction: replace, remove, or leave unchanged', async () => {
@@ -366,27 +399,18 @@ describe('images', () => {
     const before = await body<TemplateResponse>(await client.get(URL));
     const settings = clone(before.settings);
     settings.logo.source = 'uploaded';
-    const staged = {
-      logo: { contentType: 'image/jpeg', data: b64(JPEG) },
-      signature: { contentType: 'image/png', data: b64(PNG) },
-    };
+    const staged = { logo: { contentType: 'image/jpeg', data: b64(JPEG) } };
 
     const saved = await body<TemplateResponse>(
       await client.put(URL, { settings, version: before.version, images: staged }),
     );
     expect(saved.settings.logo.source).toBe('uploaded');
     expect(saved.logo).toEqual({ contentType: 'image/jpeg' });
-    expect(saved.signature).toEqual({ contentType: 'image/png' });
     expect(new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer())).toEqual(JPEG);
 
-    // Removing one image (null) leaves the other one, and a save without `images` changes no image.
-    const removed = await body<TemplateResponse>(
-      await client.put(URL, { settings: saved.settings, version: saved.version, images: { signature: null } }),
-    );
-    expect(removed.logo).toEqual({ contentType: 'image/jpeg' });
-    expect(removed.signature).toBeNull();
+    // A save without `images` changes no image.
     const plain = await body<TemplateResponse>(
-      await client.put(URL, { settings: removed.settings, version: removed.version }),
+      await client.put(URL, { settings: saved.settings, version: saved.version }),
     );
     expect(plain.logo).toEqual({ contentType: 'image/jpeg' });
   });
@@ -397,7 +421,7 @@ describe('images', () => {
     const logoBefore = new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer());
     const settings = clone(current.settings);
     settings.colors.primary = '#010203';
-    const images = { logo: { contentType: 'image/webp', data: b64(WEBP) }, signature: null };
+    const images = { logo: { contentType: 'image/webp', data: b64(WEBP) } };
 
     const stale = await client.put(URL, { settings, version: '1', images });
     expect(stale.status).toBe(409);
@@ -410,7 +434,7 @@ describe('images', () => {
       [{ logo: { contentType: 'image/png', data: b64(new Uint8Array(512 * 1024 + 1)) } }, 400],
       [{ banner: null }, 400],
       [{ logo: 'x' }, 400],
-      [{ signature: null, logo: { contentType: 'image/png', data: b64(PNG), extra: 1 } }, 400],
+      [{ logo: { contentType: 'image/png', data: b64(PNG), extra: 1 } }, 400],
     ];
     for (const [change, status] of invalid) {
       const response = await client.put(URL, { settings, version: current.version, images: change });
@@ -420,15 +444,11 @@ describe('images', () => {
 
     expect(await body<TemplateResponse>(await client.get(URL))).toEqual(current);
     expect(new Uint8Array(await (await client.get(`${URL}/logo`)).arrayBuffer())).toEqual(logoBefore);
-    // Back to the images the next tests expect (no logo, a WebP signature), in one staged save.
+    // Back to the images the next tests expect (no logo), in one staged save.
     const restored = await body<TemplateResponse>(
-      await client.put(URL, {
-        settings: current.settings,
-        version: current.version,
-        images: { logo: null, signature: { contentType: 'image/webp', data: b64(WEBP) } },
-      }),
+      await client.put(URL, { settings: current.settings, version: current.version, images: { logo: null } }),
     );
-    expect([restored.logo, restored.signature]).toEqual([null, { contentType: 'image/webp' }]);
+    expect(restored.logo).toBeNull();
   });
 
   it('refuses other file types, disguised files, empty and oversized images', async () => {
@@ -470,20 +490,20 @@ describe('audit log for images', () => {
     const second = new Uint8Array([...JPEG, 0x5a, 0x59, 0x58, 0x57, 0x56, 0x55]);
     const before = await withDb((db) => db.query('SELECT coalesce(max(id), 0) AS id FROM audit_logs'));
 
-    await client.request('DELETE', `${URL}/signature`); // start without a signature
+    await client.request('DELETE', `${URL}/logo`); // start without a logo
     const startId = (await withDb((db) => db.query('SELECT coalesce(max(id), 0) AS id FROM audit_logs'))).rows[0].id;
-    expect((await upload(client, 'signature', first, 'image/png')).status).toBe(200);
-    expect((await upload(client, 'signature', first, 'image/png')).status).toBe(200); // same image again: no change
-    expect((await upload(client, 'signature', second, 'image/jpeg')).status).toBe(200);
-    expect((await client.request('DELETE', `${URL}/signature`)).status).toBe(200);
+    expect((await upload(client, 'logo', first, 'image/png')).status).toBe(200);
+    expect((await upload(client, 'logo', first, 'image/png')).status).toBe(200); // same image again: no change
+    expect((await upload(client, 'logo', second, 'image/jpeg')).status).toBe(200);
+    expect((await client.request('DELETE', `${URL}/logo`)).status).toBe(200);
 
     const rows = (
       await withDb((db) =>
         db.query(
-          `SELECT actor_type, actor_id, old_values -> 'signature_image' AS old, new_values -> 'signature_image' AS new,
+          `SELECT actor_type, actor_id, old_values -> 'logo_image' AS old, new_values -> 'logo_image' AS new,
                   old_values::text AS old_text, new_values::text AS new_text
              FROM audit_logs
-            WHERE table_name = 'certificate_templates' AND id > $1 AND new_values ? 'signature_image'
+            WHERE table_name = 'certificate_templates' AND id > $1 AND new_values ? 'logo_image'
             ORDER BY id`,
           [startId],
         ),
@@ -553,6 +573,41 @@ describe('audit log for images', () => {
 });
 
 describe('database protections', () => {
+  it('C8 legacy: a stored hidden signature and a legacy generic image are kept as data, never used to hide or replace', async () => {
+    const client = await admin();
+    const current = await body<TemplateResponse>(await client.get(URL));
+    const legacy = {
+      ...clone(current.settings),
+      signature: { visible: false, size: 'small', position: current.settings.qrCode.position },
+    };
+    // Written as an earlier editor stored it (directly: the API refuses it now).
+    await withDb((db) =>
+      db.query(
+        "UPDATE certificate_templates SET settings = $1, signature_image = $2, signature_content_type = 'image/png' WHERE id = 1",
+        [JSON.stringify(legacy), Buffer.from(PNG)],
+      ),
+    );
+    const read = await body<TemplateResponse>(await client.get(URL));
+    // Read as stored: no visibility setting (always shown), the place unchanged (the editor asks to move one of them).
+    expect(read.settings.signature).toEqual({ size: 'small', position: current.settings.qrCode.position });
+    expect(read).not.toHaveProperty('signature');
+    // Nothing deleted or rewritten: the legacy row still holds its stored values and image.
+    const { rows } = await withDb((db) =>
+      db.query<{ visible: string; bytes: number }>(
+        "SELECT settings -> 'signature' ->> 'visible' AS visible, octet_length(signature_image) AS bytes FROM certificate_templates WHERE id = 1",
+      ),
+    );
+    expect(rows[0]).toEqual({ visible: 'false', bytes: PNG.length });
+    // Saving it again needs another place for one of them; a hidden signature is refused.
+    const again = await client.put(URL, { settings: read.settings, version: read.version });
+    expect(again.status).toBe(400);
+    expect((await body(again)).detail).toContain("'qrCode.position'");
+    // Back to the design the next tests expect (the legacy image stays stored, unused).
+    await withDb((db) =>
+      db.query('UPDATE certificate_templates SET settings = $1 WHERE id = 1', [JSON.stringify(current.settings)]),
+    );
+  });
+
   it('the template row cannot be deleted or truncated, and rejects invalid images', async () => {
     for (const sql of ['DELETE FROM certificate_templates', 'TRUNCATE certificate_templates']) {
       const error = await withDb((db) =>
@@ -578,5 +633,35 @@ describe('database protections', () => {
       ),
     );
     expect(typeWithoutImage?.code).toBe('23514');
+  });
+});
+
+describe('C8: signature visibility in the settings (pure)', () => {
+  it('a request may not hide it; a stored legacy value is ignored (always shown) and a legacy QR clash is reported', () => {
+    const legacy = {
+      ...clone(DEFAULT_CERTIFICATE_SETTINGS),
+      signature: { visible: false, size: 'small', position: 'end' },
+    };
+    expect(() => validateCertificateSettings(legacy, 'request')).toThrow(
+      expect.objectContaining({ code: 'certificate.signature_required' }),
+    );
+    // Stored (a saved template, or an issued certificate's design read by a correction): read, never hidden.
+    expect(validateCertificateSettings(legacy).signature).toEqual({ size: 'small', position: 'end' });
+    const clash = {
+      ...legacy,
+      signature: { visible: false, size: 'small', position: 'end' },
+      qrCode: { size: 'small', position: 'end' },
+    };
+    const read = validateCertificateSettings(clash);
+    expect(signatureConflict(read)).toBe(true); // reported, never moved
+    expect(() => validateCertificateSettings(clash, 'request')).toThrow(
+      expect.objectContaining({ code: 'certificate.signature_required' }),
+    );
+    expect(() =>
+      validateCertificateSettings({ ...clash, signature: { size: 'small', position: 'end' } }, 'request'),
+    ).toThrow(expect.objectContaining({ code: 'certificate.invalid_settings' }));
+    expect(() =>
+      validateCertificateSettings({ ...legacy, signature: { visible: 'no', size: 'small', position: 'end' } }),
+    ).toThrow();
   });
 });

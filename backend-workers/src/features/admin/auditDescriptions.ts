@@ -34,6 +34,7 @@ export const AUDITED_TABLES = [
   'evaluation_scores',
   'evaluations',
   'fields',
+  'hr_signatures',
   'mentor_requests',
   'notification_settings',
   'notifications',
@@ -72,6 +73,8 @@ export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'certificate_corrections',
   // Phase 2I: certificate e-mails reveal certificate events (C11, C23 shows the lifecycle events instead).
   'certificate_notifications',
+  // C8: HR signature versions (no signature data in Admin audit payloads).
+  'hr_signatures',
 ] as const;
 
 /** The audited tables the Admin viewer shows and filters by. */

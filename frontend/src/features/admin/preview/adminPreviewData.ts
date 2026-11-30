@@ -118,7 +118,6 @@ export function adminPreviewSeed(): {
       version: null,
       updatedAt: null,
       logo: null,
-      signature: null,
     },
   };
 }
@@ -152,7 +151,7 @@ function previewDefaultCertificate(): CertificateSettings {
     background: { style: 'plain' },
     border: { style: 'double', width: 'medium' },
     logo: { source: 'default', size: 'medium', position: 'center' },
-    signature: { visible: true, size: 'medium', position: 'start' },
+    signature: { size: 'medium', position: 'start' },
     qrCode: { size: 'medium', position: 'end' },
     elements: { showTrainerName: true },
     text: {

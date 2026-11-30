@@ -26,6 +26,7 @@ const BUSINESS_TABLES = [
   'evaluation_scores',
   'evaluations',
   'fields',
+  'hr_signatures',
   'mentor_requests',
   'notification_settings',
   'notifications',
@@ -80,6 +81,17 @@ const AUDIT = {
  * evaluation_scores: the final evaluation write guards (S2.2, K1 option B, migration EvaluationWriteGuards).
  */
 const EXTRA_TRIGGERS: Record<string, object[]> = {
+  // C8: a signature version is created by its own HR user and never changed (migration HrSignatures).
+  hr_signatures: [
+    {
+      name: 'hr_signatures_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_hr_signatures_guard',
+    },
+  ],
   // Certificates Phase 2I.1: a waiting official-information notice becomes due again when an HR can exist for it.
   employees: [
     {

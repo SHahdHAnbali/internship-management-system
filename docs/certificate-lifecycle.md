@@ -810,7 +810,208 @@ account**.
 - **Browser Run:** the Free allowance, and one Quick Action per 10 s.
 - **Not validated locally:** live Browser Run (mocked in the tests), R2 consistency, and CPU and memory in production.
 
+## C8: the responsible HR's signature (owner approval 2026-11-30; implemented locally, gate still closed)
+
+**Approved approach.** An HR user uploads an image of their signature from their own IMS account (the HR area,
+`/hr/signature`). The issuance prints the signature of the training's responsible HR, and it stays historically fixed at
+issuance. There is no external digital-signature service.
+
+**Upload (own account only).**
+
+- Routes (`features/certificates/signatures.ts`, policy `HR`, the id from the session only):
+  - `GET /api/hr/signature`: status (type, size, dimensions, time; no id, hash or key);
+  - `GET /api/hr/signature/image`: the HR user's own current image (`private, no-store`, `nosniff`, sandbox CSP);
+  - `PUT /api/hr/signature`: the raw image.
+- Admin, mentors and trainees: 403. Signed out: 401. No route takes another user's id.
+- **Validation from the bytes** (`domain/signatureImage.ts`):
+  - format: **PNG only** for a new version (D2 final; JPEG and WebP are converted in the browser, see below). No
+    SVG, GIF or URL. The renderer still embeds earlier JPEG or WebP versions.
+  - size and dimensions: at most 512 KB, 16 to 4096 pixels on each side and at most 2,000,000 pixels, from the header.
+  - type: the declared type must be `image/png` and match the file signature.
+  - structure, walked end to end, so corrupted, truncated, padded or trailing-data files are refused: every chunk
+    CRC, then IHDR, IDAT and IEND; then the complete decoding below.
+
+**Storage: immutable versions in the private database.**
+
+- Table `hr_signatures` (migration `HrSignatures`): one row per upload, with the employee, the image (bytea), type,
+  SHA-256, size, dimensions and upload time.
+- The current signature is the HR user's latest row. A replacement is a new row: **no version is ever changed or
+  deleted**.
+  - The guard refuses every UPDATE (owner included). The no-delete triggers refuse DELETE and TRUNCATE.
+  - An insert is accepted only from a Staff actor who is that same employee and holds the HR role now, with a SHA-256
+    equal to the bytes.
+- Like the template images, it is stored in the private database, not R2:
+  - no public URL and no object key to guess or overwrite;
+  - the existing audit trigger records only the size and hash of a bytea column, never the bytes;
+  - foreign keys keep every version a certificate references.
+- Grants (D1 least privilege; see "C8 final decisions" for the effective access per actor):
+  - `ims_app`: INSERT, and SELECT on the **metadata columns only** (never `image`); EXECUTE on
+    `ims_hr_signature_own_image()`. No UPDATE or DELETE.
+  - `ims_issuer`: SELECT on the metadata columns only, and on `responsible_hr_changes`; EXECUTE on
+    `ims_certificate_signature_image(certificate, version)`.
+
+**Signatory fixed at issuance (C8, C41).**
+
+- `certificates.signatory_hr_id` and `signature_id` are NULL while Preparing and required once issued
+  (`ck_certificates_issuance`).
+- A composite foreign key `(signature_id, signatory_hr_id)` → `hr_signatures(id, employee_id)` makes the version always
+  belong to the signatory.
+- Both are written only by `ims_issue_certificate` and are immutable afterwards (the certificates guard compares the
+  whole issued row).
+- **Issuance:** the snapshot takes the training's current responsible HR (AD-64, HR role now) and their latest version.
+  - The signatory, the version and its hash are part of the fingerprint.
+  - `ims_issue_certificate(…, p_signatory_hr_id, p_signature_id)` re-checks, under a per-HR advisory lock shared with
+    the upload guard, that the signatory is still the current responsible HR and the version is still their latest.
+    Otherwise it returns `signatory_invalid` / `signature_invalid`, the PDF is stale and the next run renders it again.
+  - Blocked (never issued, never a default or another HR's signature):
+    - `signature.no_responsible_hr`: nobody responsible holds the HR role now;
+    - `signature.missing`: that HR has not uploaded a signature.
+- **After a replacement:** issued certificates keep their version. Only later issuances use the new one.
+- **After a reassignment:** the certificate keeps its historical signatory. The new HR manages it (revoke, correction
+  request, reactivation; C41 and C55), but their signature never replaces the issued one.
+- **Reactivation without a correction:** the same verified PDF, so the same signature.
+- **Correction (new PDF):** rendered with the certificate's **historical** signatory and version (`StoredDesign`), never
+  the current HR's or the latest upload. An unreadable version blocks it (`signature.unavailable`, fail closed). C80
+  corrections, resets, the code and QR, design, language, visibility and the PDF history are unchanged.
+
+**C8 template decisions (owner, 2026-11-30; implemented locally).**
+
+1. The actual HR signature is **mandatory and always visible** on newly issued certificates and regenerated corrected
+   PDFs.
+2. The Admin can no longer upload, replace, select or configure a generic signature image. The Admin still sets the
+   signature's **size and place**.
+
+Implementation:
+
+- **Settings:** `signature` is `{ size, position }`; there is no visibility setting.
+  - An Admin request with `signature.visible: false` is refused (400 `certificate.signature_required`); `true` from an
+    older client is accepted and not stored.
+  - A stored legacy `visible` (template or a certificate's design) is read and ignored, so the signature is always
+    drawn; the stored data is not rewritten.
+  - The signature and the QR code still need different places. A legacy template whose formerly hidden signature
+    shares the QR code's place is returned unchanged and **blocks** issuance and corrections
+    (`template.signature_conflict`). Nothing is moved silently; the Admin chooses another place, which the editor
+    asks for.
+- **API:** the `…/signature` routes (GET, PUT, DELETE) are removed (404). A staged `images.signature` is refused (400).
+  The template response no longer reports a signature image. A legacy generic image stays in its columns, unused and
+  never deleted.
+- **Renderer:**
+  - `CertificateView` always draws the signature at its place: the certificate's HR signature image or, in the template
+    preview only, a neutral "HR Signature" / «توقيع الموارد البشرية» placeholder.
+  - The PDF snapshot requires a signature image (`snapshot.invalid` otherwise), so no PDF is ever rendered unsigned.
+  - The issuance and correction pipelines supply only the HR signature version bound to the certificate (never the
+    template image).
+- **Editor:** the signature section shows a hint and the size and place controls only (no switch, no upload). The Admin
+  Preview Mode store follows the same rules.
+
+**C8 final decisions (owner, 2026-11-30; implemented locally).**
+
+- **D1, storage: private Neon PostgreSQL** (`hr_signatures`), subject to a least-privilege review.
+  - Finding: `ims_app` and `ims_issuer` had table-wide SELECT, so any query on the general API role (a bug, an
+    injection, a future report) could read every HR user's signature bytes. Fixed:
+    - both roles keep SELECT on the **metadata columns only** (`id, employee_id, content_type, sha256, size_bytes,
+      width, height, uploaded_at`), never `image` (`REVOKE` makes an earlier table-wide grant go away);
+    - the bytes are read only through two SECURITY DEFINER functions (fixed `search_path`, EXECUTE revoked from
+      PUBLIC) that choose the row themselves:
+      - `ims_hr_signature_own_image()` (`ims_app` only): the latest version of the session's Staff actor, who must hold
+        the HR role now. There is no parameter, so no other user's id can be asked for.
+      - `ims_certificate_signature_image(certificate, version)` (`ims_issuer` only, checked again by role membership):
+        the bytes of that version only while the certificate has an active claim (a Pending PDF attempt) and the
+        version is the current responsible HR's latest (Preparing), or the certificate's own historical version with a
+        correction requested (Invalid). Anything else returns no row.
+  - The pipelines build the snapshot from the metadata (the version's hash is in the fingerprint). They read the bytes
+    through the issuance role just before rendering (`withSignatureImage`), check them against that hash, and never
+    render without them. A failure resolves the claim, and no object is written.
+  - RLS is not used: the column privileges and the functions are the boundary.
+  - **Limit:** `ims_app` is shared by every request, and the actor setting is written by the application. A fully
+    compromised `ims_app` session can still set itself as an HR actor and read that HR's current image. It can no
+    longer read the table or a historical version.
+  - Effective access:
+
+    | Actor | Own current image | Another HR's image | Metadata |
+    |---|---|---|---|
+    | HR user (API) | yes (`GET /api/hr/signature/image`) | no | own status only |
+    | Admin, mentor, trainee (API) | no: 403 | no: 403 | no |
+    | `ims_app` (SQL) | via the function, as the session's HR actor | no | yes |
+    | `ims_issuer` (SQL) | no | only the exact version of an active claim or correction | yes |
+
+- **D2, files:** PNG, JPEG or WebP may be picked; the server stores PNG only; at most 512 KB; 16 to 4096 pixels on
+  each side; at most 2,000,000 pixels; no SVG, GIF or URL. Plus
+  **decoding**, before a version is stored:
+  - A PNG is fully decoded:
+    - the image data are inflated by the Workers runtime's own `DecompressionStream`, with the zlib checksum verified;
+    - the output is bounded by the dimensions and must be exactly the expected scanlines with valid filter bytes;
+    - unsupported variants are refused: interlaced, 16-bit, or a palette without PLTE;
+    - at most 2,000,000 pixels, refused before inflating (decompression bombs).
+  - **PNG only on the server (D2 final, owner 2026-11-30).** `PUT /api/hr/signature` answers 415 for any other
+    declared type, and the bytes must be a PNG (a JPEG, WebP, SVG or GIF declared as PNG is refused). The database
+    guard refuses a new version that is not `image/png` (`hr_signatures_png_only`), whatever the caller.
+  - **Browser conversion** (`frontend/src/features/hr/signatureFile.ts`): the HR user may pick a PNG, JPEG or WebP.
+    The format is read from the bytes; the dimensions are read from the header and checked **before** decoding or
+    allocating a canvas. A PNG is uploaded unchanged, after the browser decodes it once to check it (a PNG it cannot decode,
+    or whose decoded size differs from its header, is not sent). A JPEG or WebP is decoded by `createImageBitmap` (EXIF
+    orientation applied, alpha not premultiplied), drawn 1:1 on a canvas of the decoded size and exported as PNG; the
+    decoded size and the PNG produced (type, size ≤ 512 KB, IHDR dimensions) are checked again. The bitmap and canvas
+    are released in every case. A failed conversion sends no request and leaves the current signature as it was; the
+    button is disabled while preparing and uploading. Nothing is fetched or stored locally. The server never trusts
+    this conversion.
+  - **Historical versions:** earlier JPEG or WebP versions are neither deleted nor invalidated. The column check still
+    allows them, certificates keep their bound version, and the PDF snapshot prints them (tested).
+  - Not verified: real browser decoding (the frontend tests mock `createImageBitmap` and the canvas, which jsdom lacks).
+  - The bytes are stored **unchanged**, never re-encoded: the signature prints exactly as uploaded, and its hash
+    identifies that exact file.
+  - The CPU cost of inflating a large PNG in production is not measured (local runtime only).
+- **D3, missing signature:** a warning in the HR area only:
+  - an accessible banner above the HR pages with a link to `/hr/signature`;
+  - read from the HR user's own status on entering the area, on navigation inside it, and after an upload;
+  - gone once an upload is confirmed;
+  - no e-mail, notification record, reminder or Cron.
+
+  Issuance stays blocked for that HR user's trainings (`signature.missing`), with no fallback signature.
+
+**Gate.** `HR_SIGNATURE_IMPLEMENTED` stays **false**, and `ISSUANCE_OPEN_DECISIONS` / `CORRECTION_OPEN_DECISIONS` still
+list `hrSignature`. The implementation is ready for owner review, not activated. Every other activation prerequisite is
+unchanged (CERTIFICATE_EMAILS, EVENT_EMAILS, CERTIFICATE_OPERATIONS, the issuer credential, Browser Run, R2, the
+migrations and grants, and the owner's authorization).
+
+**Tests.**
+
+- `test/signature-image.test.ts`: PNG only (JPEG, WebP, SVG, GIF refused, also declared as PNG), chunk CRC,
+  truncation, trailing data, checksum and filter errors, unsupported variants, dimensions, pixels and size, bounded
+  decompression.
+- `test/hr-signatures.test.ts`: own account only, the role matrix, database enforcement under real roles, immutable
+  versions, audit without bytes.
+- `test/certificate-issuance.test.ts` (C8):
+  - a missing signature blocks issuance; no responsible HR blocks it;
+  - the latest version is printed and recorded;
+  - a new version or reassignment during rendering makes the PDF stale;
+  - the historical signatory and version survive a new version, a reassignment, revocation and a correction, and the
+    earlier PDF is kept;
+  - the database checks hold.
+- `test/certificate-issuance.test.ts` (failure classification): a failed signature read and a version replaced before
+  the read are `Failed` (nothing written), and the retry issues once; a historical JPEG version still prints.
+- Frontend: `src/features/hr/signature.test.tsx` and `signatureFile.test.tsx` (conversion, limits, failures, one PNG
+  request; browser features mocked).
+
+**Failure classification review (2026-11-30).** An attempt is `Failed` when no R2 object was written and
+`Unreferenced` when one may exist. A failure to read the bound signature (a read error, or the version no longer
+current) happens before the browser renders and before any upload, but was recorded as `Unreferenced`. It is now
+`Failed` (`issuance.failed` or `source.stale`), in issuance and in correction, with no new status or reason code and no
+schema change. Lease expiry and failures after the upload stay `Unreferenced`; the retry rules and the deferred cleanup
+policy for unreferenced objects are unchanged.
+
+**Production rollout prerequisites.**
+
+- Migration `HrSignatures` and the updated `ims_app` and `ims_issuer` grants (the new function signature) on Neon,
+  under separate authorization.
+- Every responsible HR uploads a signature before their trainings can be issued.
+- The owner's review of this implementation, then `HR_SIGNATURE_IMPLEMENTED = true` in reviewed code.
+- The rest of the activation checklist above.
+
 ## Open points (owner decisions, not decided here)
+
+- C8: every decision is made (storage, formats and limits, warning, template; 2026-11-30). Open: the owner's final C8
+  review before `HR_SIGNATURE_IMPLEMENTED` is changed.
 
 - Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized (CERTIFICATE_EMAILS); an authorized workflow for a missing training-record item of a Preparing certificate;
   retrying an uncertain send (NEW-19). Language is decided: bilingual (AD-60).

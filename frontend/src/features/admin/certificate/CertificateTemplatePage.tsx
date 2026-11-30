@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom';
 import { useBlocker } from 'react-router';
 import { useAuth } from '../../../auth/context';
 import { Dialog } from '../../../components/Dialog';
-import { Switch } from '../../../components/Switch';
 import { useI18n } from '../../../i18n/context';
 import { API_BASE_URL, ApiError } from '../../../lib/api';
 import { PageHeader } from '../AdminLayout';
@@ -269,7 +268,8 @@ export function CertificateTemplatePage() {
             : settings.logo.source === 'uploaded'
               ? imageUrl('logo')
               : null,
-        signature: imageUrl('signature'),
+        // C8: no template signature image; the preview shows the neutral placeholder.
+        signature: null,
       }
     : { logo: null, signature: null };
 
@@ -598,47 +598,28 @@ export function CertificateTemplatePage() {
                 </Section>
 
                 <Section title={t('admin.certificate.sections.signature')}>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-body">
-                      {t('admin.certificate.fields.signatureVisible')}
-                    </span>
-                    <Switch
-                      checked={settings.signature.visible}
-                      label={t('admin.certificate.fields.signatureVisible')}
-                      onChange={(visible) =>
-                        update((s) => ({ ...s, signature: { ...s.signature, visible } }))
+                  <p className="ims-hint">{t('admin.certificate.hints.signature')}</p>
+                  <>
+                    <Choice
+                      legend={t('admin.certificate.fields.size')}
+                      value={settings.signature.size}
+                      options={O.size}
+                      label={option('size')}
+                      onChange={(size) =>
+                        update((s) => ({ ...s, signature: { ...s.signature, size } }))
                       }
                     />
-                  </div>
-                  <ImageControls
-                    kind="signature"
-                    uploaded={hasImage('signature')}
-                    onUpload={(file) => void upload('signature', file)}
-                    onRemove={() => remove('signature')}
-                  />
-                  {settings.signature.visible && (
-                    <>
-                      <Choice
-                        legend={t('admin.certificate.fields.size')}
-                        value={settings.signature.size}
-                        options={O.size}
-                        label={option('size')}
-                        onChange={(size) =>
-                          update((s) => ({ ...s, signature: { ...s.signature, size } }))
-                        }
-                      />
-                      <Choice
-                        legend={t('admin.certificate.fields.bottomPosition')}
-                        value={settings.signature.position}
-                        options={O.position}
-                        label={option('position')}
-                        disabled={[settings.qrCode.position]}
-                        onChange={(position) =>
-                          update((s) => ({ ...s, signature: { ...s.signature, position } }))
-                        }
-                      />
-                    </>
-                  )}
+                    <Choice
+                      legend={t('admin.certificate.fields.bottomPosition')}
+                      value={settings.signature.position}
+                      options={O.position}
+                      label={option('position')}
+                      disabled={[settings.qrCode.position]}
+                      onChange={(position) =>
+                        update((s) => ({ ...s, signature: { ...s.signature, position } }))
+                      }
+                    />
+                  </>
                 </Section>
 
                 <Section title={t('admin.certificate.sections.elements')}>
@@ -655,7 +636,7 @@ export function CertificateTemplatePage() {
                     value={settings.qrCode.position}
                     options={O.position}
                     label={option('position')}
-                    disabled={settings.signature.visible ? [settings.signature.position] : []}
+                    disabled={[settings.signature.position]}
                     hint={t('admin.certificate.hints.qr')}
                     error={visibleErrors['qrCode.position'] && t(visibleErrors['qrCode.position'])}
                     onChange={(position) =>

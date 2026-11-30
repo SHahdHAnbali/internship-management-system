@@ -29,6 +29,7 @@ import { checkPdf } from '../src/features/certificates/pdf/pdfCheck';
 import { GRADE_LABELS, validateSnapshot, type CertificateSnapshot } from '../src/features/certificates/pdf/snapshot';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex, storeCertificatePdf } from '../src/features/certificates/pdf/storage';
 import { createTestApi } from './helpers';
+import { signaturePng } from './signature-fixtures';
 
 /**
  * Certificates Phase 2D: PDF generation and private storage, with synthetic data only. Browser Run and the font files
@@ -101,7 +102,8 @@ function snapshot(overrides: Partial<CertificateSnapshot> = {}, data: Partial<Ce
       ...data,
     },
     logo: null,
-    signature: null,
+    // C8: always a real HR signature version (any valid image here).
+    signature: { contentType: 'image/png', bytes: signaturePng(160, 50) },
     verification: qr(),
     ...overrides,
   } satisfies CertificateSnapshot as CertificateSnapshot;
@@ -175,6 +177,8 @@ describe('the certificate snapshot', () => {
     expect(refused({}, { signature: { contentType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } })).toBe(
       'signature',
     );
+    // C8: never an unsigned PDF.
+    expect(refused({}, { signature: null as never })).toBe('signature');
     const uploaded = preset('classic', 'landscape');
     uploaded.logo.source = 'uploaded';
     expect(refused({}, { settings: uploaded, logo: null })).toBe('logo');

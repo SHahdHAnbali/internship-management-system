@@ -1,6 +1,6 @@
 # Certificate template (Admin)
 
-The Admin designs the certificate at `/admin/certificate` (AD-43). The template stores **presentation settings only**: preset design, layout, typography, colours, background, border, logo and HR-signature images, QR-code placeholder placement and the static texts. The certificate data (PDF §5: trainee name, training field, university, training period, total hours, trainer name, overall grade, trainer's comment) are filled from the training record when certificates are issued, which is a later module.
+The Admin designs the certificate at `/admin/certificate` (AD-43). The template stores **presentation settings only**: preset design, layout, typography, colours, background, border, the logo image, the HR signature's size and place (C8: the signature itself is always the responsible HR's own, always shown; no generic signature image and no switch to hide it), QR-code placeholder placement and the static texts. The certificate data (PDF §5: trainee name, training field, university, training period, total hours, trainer name, overall grade, trainer's comment) are filled from the training record when certificates are issued, which is a later module.
 
 > *Certificates Phase 1 (implemented on 2026-11-29; not deployed: production still runs the settings-based
 > editor):* inline editing of the static texts on the certificate (AD-75 C5), the trainer's
@@ -25,7 +25,7 @@ The Admin designs the certificate at `/admin/certificate` (AD-43). The template 
   is a separate, explicit choice in the *Certificate language* section, shown above the preview as "Certificates are
   issued in: …". The preset still applies its recommended fonts, border and background, as before.
 - *Save changes* sends the whole template in one `PUT`: both languages' texts, the certificate language, the preset,
-  every setting and the staged image changes (`images: { logo?, signature? }`, each `{ contentType, data }` in base64
+  every setting and the staged logo change (`images: { logo? }`, `{ contentType, data }` in base64
   or `null` to remove; a missing key leaves the image unchanged). The settings and the images are written in **one
   database transaction**: a stale version (409) or an invalid image refuses the whole save and nothing changes. A
   failed save keeps every pending change, images included. *Cancel* (confirmation) restores the last saved template
@@ -34,8 +34,9 @@ The Admin designs the certificate at `/admin/certificate` (AD-43). The template 
 - *Images* are staged in the page (checked for type and size, previewed from the file) and sent only with Save. They
   are stored in the `certificate_templates` row (`bytea`), not in R2, so there are no temporary files to clean up; a
   removal clears the columns (audited with size and hash) only when the save succeeds. Issued certificates do not exist
-  yet, so no image is referenced by one. The separate `PUT`/`DELETE …/logo|signature` endpoints still exist for API
-  compatibility; the editor no longer uses them.
+  yet, so no image is referenced by one. The separate `PUT`/`DELETE …/logo` endpoints still exist for API compatibility;
+  the editor no longer uses them. C8 (2026-11-30): the signature image endpoints and the staged `signature` are removed;
+  a legacy generic signature image stays stored, unused.
 - *Concurrency (unchanged, C76 still open):* a save carries the version it started from (`xmin`); a save based on an
   older version is refused (409), nothing is written, the pending edits stay, and the message explains that reloading
   shows the latest saved template and discards all unsaved changes (both languages and images). No last-write-wins.
@@ -46,7 +47,7 @@ The Admin designs the certificate at `/admin/certificate` (AD-43). The template 
   label or placeholder (owner, C37; `CertificateView`'s `data.grade === null`); the comment is at most 300 characters
   (R27 validation, C26/C29 as superseded by the owner); the QR code is still a placeholder.
 
-- API: `GET`/`PUT /api/admin/certificate-template`, plus `GET`/`PUT`/`DELETE …/logo` and `…/signature` (Admin only, Workers API).
+- API: `GET`/`PUT /api/admin/certificate-template`, plus `GET`/`PUT`/`DELETE …/logo` (Admin only, Workers API).
 - Settings schema: `backend-workers/src/domain/certificateTemplate.ts` (`CERTIFICATE_SCHEMA_VERSION = 2`). Version 1 templates (three combined fonts: `sans`, `serif`, `elegant`) are upgraded on read and on save to the same fonts.
 - Renderer used by the preview: `frontend/src/features/admin/certificate/CertificateView.tsx` (A4 at 96 dpi: 1123 × 794 px landscape, 794 × 1123 px portrait; content scaled down to fit the page if needed).
 

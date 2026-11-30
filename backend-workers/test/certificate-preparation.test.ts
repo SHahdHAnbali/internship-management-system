@@ -491,6 +491,9 @@ describe('database protections', () => {
         'template_settings',
         'verification_code',
         'visibility',
+        // C8: the signatory and signature version, empty while Preparing.
+        'signatory_hr_id',
+        'signature_id',
       ].sort(),
     );
     const issuance = Object.entries(audit.rows[0]!.values).filter(

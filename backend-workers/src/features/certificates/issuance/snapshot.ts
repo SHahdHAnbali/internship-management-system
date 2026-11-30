@@ -1,10 +1,12 @@
-import type { Queryable } from '../../../db';
+import type { AuditActor, Queryable } from '../../../db';
 import {
   DEFAULT_CERTIFICATE_SETTINGS,
+  signatureConflict,
   validateCertificateSettings,
   type CertificateSettings,
 } from '../../../domain/certificateTemplate';
 import { EVALUATION_COMMENT_MAX_LENGTH } from '../../../domain/evaluation';
+import { CURRENT_RESPONSIBLE_HR_ID } from '../../training/responsibleHr';
 import { readCertificateSources } from '../eligibility';
 import type { CertificateGrade, CertificateImage, CertificateSnapshot } from '../pdf/snapshot';
 import { sha256Hex } from '../pdf/storage';
@@ -30,8 +32,16 @@ import { isVerificationCode, verificationModules } from './verification';
  * - `template.logo_missing`: the template asks for an uploaded logo that is not there.
  * - `source.not_ready`: not eligible or incomplete now (the stored metadata is never trusted alone).
  * - `verification.missing`: no verification code yet (assigned by the claim, before the first PDF).
- * The HR signature (C8) is deferred: the snapshot carries none, and the issuance stays disabled until the owner decides
- * (see `ISSUANCE_OPEN_DECISIONS`): an empty signature is never treated as approved.
+ * - `signature.no_responsible_hr`: no current responsible HR holding the HR role (C8, C55: nobody signs instead).
+ * - `signature.missing`: that HR has uploaded no signature (C8: never a default, never another HR's).
+ * - `signature.unavailable`: a correction's historical signature version cannot be read (fail closed, never replaced).
+ * - `template.signature_conflict`: a legacy design whose (formerly hidden) signature shares its place with the QR code;
+ *   the signature is always printed now, and neither is moved silently: the Admin chooses another place first.
+ *
+ * C8 (owner approval 2026-11-30): an issuance prints the signature of the training's current responsible HR (the
+ * AD-64 rule, HR role now), their latest immutable version; the signatory and the version are bound into the
+ * fingerprint and recorded by `ims_issue_certificate`. A correction (C35) prints the certificate's **historical**
+ * signatory and version, never the current HR's or the latest upload.
  */
 export type SnapshotBlock =
   | 'source.not_ready'
@@ -39,7 +49,11 @@ export type SnapshotBlock =
   | 'transfer.start_date_undecided'
   | 'comment.over_limit'
   | 'template.logo_missing'
-  | 'verification.missing';
+  | 'verification.missing'
+  | 'signature.no_responsible_hr'
+  | 'signature.missing'
+  | 'signature.unavailable'
+  | 'template.signature_conflict';
 
 export interface IssuanceSnapshot {
   snapshot: CertificateSnapshot;
@@ -48,6 +62,10 @@ export interface IssuanceSnapshot {
   finalAssignmentId: string;
   /** SHA-256 (hex) of the uploaded logo the PDF shows, or null. */
   templateLogoSha256: string | null;
+  /** C8: the HR user whose signature the PDF shows, and the exact immutable version (and its SHA-256). */
+  signatoryHrId: string;
+  signatureId: string;
+  signatureSha256: string;
 }
 
 export type SnapshotResult = { ok: true; value: IssuanceSnapshot } | { ok: false; block: SnapshotBlock };
@@ -67,6 +85,9 @@ export interface StoredDesign {
   settings: CertificateSettings;
   language: 'ar' | 'en';
   templateLogoSha256: string | null;
+  /** C8: the certificate's historical signatory and signature version (fixed at issuance). */
+  signatoryHrId: string;
+  signatureId: string;
 }
 
 export async function buildIssuanceSnapshot(
@@ -91,6 +112,7 @@ export async function buildIssuanceSnapshot(
   const settings = design
     ? validateCertificateSettings({ ...design.settings, language: design.language })
     : template.settings;
+  if (signatureConflict(settings)) return { ok: false, block: 'template.signature_conflict' };
   let logo: CertificateImage | null = null;
   if (settings.logo.source === 'uploaded') {
     if (!template.logo) return { ok: false, block: design ? 'template.logo_changed' : 'template.logo_missing' };
@@ -98,6 +120,12 @@ export async function buildIssuanceSnapshot(
   }
   const templateLogoSha256 = logo ? await sha256Hex(logo.bytes) : null;
   if (design && templateLogoSha256 !== design.templateLogoSha256) return { ok: false, block: 'template.logo_changed' };
+
+  // C8: the signature version (historical for a correction; the current responsible HR's latest for an issuance).
+  const signed = design
+    ? await readSignature(q, design.signatureId, design.signatoryHrId)
+    : await currentSignature(q, certificate.applicationId);
+  if ('block' in signed) return { ok: false, block: signed.block };
 
   const snapshot: CertificateSnapshot = {
     certificateId: certificate.id,
@@ -119,7 +147,9 @@ export async function buildIssuanceSnapshot(
       mentorComment: comment,
     },
     logo,
-    signature: null,
+    // C8 / D1: the snapshot carries the version (fingerprinted by its hash), not its bytes: those are read through the
+    // issuance role just before rendering (`withSignatureImage`). Empty here, so a PDF is never rendered without them.
+    signature: { contentType: signed.contentType, bytes: new Uint8Array() },
     verification: { modules: verificationModules(certificate.verificationCode) },
   };
   const fingerprint = await sha256Hex(
@@ -133,12 +163,23 @@ export async function buildIssuanceSnapshot(
         settings: snapshot.settings,
         data: snapshot.data,
         templateLogoSha256,
+        signatoryHrId: signed.signatoryHrId,
+        signatureId: signed.signatureId,
+        signatureSha256: signed.sha256,
       }),
     ),
   );
   return {
     ok: true,
-    value: { snapshot, fingerprint, finalAssignmentId: sources.finalAssignmentId, templateLogoSha256 },
+    value: {
+      snapshot,
+      fingerprint,
+      finalAssignmentId: sources.finalAssignmentId,
+      templateLogoSha256,
+      signatoryHrId: signed.signatoryHrId,
+      signatureId: signed.signatureId,
+      signatureSha256: signed.sha256,
+    },
   };
 }
 
@@ -167,6 +208,84 @@ export async function readCorrections(q: Queryable, certificateId: string): Prom
     [certificateId],
   );
   return rows[0]!;
+}
+
+interface SignatureVersion {
+  signatoryHrId: string;
+  signatureId: string;
+  contentType: CertificateImage['contentType'];
+  sha256: string;
+}
+
+/** The version's metadata only (D1: no application role reads signature bytes from the table). */
+interface SignatureRow {
+  id: string;
+  employee_id: string;
+  content_type: CertificateImage['contentType'];
+  sha256: string;
+}
+
+const versionOf = (row: SignatureRow): SignatureVersion => ({
+  signatoryHrId: row.employee_id,
+  signatureId: row.id,
+  contentType: row.content_type,
+  sha256: row.sha256,
+});
+
+/** An issuance: the current responsible HR (HR role now, AD-64) and their latest signature version. */
+async function currentSignature(
+  q: Queryable,
+  applicationId: string,
+): Promise<SignatureVersion | { block: SnapshotBlock }> {
+  const { rows: hr } = await q.query<{ id: string }>(
+    `SELECT e.id FROM training_applications a JOIN employees e ON e.id = ${CURRENT_RESPONSIBLE_HR_ID}
+      WHERE a.id = $1 AND a.status = 'Accepted' AND e.role = 'HR'`,
+    [applicationId],
+  );
+  if (!hr[0]) return { block: 'signature.no_responsible_hr' };
+  const { rows } = await q.query<SignatureRow>(
+    `SELECT id, employee_id, content_type, sha256 FROM hr_signatures
+      WHERE employee_id = $1 ORDER BY uploaded_at DESC, id DESC LIMIT 1`,
+    [hr[0].id],
+  );
+  return rows[0] ? versionOf(rows[0]) : { block: 'signature.missing' };
+}
+
+/** A correction: exactly the historical version of the historical signatory; unreadable means blocked, never replaced. */
+async function readSignature(
+  q: Queryable,
+  signatureId: string,
+  signatoryHrId: string,
+): Promise<SignatureVersion | { block: SnapshotBlock }> {
+  const { rows } = await q.query<SignatureRow>(
+    'SELECT id, employee_id, content_type, sha256 FROM hr_signatures WHERE id = $1 AND employee_id = $2',
+    [signatureId, signatoryHrId],
+  );
+  return rows[0] ? versionOf(rows[0]) : { block: 'signature.unavailable' };
+}
+
+/**
+ * C8 / D1: the snapshot with the signature bytes of its exact version, read through the issuance role
+ * (`ims_certificate_signature_image`, which returns them only for this certificate's active claim or authorized
+ * correction) and checked against the fingerprinted hash. Null: not available now (a newer version, another
+ * responsible HR, no active claim, or altered bytes): the PDF is not rendered (stale; a later run tries again).
+ */
+export async function withSignatureImage(
+  issuerDb: { transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> },
+  certificateId: string,
+  value: IssuanceSnapshot,
+): Promise<CertificateSnapshot | null> {
+  const { rows } = await issuerDb.transaction({ type: 'System', id: null }, (tx) =>
+    tx.query<{ image: Uint8Array; content_type: CertificateImage['contentType']; sha256: string }>(
+      'SELECT image, content_type, sha256 FROM ims_certificate_signature_image($1, $2)',
+      [certificateId, value.signatureId],
+    ),
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const bytes = new Uint8Array(row.image);
+  if (row.sha256 !== value.signatureSha256 || (await sha256Hex(bytes)) !== value.signatureSha256) return null;
+  return { ...value.snapshot, signature: { contentType: row.content_type, bytes } };
 }
 
 async function readTemplate(q: Queryable): Promise<{ settings: CertificateSettings; logo: CertificateImage | null }> {

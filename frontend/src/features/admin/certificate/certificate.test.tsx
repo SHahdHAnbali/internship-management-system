@@ -830,12 +830,7 @@ describe('CertificateTemplatePage', () => {
   const pngBase64 = 'iVBORw0KGgo=';
 
   it('stages image uploads and removals until Save changes, and refuses files that are too large or of another type', async () => {
-    const saved = {
-      ...seed(),
-      isDefault: false,
-      version: '5',
-      signature: { contentType: 'image/webp' },
-    };
+    const saved = { ...seed(), isDefault: false, version: '5' };
     const { fetchMock } = api(saved);
     page();
     const user = userEvent.setup({ applyAccept: false });
@@ -856,11 +851,6 @@ describe('CertificateTemplatePage', () => {
     );
     const logo = within(certificate()).getAllByRole('presentation')[0] as HTMLImageElement;
     expect(logo.src).toMatch(/^data:image\/png;base64,/); // the staged image, shown before saving
-    await user.click(summary('admin.certificate.sections.signature'));
-    const signature = screen.getByText('admin.certificate.sections.signature').closest('details')!;
-    await user.click(
-      within(signature).getByRole('button', { name: 'admin.certificate.removeImage' }),
-    );
     expect(screen.getByText('admin.certificate.unsaved')).toBeInTheDocument();
     expect(puts(fetchMock)).toHaveLength(0); // nothing sent yet: no upload, no removal
 
@@ -869,12 +859,28 @@ describe('CertificateTemplatePage', () => {
     const [url, init] = puts(fetchMock)[0]!;
     expect(url).toBe('/api/admin/certificate-template');
     const sent = JSON.parse(String(init!.body));
-    expect(sent.images).toEqual({
-      logo: { contentType: 'image/png', data: pngBase64 },
-      signature: null,
-    });
+    expect(sent.images).toEqual({ logo: { contentType: 'image/png', data: pngBase64 } }); // C8: never a signature
     expect(sent.settings.logo.source).toBe('uploaded');
     expect(fetchMock.mock.calls.some((c) => /\/(logo|signature)$/.test(String(c[0])))).toBe(false);
+  });
+
+  it('C8: the signature section sets only size and place; no switch to hide it, no image to upload; a neutral placeholder', async () => {
+    api({ ...seed(), isDefault: false, version: '5' });
+    page();
+    const user = userEvent.setup();
+    await screen.findByLabelText('admin.certificate.upload.logo');
+    await user.click(summary('admin.certificate.sections.signature'));
+    const section = screen.getByText('admin.certificate.sections.signature').closest('details')!;
+    expect(within(section).queryByRole('switch')).toBeNull();
+    expect(
+      within(section).queryByRole('button', { name: 'admin.certificate.removeImage' }),
+    ).toBeNull();
+    expect(within(section).queryByLabelText(/admin\.certificate\.upload/)).toBeNull();
+    expect(within(section).getByText('admin.certificate.hints.signature')).toBeInTheDocument();
+    expect(within(section).getAllByRole('radio').length).toBeGreaterThanOrEqual(6); // size and place
+    // The preview always shows the signature place, as a placeholder (never an image).
+    const placeholder = certificate().querySelector('[data-signature-placeholder]');
+    expect(placeholder?.textContent).toMatch(/توقيع الموارد البشرية|HR Signature/);
   });
 
   it('cancel and a failed save never change the saved images', async () => {

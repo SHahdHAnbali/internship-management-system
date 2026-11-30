@@ -27,6 +27,8 @@ import { resetCertificateAssetCache } from '../src/features/certificates/pdf/htm
 import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
 import { prepareCertificate } from '../src/features/certificates/preparation';
 import { signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
+import { latestSignatureId, putSignature, signatoryFor, signaturePng, uploadSignature } from './signature-fixtures';
+import { HR_SIGNATURE_IMPLEMENTED } from '../src/features/certificates/activation';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
 
@@ -155,16 +157,21 @@ interface Training {
   assignmentId: string;
   mentorId: string;
   traineeId: string;
+  /** The responsible HR (who accepted the application): C8 signatory. */
+  hr: { client: TestClient; user: { id: string } };
 }
 
 /** An eligible training (EndedEarly today) with its synthetic people; its evaluation comes from `submitted`. */
-async function training(values: { name?: string; university?: string; mentor?: string; field?: string } = {}) {
+async function training(
+  values: { name?: string; university?: string; mentor?: string; field?: string; signature?: boolean } = {},
+) {
   const hr = await signInStaff(api, 'HR');
   const mentor = await signInStaff(api, 'Employee');
   const trainee = await signInTrainee(api);
   const field = await newField(admin.client);
   const applicationId = await submitApplication(trainee.client, field.id, values.name ?? 'سارة أحمد (تجريبي)');
   expect((await hr.client.post(`/api/hr/applications/${applicationId}/accept`)).status).toBe(200);
+  if (values.signature !== false) await uploadSignature(hr.client); // C8: the responsible HR's own signature
   const assignmentId = await seedAssignment(
     applicationId,
     mentor.user.id,
@@ -187,7 +194,7 @@ async function training(values: { name?: string; university?: string; mentor?: s
     values.university ?? 'جامعة تجريبية',
   ]);
   if (values.field) await ownerWrite('UPDATE fields SET name = $2 WHERE id = $1', [field.id, values.field]);
-  return { applicationId, assignmentId, mentorId: mentor.user.id, traineeId: trainee.user.id } satisfies Training;
+  return { applicationId, assignmentId, mentorId: mentor.user.id, traineeId: trainee.user.id, hr } satisfies Training;
 }
 
 /** The submitted final evaluation (seeded as the owner; `scores` frozen on inactive criteria; [] = comment-only). */
@@ -226,6 +233,8 @@ async function submitted(t: Training, scores: number[], comment = COMMENT_AR) {
 
 interface CertificateRow {
   id: string;
+  signatory_hr_id: string | null;
+  signature_id: string | null;
   status: string;
   eligible: boolean;
   verification_code: string | null;
@@ -568,7 +577,7 @@ describe('repeated and concurrent processing', () => {
     const call = (attemptId: string) =>
       asIssuer((q) =>
         q.query<{ outcome: string }>(
-          'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now()) AS outcome',
+          'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, $7, now(), $8, $9) AS outcome',
           [
             issued.id,
             attemptId,
@@ -577,6 +586,8 @@ describe('repeated and concurrent processing', () => {
             t.assignmentId,
             issued.pdf_sha256,
             issued.pdf_size_bytes,
+            issued.signatory_hr_id,
+            issued.signature_id,
           ],
         ),
       ).then((r) => r.rows[0]!.outcome);
@@ -697,9 +708,12 @@ describe('failures leave the certificate Preparing and every object known', () =
   it('the issuance transaction fails after the PDF is stored: rolled back, the orphan is recorded, a retry issues', async () => {
     const { t, record } = await ready();
     const real = new Database(isolated.issuerUrl);
-    // The issuance (as ims_issuer): everything runs, the function included, then the commit fails (rolled back).
+    // The issuance (as ims_issuer): everything runs, the function included, then the commit fails (rolled back). The
+    // first issuer transaction (reading the signature version before rendering, C8 / D1) is left to succeed.
+    let issuerTransactions = 0;
     const issuerDb = {
       transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> {
+        if (++issuerTransactions === 1) return real.transaction(actor, work);
         return real.transaction(actor, async (tx) => {
           await work(tx);
           throw new Error('connection lost before commit');
@@ -747,7 +761,9 @@ describe('failures leave the certificate Preparing and every object known', () =
       ['Unreferenced', 'lease.expired'],
       ['Issued', null],
     ]);
-    expect(await objectsOf(record.id)).toHaveLength(2);
+    // C8 / D1: the unreachable issuer is met when the signature version is read, before rendering: no Browser Run
+    // request and no orphan object for the first run; only the issued PDF is stored.
+    expect(await objectsOf(record.id)).toHaveLength(1);
     expect((await certificate(t.applicationId)).status).toBe('Valid');
   });
 });
@@ -1014,8 +1030,9 @@ describe('database protections (ims_app and the schema owner)', () => {
       );
     });
     const settings = JSON.stringify({ ...design('classic', 'landscape', 'ar') });
-    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'f'.repeat(64), 4096];
-    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now())';
+    const sig = await signatoryFor(t.applicationId, isolated.ownerUrl);
+    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'f'.repeat(64), 4096, ...sig];
+    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10)';
     for (const actor of ['System', 'Staff', '']) {
       expect(await attempt(isolated.appUrl, call, args, actor)).toBe('42501'); // permission denied for function
     }
@@ -1034,7 +1051,7 @@ describe('database protections (ims_app and the schema owner)', () => {
     // Even if EXECUTE were granted to ims_app by mistake, the function refuses every session that is not ims_issuer.
     await owner((c) =>
       c.query(
-        'GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz) TO ims_app',
+        'GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz, uuid, uuid) TO ims_app',
       ),
     );
     try {
@@ -1042,7 +1059,7 @@ describe('database protections (ims_app and the schema owner)', () => {
     } finally {
       await owner((c) =>
         c.query(
-          'REVOKE EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz) FROM ims_app',
+          'REVOKE EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz, uuid, uuid) FROM ims_app',
         ),
       );
     }
@@ -1066,8 +1083,9 @@ describe('database protections (ims_app and the schema owner)', () => {
       );
     });
     const settings = JSON.stringify(design('classic', 'landscape', 'ar'));
-    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now()) AS o';
-    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'a'.repeat(64), 4096];
+    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10) AS o';
+    const sig = await signatoryFor(t.applicationId, isolated.ownerUrl);
+    const args = [record.id, attemptId, 'ar', settings, null, t.assignmentId, 'a'.repeat(64), 4096, ...sig];
     for (const actor of ['Staff', 'Trainee', 'Anonymous', '']) {
       expect(await attempt(isolated.issuerUrl, call, args, actor)).toBe('42501 certificates_issued_by_system');
     }
@@ -1081,9 +1099,9 @@ describe('database protections (ims_app and the schema owner)', () => {
     );
     // Another training's assignment, or an earlier (not the current final) assignment: not ready.
     const other = await training();
-    expect(await outcome([record.id, attemptId, 'ar', settings, null, other.assignmentId, 'a'.repeat(64), 4096])).toBe(
-      'not_ready',
-    );
+    expect(
+      await outcome([record.id, attemptId, 'ar', settings, null, other.assignmentId, 'a'.repeat(64), 4096, ...sig]),
+    ).toBe('not_ready');
     const earlier = await seedAssignment(
       t.applicationId,
       t.mentorId,
@@ -1094,7 +1112,7 @@ describe('database protections (ims_app and the schema owner)', () => {
     );
     // Made the earlier one (it was seeded last); the training's final assignment stays t.assignmentId.
     await ownerWrite("UPDATE assignments SET created_at = created_at - interval '1 day' WHERE id = $1", [earlier]);
-    expect(await outcome([record.id, attemptId, 'ar', settings, null, earlier, 'a'.repeat(64), 4096])).toBe(
+    expect(await outcome([record.id, attemptId, 'ar', settings, null, earlier, 'a'.repeat(64), 4096, ...sig])).toBe(
       'not_ready',
     );
     // The issuer role cannot create a claim, a code or a certificate, nor write a status directly.
@@ -1130,8 +1148,9 @@ describe('database protections (ims_app and the schema owner)', () => {
         [attemptId, record.id, key],
       );
     });
+    const sig = await signatoryFor(t.applicationId, isolated.ownerUrl);
     const outcome = await asIssuer((q) =>
-      q.query<{ o: string }>('SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now()) AS o', [
+      q.query<{ o: string }>('SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10) AS o', [
         record.id,
         attemptId,
         'ar',
@@ -1140,6 +1159,7 @@ describe('database protections (ims_app and the schema owner)', () => {
         t.assignmentId,
         'b'.repeat(64),
         4096,
+        ...sig,
       ]),
     ).then((r) => r.rows[0]!.o);
     expect(outcome).toBe('issued');
@@ -1760,7 +1780,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     }, isolated.appUrl);
     const issue = await attempt(
       isolated.issuerUrl,
-      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, 2048, now())',
+      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, 2048, now(), $7, $8)',
       [
         before.id,
         attemptId,
@@ -1768,6 +1788,8 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
         JSON.stringify(before.template_settings),
         before.final_assignment_id,
         'a'.repeat(64),
+        before.signatory_hr_id,
+        before.signature_id,
       ],
     );
     expect(issue).toBe('23001 certificates_valid_immutable');
@@ -1781,5 +1803,378 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect((await certificate(t.applicationId)).status).toBe('Invalid');
     clock += ISSUANCE_LEASE_MS;
     expect((await correct()).outcome).toBe('reactivated');
+  });
+
+  // C8 (owner approval 2026-11-30): the responsible HR's own signature, fixed at issuance, historical forever.
+  const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+  const fresh = (client: TestClient) => {
+    const next = api.client();
+    for (const [k, v] of client.cookies) next.cookies.set(k, v);
+    return next;
+  };
+  const sign = async (client: TestClient, bytes: Uint8Array) =>
+    expect((await putSignature(fresh(client), bytes)).status).toBe(200);
+
+  it('C8: no signature, no issuance; then the latest version of the responsible HR is printed and recorded', async () => {
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    const t = await training({ signature: false });
+    await submitted(t, [5]);
+    const b = browser();
+    expect(await run({ browser: b })).toMatchObject({ outcome: 'idle', blocked: { 'signature.missing': 1 } });
+    expect(b.calls).toEqual([]);
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    const v1 = signaturePng(200, 70, 11);
+    await sign(t.hr.client, v1);
+    const v2 = signaturePng(220, 70, 12);
+    await sign(t.hr.client, v2); // the latest version is the one printed
+    expect(await run({ browser: b })).toMatchObject({ outcome: 'issued' });
+    expect(b.calls[0]!.html).toContain(base64(v2));
+    expect(b.calls[0]!.html).not.toContain(base64(v1));
+    const issued = await certificate(t.applicationId);
+    expect(issued.signatory_hr_id).toBe(t.hr.user.id);
+    expect(issued.signature_id).toBe(await latestSignatureId(t.hr.user.id, isolated.ownerUrl));
+  });
+
+  it('C8: without a current responsible HR (role lost) nobody signs: blocked, never another signature', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    await ownerWrite("UPDATE employees SET role = 'Employee' WHERE id = $1", [t.hr.user.id]);
+    expect(await run()).toMatchObject({ outcome: 'idle', blocked: { 'signature.no_responsible_hr': 1 } });
+    await ownerWrite("UPDATE employees SET role = 'HR' WHERE id = $1", [t.hr.user.id]);
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('C8: a new signature or a new responsible HR while rendering makes that PDF stale; the retry prints the right one', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const replaced = signaturePng(180, 60, 21);
+    const stale = await run({
+      browser: browser(async (request) => {
+        await sign(t.hr.client, replaced); // a new version committed while rendering
+        return new Response(pdf(request.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+          headers: { 'content-type': 'application/pdf' },
+        });
+      }),
+    });
+    expect(stale).toMatchObject({ outcome: 'not_issued', reason: 'source.stale', retryable: true });
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain(base64(replaced));
+
+    const u = await training();
+    await submitted(u, [5]);
+    const next = await signInStaff(api, 'HR');
+    const nextSignature = signaturePng(160, 50, 22);
+    await sign(next.client, nextSignature);
+    const moved = await run({
+      browser: browser(async (request) => {
+        const r = await admin.client.put(`/api/admin/accepted-trainees/${u.applicationId}/responsible-hr`, {
+          hrId: next.user.id,
+        });
+        expect(r.status).toBeLessThan(300);
+        return new Response(pdf(request.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+          headers: { 'content-type': 'application/pdf' },
+        });
+      }),
+    });
+    expect(moved).toMatchObject({ outcome: 'not_issued', reason: 'source.stale' });
+    const c = browser();
+    expect((await run({ browser: c })).outcome).toBe('issued');
+    expect(c.calls[0]!.html).toContain(base64(nextSignature));
+    expect((await certificate(u.applicationId)).signatory_hr_id).toBe(next.user.id);
+  });
+
+  it('C8 historical: a later version and a new responsible HR never replace the issued signatory; the corrected PDF keeps it', async () => {
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    const t = await training({ signature: false });
+    await submitted(t, [4, 4]);
+    const v1 = signaturePng(210, 70, 31);
+    await sign(t.hr.client, v1);
+    expect((await run()).outcome).toBe('issued');
+    const before = await certificate(t.applicationId);
+    const v1Id = before.signature_id;
+    expect(before.signatory_hr_id).toBe(t.hr.user.id);
+    // HR A uploads version 2; responsibility moves to HR B (with a signature of their own).
+    const v2 = signaturePng(230, 70, 32);
+    await sign(t.hr.client, v2);
+    const hrB = await signInStaff(api, 'HR');
+    const hrBSignature = signaturePng(190, 60, 33);
+    await sign(hrB.client, hrBSignature);
+    expect(
+      (await admin.client.put(`/api/admin/accepted-trainees/${t.applicationId}/responsible-hr`, { hrId: hrB.user.id }))
+        .status,
+    ).toBeLessThan(300);
+    // HR B (now responsible) revokes and asks for a correction; the correction prints HR A's version 1.
+    expect(
+      await asHr(hrB.user.id, 'SELECT ims_revoke_certificate($1, $2, $3, now()) AS o', [
+        before.id,
+        hrB.user.id,
+        'Synthetic',
+      ]),
+    ).toBe('revoked');
+    expect(
+      await asHr(hrB.user.id, 'SELECT ims_request_certificate_correction($1, $2, now()) AS o', [
+        before.id,
+        hrB.user.id,
+      ]),
+    ).toBe('requested');
+    const b = browser();
+    expect((await correct({ browser: b })).outcome).toBe('reactivated');
+    const html = b.calls[0]!.html;
+    expect(html).toContain(base64(v1));
+    expect(html).not.toContain(base64(v2));
+    expect(html).not.toContain(base64(hrBSignature));
+    const after = await certificate(t.applicationId);
+    expect(after).toMatchObject({ status: 'Valid', signatory_hr_id: t.hr.user.id, signature_id: v1Id });
+    expect(after.verification_code).toBe(before.verification_code);
+    expect(after.pdf_storage_key).not.toBe(before.pdf_storage_key);
+    expect(await bucket.head(before.pdf_storage_key!)).not.toBeNull(); // the earlier PDF stays stored (C36)
+    // The issued signatory and version can never be changed, also by the owner.
+    expect(
+      await attempt(isolated.ownerUrl, 'UPDATE certificates SET signature_id = NULL WHERE id = $1', [before.id]),
+    ).toMatch(/^23/);
+  });
+
+  it('C8 in the database: only the current responsible HR, with their latest version, can be recorded', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const attemptId = crypto.randomUUID();
+    await asWorker(async (q) => {
+      await q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]);
+      await q.query(
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES ($1, $2, $3, 'Pending', now())`,
+        [attemptId, record.id, `${CERTIFICATE_PDF_PREFIX}${record.id}/${crypto.randomUUID()}.pdf`],
+      );
+    });
+    const settings = JSON.stringify(design('classic', 'landscape', 'ar'));
+    const call = 'SELECT ims_issue_certificate($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10) AS o';
+    const outcome = (hrId: string | null, signatureId: string | null) =>
+      asIssuer((q) =>
+        q.query<{ o: string }>(call, [
+          record.id,
+          attemptId,
+          'ar',
+          settings,
+          null,
+          t.assignmentId,
+          'c'.repeat(64),
+          4096,
+          hrId,
+          signatureId,
+        ]),
+      ).then((r) => r.rows[0]!.o);
+    const old = await latestSignatureId(t.hr.user.id, isolated.ownerUrl);
+    await sign(t.hr.client, signaturePng(140, 40, 41));
+    const latest = await latestSignatureId(t.hr.user.id, isolated.ownerUrl);
+    const other = await signInStaff(api, 'HR');
+    await sign(other.client, signaturePng(140, 40, 42));
+    const otherSignature = await latestSignatureId(other.user.id, isolated.ownerUrl);
+    expect(
+      await attempt(isolated.issuerUrl, call, [
+        record.id,
+        attemptId,
+        'ar',
+        settings,
+        null,
+        t.assignmentId,
+        'c'.repeat(64),
+        4096,
+        null,
+        latest,
+      ]),
+    ).toBe('23001 certificates_issuance_values');
+    expect(await outcome(t.hr.user.id, old)).toBe('signature_invalid'); // an older version
+    expect(await outcome(t.hr.user.id, otherSignature)).toBe('signature_invalid'); // another HR's version
+    expect(await outcome(other.user.id, otherSignature)).toBe('signatory_invalid'); // not the responsible HR
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    expect(await outcome(t.hr.user.id, latest)).toBe('issued');
+    expect(await certificate(t.applicationId)).toMatchObject({ signatory_hr_id: t.hr.user.id, signature_id: latest });
+  });
+
+  it('C8 legacy template: a stored hidden signature never prints an unsigned certificate; a legacy QR clash blocks', async () => {
+    // Written as an earlier editor stored it (the API refuses `visible: false` now).
+    const legacy = {
+      ...design('modern', 'portrait', 'en'),
+      signature: { visible: false, size: 'small', position: 'end' },
+    };
+    legacy.qrCode.position = 'start';
+    await ownerWrite(
+      `INSERT INTO certificate_templates (id, settings, updated_at) VALUES (1, $1, now())
+       ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()`,
+      [JSON.stringify(legacy)],
+    );
+    const t = await training({ signature: false });
+    await submitted(t, [5]);
+    const own = signaturePng(170, 60, 51);
+    await sign(t.hr.client, own);
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain(base64(own)); // printed despite the legacy `visible: false`
+    expect(b.calls[0]!.html).not.toContain('data-signature-placeholder');
+    const issued = await certificate(t.applicationId);
+    expect((issued.template_settings as unknown as { signature: unknown }).signature).toEqual({
+      size: 'small',
+      position: 'end',
+    }); // the design recorded on the certificate has no hidden signature
+    // The stored template itself is not rewritten.
+    const { rows } = await owner((c) =>
+      c.query<{ v: string }>(
+        "SELECT settings -> 'signature' ->> 'visible' AS v FROM certificate_templates WHERE id = 1",
+      ),
+    );
+    expect(rows[0]!.v).toBe('false');
+
+    // A legacy template whose hidden signature shared the QR code's place: blocked, nothing moved silently.
+    legacy.signature.position = 'start';
+    await ownerWrite('UPDATE certificate_templates SET settings = $1 WHERE id = 1', [JSON.stringify(legacy)]);
+    const u = await training();
+    await submitted(u, [5]);
+    const c = browser();
+    expect(await run({ browser: c })).toMatchObject({ outcome: 'idle', blocked: { 'template.signature_conflict': 1 } });
+    expect(c.calls).toEqual([]);
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    expect((await run()).outcome).toBe('issued');
+  });
+
+  it('C8: a generic template signature image is never printed: only the HR version bound to the certificate', async () => {
+    const generic = signaturePng(300, 90, 61);
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    await ownerWrite(
+      "UPDATE certificate_templates SET signature_image = $1, signature_content_type = 'image/png' WHERE id = 1",
+      [Buffer.from(generic)],
+    );
+    const t = await training({ signature: false });
+    await submitted(t, [5]);
+    const own = signaturePng(150, 50, 62);
+    await sign(t.hr.client, own);
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain(base64(own));
+    expect(b.calls[0]!.html).not.toContain(base64(generic));
+  });
+
+  it('D1: the issuance role reads only the exact version an active claim needs, and nothing after issuance', async () => {
+    const t = await training({ signature: false });
+    await submitted(t, [5]);
+    const v1 = signaturePng(150, 50, 81);
+    await sign(t.hr.client, v1);
+    const v1Id = await latestSignatureId(t.hr.user.id, isolated.ownerUrl);
+    const record = await certificate(t.applicationId);
+    const image = (signatureId: string) =>
+      asIssuer((q) =>
+        q.query<{ image: Uint8Array }>('SELECT image FROM ims_certificate_signature_image($1, $2)', [
+          record.id,
+          signatureId,
+        ]),
+      ).then((r) => r.rows.map((x) => new Uint8Array(x.image)));
+    expect(await image(v1Id)).toEqual([]); // no active claim yet
+    await asWorker(async (q) => {
+      await q.query('UPDATE certificates SET verification_code = $2 WHERE id = $1', [record.id, newVerificationCode()]);
+      await q.query(
+        `INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at)
+         VALUES ($1, $2, $3, 'Pending', now())`,
+        [crypto.randomUUID(), record.id, `${CERTIFICATE_PDF_PREFIX}${record.id}/${crypto.randomUUID()}.pdf`],
+      );
+    });
+    expect(await image(v1Id)).toEqual([v1]); // the claimed certificate's responsible HR, latest version
+    const other = await signInStaff(api, 'HR');
+    await sign(other.client, signaturePng(150, 50, 82));
+    expect(await image(await latestSignatureId(other.user.id, isolated.ownerUrl))).toEqual([]); // another HR's
+    const v2 = signaturePng(150, 50, 83);
+    await sign(t.hr.client, v2);
+    expect(await image(v1Id)).toEqual([]); // no longer the latest
+    expect(await image(await latestSignatureId(t.hr.user.id, isolated.ownerUrl))).toEqual([v2]);
+    // Through the pipeline (the hand-made claim released by the lease): issued with v2, then nothing is readable.
+    clock += ISSUANCE_LEASE_MS;
+    expect((await run()).outcome).toBe('issued');
+    expect(await image((await certificate(t.applicationId)).signature_id!)).toEqual([]);
+  });
+
+  it('failure classification: an unreadable or replaced signature version is Failed (nothing written), never Unreferenced', async () => {
+    const real = new Database(isolated.issuerUrl);
+    try {
+      // 1. The issuance role cannot read the version (a database error): no Browser Run, no object; Failed.
+      const t = await training();
+      await submitted(t, [5]);
+      const record = await certificate(t.applicationId);
+      const b = browser();
+      let reads = 0;
+      const failingRead = {
+        transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> {
+          if (++reads === 1) return Promise.reject(new Error('issuer unreachable'));
+          return real.transaction(actor, work);
+        },
+      };
+      expect(await run({ browser: b, issuerDb: failingRead })).toMatchObject({
+        outcome: 'not_issued',
+        reason: 'issuance.failed',
+        retryable: true,
+      });
+      expect(b.calls).toEqual([]);
+      expect(await objectsOf(record.id)).toEqual([]);
+      expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([['Failed', 'issuance.failed']]);
+      // Retry: issued, one object only.
+      expect((await run()).outcome).toBe('issued');
+      expect(await objectsOf(record.id)).toHaveLength(1);
+
+      // 2. A new version uploaded between the claim and the read: the claimed version is refused, Failed source.stale.
+      const u = await training();
+      await submitted(u, [5]);
+      const recordU = await certificate(u.applicationId);
+      const replaced = signaturePng(140, 45, 91);
+      const replacing = {
+        async transaction<T>(actor: AuditActor, work: (tx: Queryable) => Promise<T>): Promise<T> {
+          if (++reads === 3) await sign(u.hr.client, replaced);
+          return real.transaction(actor, work);
+        },
+      };
+      reads = 2;
+      const c = browser();
+      expect(await run({ browser: c, issuerDb: replacing })).toMatchObject({
+        outcome: 'not_issued',
+        reason: 'source.stale',
+        retryable: true,
+      });
+      expect(c.calls).toEqual([]);
+      expect((await attempts(recordU.id)).map((a) => [a.status, a.reason])).toEqual([['Failed', 'source.stale']]);
+      const d = browser();
+      expect((await run({ browser: d })).outcome).toBe('issued');
+      expect(d.calls[0]!.html).toContain(base64(replaced)); // the retry prints the new version
+      expect(await objectsOf(recordU.id)).toHaveLength(1); // no duplicate, no orphan
+    } finally {
+      await real.close();
+    }
+    // A failure after the upload is still Unreferenced (an object exists): covered by the R2 and stale tests above.
+  });
+
+  it('historical compatibility: a JPEG version stored before D2 is still read and printed as stored', async () => {
+    const t = await training({ signature: false });
+    await submitted(t, [5]);
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x28, 0x00, 0x78, 0x01, 0x01, 0x11, 0x00, 0xff, 0xda, 0x00, 0x08,
+      0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x12, 0x34, 0x56, 0xff, 0xd9,
+    ]);
+    // Written as an earlier upload stored it (the guard refuses a new JPEG now; replica mode skips it for this seed).
+    await owner(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO hr_signatures (id, employee_id, image, content_type, sha256, size_bytes, width, height, uploaded_at)
+         VALUES (gen_random_uuid(), $1, $2, 'image/jpeg', encode(sha256($2), 'hex'), $3, 120, 40, now())`,
+        [t.hr.user.id, Buffer.from(jpeg), jpeg.length],
+      );
+      await c.query('COMMIT');
+    });
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain(`data:image/jpeg;base64,${base64(jpeg)}`);
+  });
+
+  it('C8 is still a closed gate: HR_SIGNATURE_IMPLEMENTED stays false and the decisions still list hrSignature', () => {
+    expect(HR_SIGNATURE_IMPLEMENTED).toBe(false);
+    expect(ISSUANCE_OPEN_DECISIONS).toContain('hrSignature');
+    expect(CORRECTION_OPEN_DECISIONS).toEqual(['hrSignature', 'reactivationEmail']);
   });
 });

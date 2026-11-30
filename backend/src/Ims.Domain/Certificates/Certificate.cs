@@ -86,6 +86,15 @@ public sealed class Certificate : Entity
 
     public int? PdfSizeBytes { get; private set; }
 
+    /// <summary>
+    /// C8 and C41: the HR user whose signature the certificate carries, fixed at issuance (the responsible HR then).
+    /// Never changed afterwards, also when responsibility moves or the HR uploads a new signature. Null while Preparing.
+    /// </summary>
+    public Guid? SignatoryHrId { get; private set; }
+
+    /// <summary>The exact immutable signature version printed at issuance (and reused by a correction). Null while Preparing.</summary>
+    public Guid? SignatureId { get; private set; }
+
     public DateTimeOffset? IssuedAt { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }

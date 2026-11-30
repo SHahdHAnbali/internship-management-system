@@ -207,6 +207,7 @@ describe('no direct issuance (Phase 2C, issue 1; Phase 2F: only through ims_issu
       'ims_certificate_notify_reactivated',
       'ims_certificate_notify_ready',
       'ims_certificate_responsible_hr',
+      'ims_certificate_signature_image', // C8 / D1: reads a signature version, never a status
       'ims_issue_certificate',
       'ims_reactivate_certificate',
       'ims_reactivate_certificate_with_pdf',
