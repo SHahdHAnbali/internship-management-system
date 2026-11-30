@@ -27,6 +27,7 @@ import { auditLogRoutes } from './features/admin/auditLogRoutes';
 import { adminRoutes } from './features/admin/routes';
 import { certificateTemplateRoutes } from './features/admin/certificateTemplate';
 import { certificateAccessRoutes, certificateNoStore } from './features/certificates/access';
+import { certificateManagementRoutes } from './features/certificates/management';
 import { authRoutes, isSecure } from './features/auth/routes';
 import { evaluationRoutes } from './features/evaluation/routes';
 import { notificationRoutes } from './features/notifications/routes';
@@ -64,6 +65,7 @@ export const routes: Route[] = [
   ...fileRoutes,
   ...notificationRoutes,
   ...certificateAccessRoutes,
+  ...certificateManagementRoutes,
 ];
 
 /**

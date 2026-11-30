@@ -176,6 +176,7 @@ describe('audit log viewer: what it returns', () => {
       'evaluation_reminder_attempts',
       'certificates',
       'certificate_pdf_attempts',
+      'certificate_corrections',
     ]);
     expect([...ADMIN_VISIBLE_AUDIT_TABLES]).toEqual(
       AUDITED_TABLES.filter((t) => !(ADMIN_EXCLUDED_AUDIT_TABLES as readonly string[]).includes(t)),

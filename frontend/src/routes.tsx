@@ -166,6 +166,14 @@ export const routes: RouteObject[] = [
                 Component: () => <m.EvaluationsPage base="/hr/evaluations" />,
               })),
           },
+          // Certificates Phase 2H: revocation, correction request and reactivation by the current responsible HR.
+          {
+            path: 'certificates',
+            lazy: () =>
+              import('./features/hr/CertificatesPage').then((m) => ({
+                Component: m.CertificatesPage,
+              })),
+          },
           {
             path: 'evaluations/:applicationId',
             lazy: () =>

@@ -484,7 +484,7 @@ namespace Ims.Infrastructure.Persistence.Migrations
 
                     b.ToTable("certificates", null, t =>
                         {
-                            t.HasCheckConstraint("ck_certificates_issuance", "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status = 'Valid' AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL)");
+                            t.HasCheckConstraint("ck_certificates_issuance", "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status IN ('Valid', 'Invalid') AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_certificates_language", "language IN ('ar', 'en')");
 
@@ -496,7 +496,7 @@ namespace Ims.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_certificates_pdf_storage_key", "pdf_storage_key ~ ('^certificates/' || id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pdf$')");
 
-                            t.HasCheckConstraint("ck_certificates_status", "status IN ('Preparing', 'Valid')");
+                            t.HasCheckConstraint("ck_certificates_status", "status IN ('Preparing', 'Valid', 'Invalid')");
 
                             t.HasCheckConstraint("ck_certificates_template_logo_sha256", "template_logo_sha256 ~ '^[0-9a-f]{64}$'");
 
@@ -505,6 +505,158 @@ namespace Ims.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_certificates_verification_code", "verification_code ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'");
 
                             t.HasCheckConstraint("ck_certificates_visibility", "visibility IN ('Private', 'Public')");
+                        });
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateCorrection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("AgreedHours")
+                        .HasColumnType("integer")
+                        .HasColumnName("agreed_hours");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("certificate_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateOnly?>("EndDate")
+                        .HasColumnType("date")
+                        .HasColumnName("end_date");
+
+                    b.Property<string>("FieldName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("field_name");
+
+                    b.Property<string>("FinalMentorName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("final_mentor_name");
+
+                    b.Property<Guid>("HrId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("hr_id");
+
+                    b.PrimitiveCollection<string[]>("ResetFields")
+                        .HasColumnType("text[]")
+                        .HasColumnName("reset_fields");
+
+                    b.Property<long>("Sequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("sequence");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Sequence"));
+
+                    b.Property<DateOnly?>("StartDate")
+                        .HasColumnType("date")
+                        .HasColumnName("start_date");
+
+                    b.Property<string>("TraineeName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("trainee_name");
+
+                    b.Property<string>("University")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("university");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_certificate_corrections");
+
+                    b.HasIndex("HrId")
+                        .HasDatabaseName("ix_certificate_corrections_hr_id");
+
+                    b.HasIndex("CertificateId", "CreatedAt")
+                        .HasDatabaseName("ix_certificate_corrections_certificate_id_created_at");
+
+                    b.HasIndex("CertificateId", "Sequence")
+                        .HasDatabaseName("ix_certificate_corrections_certificate_id_sequence");
+
+                    b.ToTable("certificate_corrections", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_certificate_corrections_any", "(reset_fields IS NULL AND num_nonnulls(trainee_name, university, field_name, start_date, end_date, agreed_hours, final_mentor_name) > 0) OR (reset_fields IS NOT NULL AND cardinality(reset_fields) > 0 AND num_nonnulls(trainee_name, university, field_name, start_date, end_date, agreed_hours, final_mentor_name) = 0)");
+
+                            t.HasCheckConstraint("ck_certificate_corrections_dates", "start_date IS NULL OR end_date IS NULL OR start_date <= end_date");
+
+                            t.HasCheckConstraint("ck_certificate_corrections_hours", "agreed_hours IS NULL OR agreed_hours > 0");
+
+                            t.HasCheckConstraint("ck_certificate_corrections_reset_fields", "reset_fields <@ ARRAY['traineeName', 'university', 'field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName']::text[]");
+
+                            t.HasCheckConstraint("ck_certificate_corrections_text", "(trainee_name IS NULL OR (trainee_name = btrim(trainee_name) AND trainee_name <> '')) AND (university IS NULL OR (university = btrim(university) AND university <> '')) AND (field_name IS NULL OR (field_name = btrim(field_name) AND field_name <> '')) AND (final_mentor_name IS NULL OR (final_mentor_name = btrim(final_mentor_name) AND final_mentor_name <> ''))");
+                        });
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateLifecycleEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("certificate_id");
+
+                    b.Property<Guid>("HrId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("hr_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("PdfStorageKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("pdf_storage_key");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("reason");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_certificate_lifecycle_events");
+
+                    b.HasIndex("HrId")
+                        .HasDatabaseName("ix_certificate_lifecycle_events_hr_id");
+
+                    b.HasIndex("CertificateId", "OccurredAt")
+                        .HasDatabaseName("ix_certificate_lifecycle_events_certificate_id_occurred_at");
+
+                    b.ToTable("certificate_lifecycle_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_certificate_lifecycle_events_kind", "kind IN ('Revoked', 'CorrectionRequested', 'Reactivated')");
+
+                            t.HasCheckConstraint("ck_certificate_lifecycle_events_pdf", "(kind = 'Reactivated') = (pdf_storage_key IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_certificate_lifecycle_events_reason", "(kind = 'Revoked') = (reason IS NOT NULL AND btrim(reason) <> '')");
                         });
                 });
 
@@ -2008,6 +2160,40 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasForeignKey("FinalAssignmentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_certificates_assignments_final_assignment_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateCorrection", b =>
+                {
+                    b.HasOne("Ims.Domain.Certificates.Certificate", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_corrections_certificates_certificate_id");
+
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("HrId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_corrections_employees_hr_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateLifecycleEvent", b =>
+                {
+                    b.HasOne("Ims.Domain.Certificates.Certificate", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_lifecycle_events_certificates_certificate_id");
+
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("HrId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_lifecycle_events_employees_hr_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Certificates.CertificatePdfAttempt", b =>

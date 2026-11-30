@@ -46,3 +46,9 @@ GRANT INSERT ON audit_logs TO ims_issuer;
 -- The only way to Valid.
 GRANT EXECUTE ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid, text, integer, timestamptz)
     TO ims_issuer;
+-- Certificates Phase 2H: completing a correction (a new PDF for an Invalid certificate whose current responsible HR
+-- requested it) through ims_reactivate_certificate_with_pdf only; never revocation or the HR functions.
+GRANT SELECT ON certificate_lifecycle_events TO ims_issuer;
+GRANT EXECUTE ON FUNCTION ims_reactivate_certificate_with_pdf(uuid, uuid, text, integer, timestamptz) TO ims_issuer;
+-- Phase 2H.1 (C80): the saved corrections are read to render and re-check the corrected PDF; never written.
+GRANT SELECT ON certificate_corrections TO ims_issuer;

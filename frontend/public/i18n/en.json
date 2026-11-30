@@ -348,7 +348,8 @@
         "responsible_hr_changes": "Responsible HR appointments",
         "assignment_transfers": "Training transfers",
         "transfer_decisions": "Transfer decisions",
-        "pending_reminders": "Pending-request reminders"
+        "pending_reminders": "Pending-request reminders",
+        "certificate_lifecycle_events": "Certificate management"
       },
       "unknownUser": "Unknown user",
       "traineeWithoutName": "Trainee (name not entered yet)",
@@ -528,6 +529,15 @@
         "pending_reminders": {
           "created": "A pending-request reminder to HR was attempted",
           "updated": "The result of a pending-request reminder was recorded"
+        },
+        "certificateLifecycle": {
+          "revoked": "A certificate was revoked by its responsible HR",
+          "correctionRequested": "The correction of a revoked certificate was requested by its responsible HR",
+          "reactivated": "A certificate was reactivated"
+        },
+        "certificate_lifecycle_events": {
+          "created": "A certificate management event was recorded",
+          "updated": "A certificate management event was changed"
         }
       }
     }
@@ -694,7 +704,9 @@
       "viewPdf": "View certificate (PDF)",
       "verificationPage": "Verification page",
       "changed": "Certificate visibility updated.",
-      "changeFailed": "The certificate visibility could not be changed."
+      "changeFailed": "The certificate visibility could not be changed.",
+      "stateInvalid": "Invalid",
+      "invalidHint": "This certificate was revoked: it cannot be viewed or downloaded now, and its public page shows Invalid."
     }
   },
   "employee": {
@@ -761,7 +773,8 @@
       "mentorRequests": "Mentor requests",
       "trainings": "Trainings",
       "reports": "Reports",
-      "evaluations": "Evaluations"
+      "evaluations": "Evaluations",
+      "certificates": "Certificates"
     },
     "applications": {
       "title": "Training applications",
@@ -968,6 +981,65 @@
         "dates": "Enter the start and planned end dates.",
         "period": "The planned end date must be on or after the start date."
       }
+    },
+    "certificates": {
+      "title": "Certificates",
+      "description": "Certificates of the trainings you are currently responsible for. You manage them without opening their content.",
+      "empty": "No issued certificate for the trainings you are responsible for.",
+      "issuedAt": "Issued on",
+      "status": "Status",
+      "statuses": {
+        "Valid": "Valid",
+        "Invalid": "Invalid"
+      },
+      "correctionRequested": "Correction requested: a new PDF will be prepared from the current records.",
+      "revoke": "Revoke",
+      "reactivate": "Reactivate",
+      "reactivationUnavailable": "Reactivation is not available yet.",
+      "revokeTitle": "Revoke certificate",
+      "revokeExplain": "The certificate of {{name}} becomes Invalid at once: it can no longer be downloaded, and its public page shows Invalid. Its PDF is kept.",
+      "reason": "Reason for revocation",
+      "messages": {
+        "revoked": "The certificate was revoked.",
+        "correctionRequested": "The correction was requested.",
+        "reactivated": "The certificate was reactivated.",
+        "correctionSaved": "The correction was saved. The certificate stays Invalid until it is reactivated.",
+        "correctionRemoved": "The correction was removed: the official value will be used."
+      },
+      "errors": {
+        "failed": "The action could not be completed.",
+        "reactivationDisabled": "Reactivation is not available yet.",
+        "reason": {
+          "required": "Enter the reason for revocation.",
+          "tooLong": "The reason can be at most {{max}} characters."
+        },
+        "correction": {
+          "hours": "Enter a whole number of hours greater than zero.",
+          "period": "The start date cannot be after the end date."
+        },
+        "removePeriod": "The correction cannot be removed: the printed start date would be after the end date."
+      },
+      "correct": "Correct",
+      "correctTitle": "Correct certificate",
+      "correctExplain": "Enter only the printed values to replace on the certificate of {{name}}. They change this certificate only, never the training, the profile or the evaluation records. The grade and the mentor's comment always come from the final evaluation. Current values are not shown.",
+      "correctHint": "Leave a value empty to keep it. With no value at all, the certificate is prepared again from the current records. Saving does not reactivate the certificate: a corrected PDF is prepared when it is reactivated.",
+      "saveCorrection": "Save correction",
+      "correctedFields": "Corrected on the certificate: {{fields}}",
+      "listSeparator": ", ",
+      "fields": {
+        "traineeName": "Trainee name",
+        "university": "University",
+        "field": "Specialization / training field",
+        "startDate": "Training start date",
+        "endDate": "Training end date",
+        "agreedHours": "Agreed training hours",
+        "finalMentorName": "Final mentor name"
+      },
+      "corrected": "Corrected",
+      "removeCorrection": "Remove correction and use official value",
+      "removeCorrectionFor": "Remove the correction of {{field}} and use the official value",
+      "removeCorrectionConfirm": "Remove the correction of {{field}}? When the certificate is reactivated, it will use the official value from the IMS records again. The other corrections stay.",
+      "removeCorrectionConfirmAction": "Remove correction"
     }
   },
   "notifications": {

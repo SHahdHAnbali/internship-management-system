@@ -61,13 +61,21 @@ async function byCode(c: Context<AppEnv>, raw: string | undefined): Promise<Cert
   return rows[0] ?? null;
 }
 
-/** The trainee's own issued certificates (never another trainee's; Preparing ones have nothing to show or switch). */
-async function ownCertificates(c: Context<AppEnv>, certificateId?: string): Promise<CertificateRow[]> {
+/**
+ * The trainee's own issued certificates (never another trainee's; Preparing ones have nothing to show or switch).
+ * `statuses`: Valid only for the PDF (C17: no download while Invalid); Valid and Invalid for the list (Phase 2H: a
+ * revoked certificate is shown as Invalid, not hidden).
+ */
+async function ownCertificates(
+  c: Context<AppEnv>,
+  certificateId?: string,
+  statuses: readonly string[] = ['Valid'],
+): Promise<CertificateRow[]> {
   const { rows } = await c.var.db.query<CertificateRow>(
     `SELECT ${COLUMNS} FROM certificates c JOIN training_applications a ON a.id = c.application_id
-      WHERE a.trainee_id = $1 AND c.status = 'Valid' AND ($2::uuid IS NULL OR c.id = $2)
+      WHERE a.trainee_id = $1 AND c.status = ANY($3::text[]) AND ($2::uuid IS NULL OR c.id = $2)
       ORDER BY c.issued_at, c.id`,
-    [c.var.user!.id, certificateId ?? null],
+    [c.var.user!.id, certificateId ?? null, statuses],
   );
   return rows;
 }
@@ -117,7 +125,7 @@ export const CERTIFICATE_NO_STORE: Readonly<Record<string, string>> = {
   Pragma: 'no-cache',
   Expires: '0',
 };
-const CERTIFICATE_PATHS = ['/api/public/certificate-verification', '/api/trainee/certificates'];
+const CERTIFICATE_PATHS = ['/api/public/certificate-verification', '/api/trainee/certificates', '/api/hr/certificates'];
 
 export function isCertificatePath(pathname: string): boolean {
   const path = routingPath(pathname);
@@ -179,13 +187,14 @@ export const certificateAccessRoutes: Route[] = [
     path: '/api/trainee/certificates',
     policy: 'Trainee',
     async handle(c) {
-      const rows = await ownCertificates(c);
+      const rows = await ownCertificates(c, undefined, ['Valid', 'Invalid']);
       return json(
         rows.map((r) => ({
           id: r.id,
           applicationId: r.application_id,
           code: r.verification_code,
           url: verificationUrl(r.verification_code!),
+          status: r.status,
           visibility: r.visibility,
           issuedAt: r.issued_at!.toISOString(),
           language: r.language,

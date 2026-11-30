@@ -51,6 +51,10 @@ public interface IAppDbContext
 
     DbSet<CertificatePdfAttempt> CertificatePdfAttempts { get; }
 
+    DbSet<CertificateLifecycleEvent> CertificateLifecycleEvents { get; }
+
+    DbSet<CertificateCorrection> CertificateCorrections { get; }
+
     DbSet<UserSession> UserSessions { get; }
 
     DbSet<TrainingApplication> TrainingApplications { get; }

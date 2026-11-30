@@ -94,13 +94,14 @@ public sealed class Certificate : Entity
 }
 
 /// <summary>
-/// Preparing (Phase 2B) and Valid (issued, Phase 2F). Invalid (revocation, C16) and the other approved operations come
-/// with their own phases.
+/// Preparing (Phase 2B), Valid (issued, Phase 2F) and Invalid (revoked by the current responsible HR, C16; Phase 2H).
+/// Valid ⇄ Invalid only through the lifecycle functions (revocation, reactivation), never by a direct write.
 /// </summary>
 public enum CertificateStatus
 {
     Preparing,
     Valid,
+    Invalid,
 }
 
 /// <summary>

@@ -14,6 +14,7 @@ export function HrArea() {
         { to: '/hr/mentor-requests', label: 'hr.nav.mentorRequests' },
         { to: '/hr/trainings', label: 'hr.nav.trainings' },
         { to: '/hr/evaluations', label: 'hr.nav.evaluations' },
+        { to: '/hr/certificates', label: 'hr.nav.certificates' },
         { to: '/hr/reports', label: 'hr.nav.reports' },
       ]}
     >

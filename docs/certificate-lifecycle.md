@@ -1,8 +1,9 @@
 # Certificate lifecycle (technical design)
 
-Status (2026-11-29): **Preparing is implemented (Phases 2B–2C, not deployed); PDF generation and storage are
-implemented but not activated (Phases 2D–2E); the issuance (Preparing → Valid) is implemented and tested locally but
-disabled (Phase 2F: migration `CertificateIssuance` local only, nothing in the deployed application calls it).**
+Status (2026-11-30): **Preparing is implemented (Phases 2B–2C, not deployed); PDF generation and storage are
+implemented but not activated (Phases 2D–2E); the issuance (Preparing → Valid) is implemented but disabled (Phase 2F);
+public verification and the trainee's visibility (Phase 2G) and revocation, correction and reactivation (Phase 2H,
+local) are implemented; nothing is deployed and no migration since `CertificatePreparation` is applied on Neon.**
 Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business rule; open points are listed at the end.
 
 ## What exists now
@@ -11,8 +12,8 @@ Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business
   (unique indexes), created `Preparing` only for an eligible training with its own submitted evaluation (guard
   `certificates_guard`), with `eligible` and `missing_items` (identifiers only; no names, grade or comment). Protected
   and audited like every table; hidden from the Admin audit viewer (AD-68 G4, C11).
-- `ck_certificates_status` allows `Preparing` and (Phase 2F) `Valid`. `ims_app` has no UPDATE on `status` or on any
-  issuance column: `Valid` is reached only through `ims_issue_certificate` (Phase 2F below), even for the schema owner.
+- `ck_certificates_status` allows `Preparing`, (Phase 2F) `Valid` and (Phase 2H) `Invalid`. `ims_app` has no UPDATE on
+  `status` or on any issuance column: each transition has its own function (below), even for the schema owner.
 - Worker (`backend-workers/src/features/certificates/`):
   - `prepareCertificate`: in the transaction of a submission or an authorized correction (C42); creates or updates.
   - `refreshCertificate`: re-reads an existing record's eligibility and readiness from the sources; never creates.
@@ -334,22 +335,97 @@ badge, the visibility switch (`role="switch"`) with what each choice means, the 
 on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
 above; the per-certificate social preview; the Admin audit entry for publication (C23).
 
-## Future revocation, correction and reactivation (C16–C19): compatibility review (Phase 2F.1; nothing implemented)
+## Phase 2H: revocation, correction and reactivation (implemented and tested locally; not deployed)
 
-What the later lifecycle needs and how the current schema relates to it. No Invalid state, revocation, correction or
-reactivation entry point exists; none is activated.
+Migration `CertificateLifecycle` (local only, **not applied on Neon**); Worker `features/certificates/management.ts`
+(HR routes) and `features/certificates/issuance/correct.ts` (completing a correction; not imported by the deployed
+application); frontend `features/hr/CertificatesPage.tsx` (`/hr/certificates`). Replaces the Phase 2F.1 compatibility
+review: each "later migration" listed there is this one.
 
-| Later need | Today | Later migration (with its own authorization and audit design) |
-|---|---|---|
-| Valid → Invalid by the responsible HR, with a mandatory reason | `ck_certificates_status` allows Preparing and Valid only; guard `certificates_valid_immutable` freezes an issued record, also for the owner (tested) | add `Invalid` to the status CHECK and to `ck_certificates_issuance` (Invalid keeps every issuance column); a revocation record table (reason, HR, time; insert-only) or columns; a SECURITY DEFINER function as the only way to Invalid, called by an HR-authorized path; replace the guard so that only that function changes the status |
-| Invalid kept on record | records are never deleted (protection triggers) | — |
-| Corrections while Invalid; a new PDF version | attempts are created only for a Preparing record (`certificate_pdf_attempts_certificate_preparing`); the certificate holds one current PDF (key, hash, size) | allow attempts for an Invalid record (with a purpose, e.g. issuance or correction); the correction function moves the current PDF columns to the new verified object; which design a corrected PDF uses is open (Deferred 2) |
-| Historical PDF versions kept privately | every key ever written is in `certificate_pdf_attempts`, resolved rows immutable, objects never deleted or overwritten (unique keys, `If-None-Match: *`); the Phase 2G routes serve only the certificate's current key, only while Valid (C17) | — |
-| Reactivation keeps the code and QR | the code is set once and immutable (guard; unique index); the QR code is derived from it only (tested) | a reactivation function Invalid → Valid |
-| Current responsible HR manages; Private content stays hidden from HR/Admin | no management path exists; the certificate tables are hidden from the Admin audit viewer | the C24 boundary for corrections (Deferred 5) |
+**States and history.** `ck_certificates_status`: Preparing, Valid, Invalid; an Invalid certificate keeps every issuance
+column (code, design, language, issuance data, current PDF). `certificate_lifecycle_events` (insert-only, protected,
+audited): `Revoked` (the HR and the mandatory reason, 1–2000 characters after trimming), `CorrectionRequested` (the HR),
+`Reactivated` (the HR who acted or asked, and the PDF made current). Every PDF ever stored stays in R2 and in
+`certificate_pdf_attempts`; a correction never overwrites one (new key, `If-None-Match: *`).
 
-No current constraint makes these transitions impossible: each is a deliberate change of a guard or CHECK in a later
-migration, as the issuance was. The guards were not relaxed in advance.
+**Who may act (C16, C41, C55, C24).** Only the training's **current responsible HR who holds the HR role now**
+(`training_applications.decided_by_id`, replaced by the latest `responsible_hr_changes` row: the AD-64 rule, in SQL as
+`ims_certificate_responsible_hr`). The routes take the HR's id from the session only (HR role: the Admin, mentors and
+trainees get 403; no id, role or owner is read from the body, query or headers; the action bodies accept no property
+but `reason`). Each operation is one SECURITY DEFINER function (fixed search path, EXECUTE for `ims_app` only, not
+PUBLIC or `ims_issuer`) that locks the certificate, its training (`FOR SHARE`, against a concurrent appointment, which
+takes `FOR NO KEY UPDATE`) and the HR's account (`FOR SHARE`, against a concurrent role change), then checks the
+responsible HR inside that transaction. A previous HR after a reassignment, another HR, and an HR who lost the HR role
+get the same 404 as an unknown certificate; with no eligible responsible HR, nobody acts. The audit actor must be the
+acting HR (audit correctness only: `ims_app` is the shared trust boundary). HR sees the training, the status and the dates,
+never the certificate's content: no PDF, preview, grade, comment, design or visibility (C24).
+
+**Revocation (C16, C17, C64).** `POST /api/hr/certificates/:id/revoke {reason}` → `ims_revoke_certificate`: Valid →
+Invalid and the `Revoked` event in one transaction; repeated or concurrent requests give one revocation. From the next
+request: no PDF for anyone (the trainee included), the public page shows Invalid (code only) for a Public certificate,
+and a Private one stays unavailable (C16). The trainee's visibility is kept and cannot be switched while Invalid; the
+trainee's list shows the certificate as Invalid.
+
+**Correction (C18, C32–C35, C80).** Two inputs, one workflow, both only while Invalid and only by the current responsible
+HR, both recorded as the Phase 2H correction request (`CorrectionRequested`) that the issuance completes:
+
+- **Certificate-only manual corrections (C80, Phase 2H.1).** `POST /api/hr/certificates/:id/corrections` with any of
+  exactly seven printed values: `traineeName` (≤ 200), `university` (≤ 200), `field` (≤ 100), `startDate`, `endDate`
+  (real calendar dates), `agreedHours` (whole number > 0), `finalMentorName` (≤ 200) — the same limits as the source
+  columns; texts kept exactly as typed (any script, mixed directions), only trimmed; any other property (grade, comment,
+  code, language, design, visibility, signatory, an HR id…) is refused with 400. `ims_save_certificate_correction`
+  (SECURITY DEFINER, `ims_app` only, the same locks and responsible-HR check as the other HR functions) stores one
+  insert-only row of `certificate_corrections` per save, with the values it sets (NULL = unchanged): the latest value of
+  each counts. The printed period must stay coherent once merged with the saved and authoritative dates. **No
+  authoritative record is ever written** (profile, application, assignments, field, R27). Saving renders nothing and
+  leaves the certificate Invalid. **Write-only (C24):** neither the original nor the saved values are ever returned; the
+  HR list names the corrected values only (`correctedFields`), and the rows are hidden from the Admin audit viewer, which
+  shows the correction request event only.
+- **Removing a correction (owner approval after Phase 2H.1).** For any value with an active correction, the current
+  responsible HR may choose «إلغاء التصحيح والرجوع للقيمة الرسمية» / "Remove correction and use official value":
+  `POST /api/hr/certificates/:id/corrections/reset {field}` → `ims_reset_certificate_correction` (same function pattern,
+  locks and checks; Invalid only). Append-only: a reset row names the value and sets none (`reset_fields`); no row is
+  ever deleted. Each value's state is its **latest operation** by the identity column `sequence` (a saved value, or a
+  reset meaning the official value), so an older saved value never becomes active again; the other corrections stay.
+  Removing nothing changes nothing (`removed: false`, no row). The printed period must stay coherent after the removal
+  (otherwise 400). Like a save, it is a correction request; it renders nothing and the certificate stays Invalid. So HR
+  either **replaces** an active correction (a new save) or **removes** it (back to the official value).
+- **Regeneration from the current records** (no value typed): `POST /api/hr/certificates/:id/correction`.
+
+The corrected PDF (`correctNextCertificate`) is built from the authoritative records with the saved overrides applied;
+the R27 verbal grade and the mentor's comment always come from the submitted evaluation; the certificate's **stored**
+design and language are used (never the current template; an uploaded logo only if still the same image, else blocked
+`template.logo_changed`). The overrides are part of the snapshot and therefore of its fingerprint: a correction saved
+while a PDF is rendered makes that PDF stale (not reactivated; the next run uses the latest values). The completion,
+`ims_reactivate_certificate_with_pdf` (`ims_issuer` only, System actor), requires the requesting HR to still be the
+current responsible HR; otherwise nothing is reactivated and the new HR decides again; the new PDF becomes current, the
+earlier one stays stored (C36). *Known limits (not decided here):* readiness and eligibility still come from the
+authoritative records only (a certificate whose authoritative value is missing stays `source.not_ready` even if a
+correction supplies it, and after a removal the missing official value is not replaced by anything; corrections never
+change eligibility); trainings with a mentor transfer stay blocked (Deferred 6).
+
+**Reactivation (C19, C65).** Without a correction: `POST /api/hr/certificates/:id/reactivate` →
+`ims_reactivate_certificate` (Invalid → Valid with the same PDF, after checking that the stored object still has its
+recorded size and R2 checksum; refused while the HR's own correction request is pending). With a correction: as above.
+Both keep the id, the code, the QR code, the design, the language and the visibility.
+
+**Disabled until decided.** Reactivation answers 503 `certificate.reactivation_disabled` unless the owner decision on the
+reactivation e-mail (C20, texts pending) is passed as a dependency (never in a deployed configuration);
+`correctNextCertificate` also needs the HR signature decision (C8). Revocation and the correction request are not
+gated (no e-mail or signature is involved), but nothing is deployed and no certificate is Valid anywhere.
+
+**Audit (C23).** The Admin audit viewer lists `certificate_lifecycle_events` by kind only ("A certificate was revoked by
+its responsible HR", "…correction requested…", "A certificate was reactivated"), with actor and time; the reason, the
+certificate, the trainee and any content are never read for the description. The certificate rows stay hidden.
+Issuance and publication events for the viewer are not built.
+
+**Tests:** `backend-workers/test/certificate-management.test.ts` (11: responsible HR only, reassignment and a racing
+reassignment, role loss, forged ids/headers, reasons, idempotent and concurrent revocation, unchanged source records,
+Invalid verification and downloads, correction requests, disabled and activated reactivation, tampered PDF, direct
+writes, function grants and hardening, audit privacy), `test/certificate-issuance.test.ts` (6 for the correction:
+disabled, original design/language with a corrected source value and a new PDF, reassignment before and during
+rendering, 429 and stale source, no issuance over Invalid), `CertificateLifecycleSchemaTests.cs`, frontend HR page and
+trainee panel tests.
 
 ## Open points (owner decisions, not decided here)
 

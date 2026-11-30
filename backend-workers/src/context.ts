@@ -25,6 +25,11 @@ export interface Dependencies {
   emailSender: (settings: Settings) => EmailSender;
   /** The per-client limiter of the trainee sign-in endpoints; returns true when the request may proceed. */
   rateLimit: (env: Bindings, key: string) => Promise<boolean>;
+  /**
+   * Certificates Phase 2H: the owner decisions that activate HR reactivation (AD-75 C20: the reactivation e-mail is
+   * required and its texts are not approved). Absent in every deployed configuration, so reactivation is refused there.
+   */
+  certificateReactivation?: { ownerDecisions: readonly string[] } | null;
 }
 
 /** Per-request state (Hono context variables). */

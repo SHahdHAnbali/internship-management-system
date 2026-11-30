@@ -91,11 +91,11 @@ export const ISSUANCE_LEASE_MS = 15 * 60_000;
 /** Browser Run Quick Actions on Workers Free: one request per 10 s, counted from the end of the previous one. */
 export const BROWSER_RUN_SPACING_MS = 10_000;
 /** Ready records examined per claim (oldest first), so a blocked record never stops the others. */
-const CANDIDATES = 25;
-const SYSTEM: AuditActor = { type: 'System', id: null };
+export const CANDIDATES = 25;
+export const SYSTEM: AuditActor = { type: 'System', id: null };
 
 /** Failures before the upload: no object was written. */
-const BEFORE_UPLOAD: ReadonlySet<string> = new Set([
+export const BEFORE_UPLOAD: ReadonlySet<string> = new Set([
   'snapshot.invalid',
   'assets.font_unavailable',
   'assets.image_unavailable',
@@ -183,8 +183,15 @@ export async function issueNextCertificate(deps: IssuanceDependencies): Promise<
   };
 }
 
-async function claim(tx: Queryable, now: Date): Promise<ClaimResult> {
-  // One claim at a time across every Worker isolate (released at commit).
+/**
+ * The rendering slot shared by the issuance and the correction (Phase 2H): one claim at a time across every Worker
+ * isolate (advisory lock, released at commit), no new rendering while one is in progress or within 10 s of the last
+ * one, and abandoned claims resolved as `lease.expired`. Returns the throttling answer, or null when a claim may follow.
+ */
+export async function reserveRenderingSlot(
+  tx: Queryable,
+  now: Date,
+): Promise<{ kind: 'throttled'; retryAfterSeconds: number } | null> {
   await tx.query("SELECT pg_advisory_xact_lock(hashtext('ims.certificate_issuance'))");
   const { rows: busy } = await tx.query<{ pending: number; last: Date | null }>(
     `SELECT (SELECT count(*)::int FROM certificate_pdf_attempts WHERE status = 'Pending' AND created_at >= $1) AS pending,
@@ -205,6 +212,12 @@ async function claim(tx: Queryable, now: Date): Promise<ClaimResult> {
       WHERE status = 'Pending' AND created_at < $2`,
     [now, new Date(now.getTime() - ISSUANCE_LEASE_MS)],
   );
+  return null;
+}
+
+async function claim(tx: Queryable, now: Date): Promise<ClaimResult> {
+  const slot = await reserveRenderingSlot(tx, now);
+  if (slot) return slot;
 
   const { ready } = await revalidatePreparing(tx, now, CANDIDATES);
   const blocked: Partial<Record<SnapshotBlock, number>> = {};
@@ -315,7 +328,7 @@ async function issue(
   }
 }
 
-async function resolveAttempt(
+export async function resolveAttempt(
   tx: Queryable,
   attemptId: string,
   status: 'Failed' | 'Unreferenced',

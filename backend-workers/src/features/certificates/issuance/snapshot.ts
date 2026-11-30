@@ -35,6 +35,7 @@ import { isVerificationCode, verificationModules } from './verification';
  */
 export type SnapshotBlock =
   | 'source.not_ready'
+  | 'template.logo_changed'
   | 'transfer.start_date_undecided'
   | 'comment.over_limit'
   | 'template.logo_missing'
@@ -57,7 +58,22 @@ export interface CertificateRef {
   verificationCode: string | null;
 }
 
-export async function buildIssuanceSnapshot(q: Queryable, certificate: CertificateRef): Promise<SnapshotResult> {
+/**
+ * Phase 2H (C35): the design a correction is rendered with: the certificate's own stored design and language, never the
+ * current template. An uploaded logo is taken from the template only if it is still the very image issued (same
+ * SHA-256); otherwise the correction is blocked (`template.logo_changed`): the original cannot be reproduced.
+ */
+export interface StoredDesign {
+  settings: CertificateSettings;
+  language: 'ar' | 'en';
+  templateLogoSha256: string | null;
+}
+
+export async function buildIssuanceSnapshot(
+  q: Queryable,
+  certificate: CertificateRef,
+  design: StoredDesign | null = null,
+): Promise<SnapshotResult> {
   const sources = await readCertificateSources(q, certificate.applicationId);
   if (!sources) return { ok: false, block: 'source.not_ready' };
   const { eligibility, readiness } = sources.assessment;
@@ -70,27 +86,34 @@ export async function buildIssuanceSnapshot(q: Queryable, certificate: Certifica
   if ([...comment.trim()].length > EVALUATION_COMMENT_MAX_LENGTH) return { ok: false, block: 'comment.over_limit' };
   if (!isVerificationCode(certificate.verificationCode)) return { ok: false, block: 'verification.missing' };
 
+  const corrections = await readCorrections(q, certificate.id);
   const template = await readTemplate(q);
+  const settings = design
+    ? validateCertificateSettings({ ...design.settings, language: design.language })
+    : template.settings;
   let logo: CertificateImage | null = null;
-  if (template.settings.logo.source === 'uploaded') {
-    if (!template.logo) return { ok: false, block: 'template.logo_missing' };
+  if (settings.logo.source === 'uploaded') {
+    if (!template.logo) return { ok: false, block: design ? 'template.logo_changed' : 'template.logo_missing' };
     logo = template.logo;
   }
   const templateLogoSha256 = logo ? await sha256Hex(logo.bytes) : null;
+  if (design && templateLogoSha256 !== design.templateLogoSha256) return { ok: false, block: 'template.logo_changed' };
 
   const snapshot: CertificateSnapshot = {
     certificateId: certificate.id,
-    // C27: the template's one language, frozen for this certificate at issuance.
-    language: template.settings.language,
-    settings: template.settings,
+    // C27: the template's one language, frozen for this certificate at issuance (a correction keeps it, C35).
+    language: settings.language,
+    settings,
+    // C80: the certificate-only corrections (if any) replace their printed values; every other value, and always the
+    // grade and the mentor's comment (R27), comes from the authoritative records, which are never changed.
     data: {
-      traineeName: f.traineeName!,
-      university: f.university!,
-      field: f.field!,
-      startDate: f.startDate!,
-      endDate: f.endDate!,
-      agreedHours: f.agreedHours!,
-      finalMentorName: f.finalMentorName!,
+      traineeName: corrections.traineeName ?? f.traineeName!,
+      university: corrections.university ?? f.university!,
+      field: corrections.field ?? f.field!,
+      startDate: corrections.startDate ?? f.startDate!,
+      endDate: corrections.endDate ?? f.endDate!,
+      agreedHours: corrections.agreedHours ?? f.agreedHours!,
+      finalMentorName: corrections.finalMentorName ?? f.finalMentorName!,
       // C37: a comment-only evaluation has no grade, and the grade item is left out of the certificate.
       grade: eligibility.commentOnly ? null : (eligibility.grade as CertificateGrade),
       mentorComment: comment,
@@ -117,6 +140,33 @@ export async function buildIssuanceSnapshot(q: Queryable, certificate: Certifica
     ok: true,
     value: { snapshot, fingerprint, finalAssignmentId: sources.finalAssignmentId, templateLogoSha256 },
   };
+}
+
+/** The printed values replaced by C80 corrections: per value, its latest operation (a saved value, or a reset to the official value). */
+export interface CertificateCorrections {
+  traineeName: string | null;
+  university: string | null;
+  field: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  agreedHours: number | null;
+  finalMentorName: string | null;
+}
+
+export async function readCorrections(q: Queryable, certificateId: string): Promise<CertificateCorrections> {
+  // Each value's latest operation by sequence: a saved value, or a reset (NULL: the official value again).
+  const latest = (field: string, column: string) =>
+    `(SELECT x.${column} FROM certificate_corrections x
+       WHERE x.certificate_id = $1 AND (x.${column} IS NOT NULL OR '${field}' = ANY (coalesce(x.reset_fields, ARRAY[]::text[])))
+       ORDER BY x.sequence DESC LIMIT 1)`;
+  const { rows } = await q.query<CertificateCorrections>(
+    `SELECT ${latest('traineeName', 'trainee_name')} AS "traineeName", ${latest('university', 'university')} AS university,
+            ${latest('field', 'field_name')} AS field, ${latest('startDate', 'start_date')}::text AS "startDate",
+            ${latest('endDate', 'end_date')}::text AS "endDate", ${latest('agreedHours', 'agreed_hours')} AS "agreedHours",
+            ${latest('finalMentorName', 'final_mentor_name')} AS "finalMentorName"`,
+    [certificateId],
+  );
+  return rows[0]!;
 }
 
 async function readTemplate(q: Queryable): Promise<{ settings: CertificateSettings; logo: CertificateImage | null }> {

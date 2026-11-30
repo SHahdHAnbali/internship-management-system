@@ -4,6 +4,7 @@ import type {
   ContactLogEntry,
   ContactMethod,
   HrApplication,
+  HrCertificate,
   HrAssignment,
   HrMentor,
   HrMentorRequest,
@@ -14,6 +15,28 @@ import type {
 
 /** HR API (`/api/hr/...`, HR role only). */
 export const hrApi = {
+  /** Certificates Phase 2H: the certificates the HR manages now, and the lifecycle actions (C16, C18, C19). */
+  certificates: () => apiRequest<HrCertificate[]>('GET', '/hr/certificates'),
+  revokeCertificate: (id: string, reason: string) =>
+    apiRequest<{ id: string; status: string }>('POST', `/hr/certificates/${id}/revoke`, { reason }),
+  requestCertificateCorrection: (id: string) =>
+    apiRequest<{ id: string; status: string }>('POST', `/hr/certificates/${id}/correction`),
+  /** C80: certificate-only corrections (write-only: the response names the corrected values, never returns them). */
+  saveCertificateCorrection: (id: string, values: Record<string, string | number>) =>
+    apiRequest<{ id: string; status: string; correctedFields: string[] }>(
+      'POST',
+      `/hr/certificates/${id}/corrections`,
+      values,
+    ),
+  /** C80 removal: the official value of one corrected value is used again (nothing is returned but the field name). */
+  resetCertificateCorrection: (id: string, field: string) =>
+    apiRequest<{ id: string; status: string; field: string; removed: boolean }>(
+      'POST',
+      `/hr/certificates/${id}/corrections/reset`,
+      { field },
+    ),
+  reactivateCertificate: (id: string) =>
+    apiRequest<{ id: string; status: string }>('POST', `/hr/certificates/${id}/reactivate`),
   applications: (status: ApplicationStatus | '') =>
     apiRequest<HrApplication[]>('GET', `/hr/applications${status ? `?status=${status}` : ''}`),
   application: (id: string) => apiRequest<HrApplication>('GET', `/hr/applications/${id}`),

@@ -54,6 +54,8 @@ export interface MyCertificate {
   applicationId: string;
   code: string;
   url: string;
+  /** Phase 2H: Invalid after a revocation (no PDF, no visibility change while Invalid). */
+  status: 'Valid' | 'Invalid';
   visibility: 'Private' | 'Public';
   issuedAt: string;
   language: 'ar' | 'en';

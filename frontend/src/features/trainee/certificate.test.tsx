@@ -27,6 +27,7 @@ const certificate = {
   applicationId: 'a1',
   code: CODE,
   url: `https://progineer-ims.pages.dev/c/${CODE}`,
+  status: 'Valid',
   visibility: 'Private',
   issuedAt: '2026-11-29T10:00:00Z',
   language: 'ar',
@@ -103,5 +104,21 @@ describe('trainee certificate', () => {
     renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], { url: '/trainee', i18n: en });
     expect(await screen.findByText('Field a1')).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalledWith('/api/trainee/certificates', expect.anything());
+  });
+
+  it('a revoked certificate shows Invalid, with no PDF link and no visibility switch (C17)', async () => {
+    mockFetch((_m, url) => {
+      if (url === '/api/trainee/applications') return [200, [application('a1', 'Accepted')]];
+      if (url === '/api/trainee/certificates')
+        return [200, [{ ...certificate, status: 'Invalid', visibility: 'Public' }]];
+      return [404];
+    });
+    renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], { url: '/trainee', i18n: en });
+    const panel = await screen.findByRole('region', { name: 'Certificate' });
+    expect(within(panel).getByText('Invalid')).toBeInTheDocument();
+    expect(within(panel).getByText(/was revoked/)).toBeInTheDocument();
+    expect(within(panel).queryByRole('switch')).toBeNull();
+    expect(within(panel).queryByRole('link', { name: /PDF/ })).toBeNull();
+    expect(within(panel).getByRole('link', { name: 'Verification page' })).toBeInTheDocument();
   });
 });

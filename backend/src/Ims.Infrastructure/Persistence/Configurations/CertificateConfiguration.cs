@@ -28,14 +28,15 @@ internal sealed class CertificateConfiguration : IEntityTypeConfiguration<Certif
             t.HasCheckConstraint(
                 "ck_certificates_pdf_storage_key",
                 "pdf_storage_key ~ ('^certificates/' || id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.pdf$')");
-            // Issued means everything about the issuance is recorded; Preparing means none of it is (the verification
-            // code may already be assigned: it is printed on the PDF before issuance). The template logo is optional.
+            // Issued (Valid, or Invalid after a revocation, Phase 2H) means everything about the issuance is recorded;
+            // Preparing means none of it is (the verification code may already be assigned: it is printed on the PDF
+            // before issuance). The template logo is optional.
             t.HasCheckConstraint(
                 "ck_certificates_issuance",
                 "(status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL" +
                 " AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL" +
                 " AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL)" +
-                " OR (status = 'Valid' AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL" +
+                " OR (status IN ('Valid', 'Invalid') AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL" +
                 " AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL" +
                 " AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL" +
                 " AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL)");

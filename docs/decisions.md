@@ -267,9 +267,12 @@ Phase 2D (committed, not deployed) adds the PDF rendering and private R2 storage
 or Cron; no PDF is generated in the app, no certificate is issued); see certificate-lifecycle.md. Phase 2F (committed `77bc9fb`, **not deployed**; migration `CertificateIssuance` local only)
 implements the issuance Preparing → Valid with private PDF storage, verification, idempotency and stale-data checks,
 disabled until the HR signature (C8) and the certificate-ready e-mail (C9) are decided; Phase 2F.1 (in the same commit) adds C79's 128-bit verification codes and moves the issuance privilege to the separate role `ims_issuer`;
-Phase 2G (local, **not committed, not deployed**; migration `CertificateVisibility` local only) adds the public
+Phase 2G (committed `b5da759`, **not deployed**; migration `CertificateVisibility` local only) adds the public
 verification `/c/:code`, the trainee's Private ⇄ Public switch and PDF access (C10–C13, C38, C50, C59, C63–C65); Invalid
-is handled by the public contract but no certificate can be Invalid yet; trainings with a mentor
+is handled by the public contract; Phase 2H (local, **not committed, not deployed**; migration `CertificateLifecycle`
+local only) adds revocation by the current responsible HR with its reason, the correction request (a new PDF from the
+authoritative records, original design and language, completed by the issuance role) and reactivation, the latter
+disabled until C20 (and C8 for a corrected PDF) are decided; trainings with a mentor
 transfer (Deferred 6) and stored comments over 300 characters (Deferred 11) are blocked from issuance, not decided.
 Every other decision below is still not built.
 
@@ -471,6 +474,29 @@ These three decisions supplement C25 and C26 without changing C1–C26.
   introduced):** an already submitted evaluation whose comment is longer than 300 characters can be corrected only
   with a comment of at most 300, because every correction resends and checks the whole comment. The production
   database was not inspected (no authorized access); the owner reports no saved comments.
+
+**Certificate lifecycle decisions (owner, as stated in the Certificates Phase 2H authorization, 2026-11-30)**
+
+Recorded as given; the implementation is described in [certificate-lifecycle.md](certificate-lifecycle.md) (Phase 2H).
+
+- **C32** Certificate corrections never alter the original training or evaluation records.
+- **C33–C34** The certificate's grade stays the authoritative grade of the submitted R27 evaluation; it is never
+  overridden manually.
+- **C35** Corrections keep the certificate's original design and language.
+- **C36** Historical PDF versions stay stored privately.
+- **C41** The certificate's signatory is fixed at issuance; management authority follows the currently responsible HR.
+- **C55** Without a currently responsible HR, nobody (the Admin included) performs HR certificate-management actions.
+- **C80** *(owner, approved for Phase 2H.1)* The current responsible HR may manually correct, as **certificate-only
+  overrides** and only while the certificate is Invalid, exactly these printed values: the trainee's name, the
+  university, the specialization / training field, the printed actual start date, the printed end date, the printed
+  agreed hours and the printed final mentor's name. Never the grade (always the submitted R27 evaluation's), the
+  mentor's comment, the verification code or QR, the certificate's identity, language or original design, its PDF
+  history, its visibility or the HR signatory; and never an authoritative record (training, application, profile,
+  assignment, R27). *Implemented (local, not committed):* see certificate-lifecycle.md, Phase 2H. Answers the field part
+  of Deferred 5; HR still cannot preview a Private certificate's content (C24): corrections are write-only.
+  *Removal (owner approval after Phase 2H.1):* for each value with an active correction, the current responsible HR may
+  «إلغاء التصحيح والرجوع للقيمة الرسمية» (remove the correction and use the official value): append-only (history kept,
+  the latest operation per value counts), Invalid only, nothing rendered or reactivated.
 
 **Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
 

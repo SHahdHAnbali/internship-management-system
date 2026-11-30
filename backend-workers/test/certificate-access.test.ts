@@ -275,6 +275,7 @@ describe('public verification and PDF (API)', () => {
         applicationId: a.applicationId,
         code: a.code,
         url: `https://progineer-ims.pages.dev/c/${a.code}`,
+        status: 'Valid',
         visibility: 'Private',
         issuedAt: expect.any(String),
         language: 'ar',
@@ -403,7 +404,7 @@ describe('Preparing certificates and the inactive Invalid state', () => {
     expect(await (await t.trainee.client.get('/api/trainee/certificates')).json()).toHaveLength(1);
   });
 
-  it('no certificate can be Invalid yet (a later, separately authorized phase): the state is refused, even for the owner', async () => {
+  it('Invalid exists since Phase 2H, but only through the revocation function: a direct write is refused, even for the owner', async () => {
     const b = await issued();
     expect(await attempt(isolated.ownerUrl, "UPDATE certificates SET status = 'Invalid' WHERE id = $1", [b.id])).toBe(
       '23001 certificates_valid_immutable',
@@ -413,7 +414,8 @@ describe('Preparing certificates and the inactive Invalid state', () => {
         "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'ck_certificates_status'",
       ),
     );
-    expect(rows[0]!.def).not.toContain('Invalid');
+    expect(rows[0]!.def).toContain('Invalid');
+    expect((await record(b.id))['status']).toBe('Valid');
   });
 });
 
@@ -729,7 +731,7 @@ describe('final security review: caching and logs', () => {
 });
 
 describe('final security review: function privileges', () => {
-  it('beyond what PUBLIC may run, ims_app runs only the visibility switch and ims_issuer only the issuance', async () => {
+  it('beyond what PUBLIC may run: ims_app the trainee switch and the HR lifecycle; ims_issuer issuance and correction', async () => {
     const { rows } = await owner((c) =>
       c.query<{ role: string; functions: string[] | null }>(
         `SELECT r.role, (SELECT array_agg(p.proname::text ORDER BY p.proname) FROM pg_proc p
@@ -741,8 +743,18 @@ describe('final security review: function privileges', () => {
       ),
     );
     expect(rows).toEqual([
-      { role: 'ims_app', functions: ['ims_set_certificate_visibility'] },
-      { role: 'ims_issuer', functions: ['ims_issue_certificate'] },
+      {
+        role: 'ims_app',
+        functions: [
+          'ims_reactivate_certificate',
+          'ims_request_certificate_correction',
+          'ims_reset_certificate_correction',
+          'ims_revoke_certificate',
+          'ims_save_certificate_correction',
+          'ims_set_certificate_visibility',
+        ],
+      },
+      { role: 'ims_issuer', functions: ['ims_issue_certificate', 'ims_reactivate_certificate_with_pdf'] },
     ]);
   });
 });

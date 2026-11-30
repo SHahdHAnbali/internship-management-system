@@ -22,6 +22,7 @@ import {
 } from '../src/features/certificates/issuance/verification';
 import type { CertificateAssetSource } from '../src/features/certificates/pdf/assets';
 import type { BrowserRunBinding, CertificatePdfRequest } from '../src/features/certificates/pdf/browserRun';
+import { CORRECTION_OPEN_DECISIONS, correctNextCertificate } from '../src/features/certificates/issuance/correct';
 import { resetCertificateAssetCache } from '../src/features/certificates/pdf/html';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
 import { prepareCertificate } from '../src/features/certificates/preparation';
@@ -1322,19 +1323,31 @@ describe('database protections (ims_app and the schema owner)', () => {
 });
 
 describe('future revocation, correction and reactivation: compatible, not implemented', () => {
-  it('no Invalid state and no revocation, correction or reactivation function exist; an issued certificate is frozen', async () => {
+  it('Phase 2H: Invalid only through the lifecycle functions; no direct change of an issued certificate', async () => {
     const t = await training();
     await submitted(t, [5]);
     expect((await run()).outcome).toBe('issued');
     const issued = await certificate(t.applicationId);
     const { rows: functions } = await owner((c) =>
       c.query<{ proname: string }>(
-        "SELECT proname FROM pg_proc WHERE proname ~ '(revoke|reactivat|correct|invalid)' AND proname ILIKE '%certificate%'",
+        `SELECT proname FROM pg_proc WHERE proname ~ '(revoke|reactivat|correct|invalid)' AND proname ILIKE '%certificate%'
+          ORDER BY proname`,
       ),
     );
-    expect(functions).toEqual([]);
-    // Valid → Invalid needs its own later migration (state, reason record, function, guard); refused today, also for the
-    // owner, and no other change of an issued certificate is possible.
+    // Phase 2H added the lifecycle functions (tested in certificate-management.test.ts and below).
+    expect(functions.map((f) => f.proname)).toEqual([
+      'ims_certificate_corrected_date',
+      'ims_certificate_correction_requester',
+      'ims_certificate_corrections_guard',
+      'ims_reactivate_certificate',
+      'ims_reactivate_certificate_with_pdf',
+      'ims_request_certificate_correction',
+      'ims_reset_certificate_correction',
+      'ims_revoke_certificate',
+      'ims_save_certificate_correction',
+    ]);
+    // Valid → Invalid only through ims_revoke_certificate: a direct write is refused, also for the owner, and no
+    // other change of an issued certificate is possible.
     for (const sql of [
       "UPDATE certificates SET status = 'Invalid' WHERE id = $1",
       "UPDATE certificates SET status = 'Preparing' WHERE id = $1",
@@ -1394,5 +1407,376 @@ describe('privacy', () => {
     }
     const page = JSON.stringify(await (await admin.client.get(AUDIT_URL)).json());
     expect(page).not.toMatch(/certificate_pdf_attempts|"table":"certificates"/);
+  });
+});
+
+describe('correction with a new PDF (Phase 2H; implemented, disabled unless activated)', () => {
+  const ACTIVE = { ownerDecisions: [...CORRECTION_OPEN_DECISIONS] };
+  async function correct(overrides: Record<string, unknown> = {}) {
+    const d = deps();
+    try {
+      return await correctNextCertificate({ ...d, activation: ACTIVE, ...overrides } as never);
+    } finally {
+      await d.close();
+    }
+  }
+  const responsibleHr = (applicationId: string) =>
+    owner((c) =>
+      c.query<{ id: string }>('SELECT decided_by_id AS id FROM training_applications WHERE id = $1', [applicationId]),
+    ).then((r) => r.rows[0]!.id);
+  /** As ims_app with the HR as audit actor: what the HR routes do after the session check. */
+  const asHr = (hrId: string, sql: string, params: unknown[]) =>
+    withDb(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', 'Staff', true), set_config('ims.actor_id', $1, true)", [hrId]);
+      const { rows } = await c.query<{ o: string }>(sql, params);
+      await c.query('COMMIT');
+      return rows[0]!.o;
+    }, isolated.appUrl);
+  /** An issued certificate, revoked by its responsible HR, with a correction requested. */
+  async function revokedForCorrection(values: Parameters<typeof training>[0] = {}) {
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    const t = await training(values);
+    await submitted(t, [4, 4]); // Very Good
+    expect((await run()).outcome).toBe('issued');
+    const before = await certificate(t.applicationId);
+    const hr = await responsibleHr(t.applicationId);
+    expect(
+      await asHr(hr, 'SELECT ims_revoke_certificate($1, $2, $3, now()) AS o', [before.id, hr, 'Synthetic error']),
+    ).toBe('revoked');
+    expect(await asHr(hr, 'SELECT ims_request_certificate_correction($1, $2, now()) AS o', [before.id, hr])).toBe(
+      'requested',
+    );
+    return { t, before, hr };
+  }
+  const events = (id: string) =>
+    owner((c) =>
+      c.query<{ kind: string; pdf_storage_key: string | null }>(
+        'SELECT kind, pdf_storage_key FROM certificate_lifecycle_events WHERE certificate_id = $1 ORDER BY occurred_at, id',
+        [id],
+      ),
+    ).then((r) => r.rows);
+
+  it('refuses to run until the HR signature (C8) and the reactivation e-mail (C20) are decided', async () => {
+    const { t } = await revokedForCorrection();
+    const b = browser();
+    for (const activation of [null, { ownerDecisions: ['hrSignature'] }]) {
+      expect(await correct({ activation, browser: b })).toMatchObject({ outcome: 'disabled' });
+    }
+    expect(CORRECTION_OPEN_DECISIONS).toEqual(['hrSignature', 'reactivationEmail']);
+    expect(b.calls).toEqual([]);
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    // Completed now with the decisions passed, so later tests start clean.
+    expect((await correct()).outcome).toBe('reactivated');
+  });
+
+  it('a corrected source value, the original design and language, a new PDF; the earlier PDF stays stored', async () => {
+    const { t, before, hr } = await revokedForCorrection();
+    // The source record is fixed (not by certificate management), and the template changes meanwhile.
+    await ownerWrite('UPDATE trainees SET full_name = $2 WHERE id = $1', [t.traineeId, 'Corrected Name (synthetic)']);
+    await saveTemplate(design('elegant', 'portrait', 'en'));
+    const b = browser();
+    expect(await correct({ browser: b })).toEqual({ outcome: 'reactivated', certificateId: before.id });
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+
+    const html = b.calls[0]!.html;
+    expect(html).toContain('Corrected Name (synthetic)');
+    expect(html).toContain('lang="ar"'); // the original language (C35), not the current template's
+    expect(b.calls[0]!.pdfOptions.landscape).toBe(true); // the original design (classic landscape)
+    expect(html).toContain('جيد جدًا'); // the R27 grade, re-read (Very Good), never typed in
+    expect(decodePageQr(html)).toBe(`${VERIFICATION_URL_BASE}${before.verification_code}`); // same code and QR
+
+    const after = await certificate(t.applicationId);
+    expect(after).toMatchObject({
+      id: before.id,
+      status: 'Valid',
+      verification_code: before.verification_code,
+      language: before.language,
+      visibility: before.visibility,
+      final_assignment_id: before.final_assignment_id,
+      issued_at: before.issued_at,
+    });
+    expect(after.template_settings).toEqual(before.template_settings);
+    expect(after.pdf_storage_key).not.toBe(before.pdf_storage_key);
+    expect(await bucket.head(before.pdf_storage_key!)).not.toBeNull(); // C36: the earlier version is kept
+    const head = (await bucket.head(after.pdf_storage_key!))!;
+    expect(head.size).toBe(after.pdf_size_bytes);
+    expect((await attempts(before.id)).map((a) => a.status)).toEqual(['Issued', 'Issued']);
+    expect(await events(before.id)).toEqual([
+      { kind: 'Revoked', pdf_storage_key: null },
+      { kind: 'CorrectionRequested', pdf_storage_key: null },
+      { kind: 'Reactivated', pdf_storage_key: after.pdf_storage_key },
+    ]);
+    expect(hr).toBeTruthy();
+  });
+
+  it('the HR who asked is no longer responsible: nothing is rendered or reactivated until the new HR decides', async () => {
+    const { t, before } = await revokedForCorrection();
+    const next = await signInStaff(api, 'HR');
+    expect(
+      (await admin.client.put(`/api/admin/accepted-trainees/${t.applicationId}/responsible-hr`, { hrId: next.user.id }))
+        .status,
+    ).toBeLessThan(300);
+    const b = browser();
+    expect(await correct({ browser: b })).toEqual({ outcome: 'idle', blocked: {} });
+    expect(b.calls).toEqual([]);
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    // The new responsible HR asks again; then it is completed.
+    expect(
+      await asHr(next.user.id, 'SELECT ims_request_certificate_correction($1, $2, now()) AS o', [
+        before.id,
+        next.user.id,
+      ]),
+    ).toBe('requested');
+    expect((await correct()).outcome).toBe('reactivated');
+  });
+
+  it('the responsibility changes while rendering: the completion refuses (C41, C55); the object is kept', async () => {
+    const { t, before } = await revokedForCorrection();
+    const next = await signInStaff(api, 'HR');
+    const b = browser(async (options) => {
+      expect(
+        (
+          await admin.client.put(`/api/admin/accepted-trainees/${t.applicationId}/responsible-hr`, {
+            hrId: next.user.id,
+          })
+        ).status,
+      ).toBeLessThan(300);
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    expect(await correct({ browser: b })).toMatchObject({ outcome: 'not_reactivated', reason: 'issuance.refused' });
+    const after = await certificate(t.applicationId);
+    expect(after).toMatchObject({ status: 'Invalid', pdf_storage_key: before.pdf_storage_key });
+    const [, refused] = await attempts(before.id);
+    expect(refused).toMatchObject({ status: 'Unreferenced', reason: 'issuance.refused' });
+    expect(await bucket.head(refused!.storage_key)).not.toBeNull();
+    expect(
+      await asHr(next.user.id, 'SELECT ims_request_certificate_correction($1, $2, now()) AS o', [
+        before.id,
+        next.user.id,
+      ]),
+    ).toBe('requested');
+    expect((await correct()).outcome).toBe('reactivated');
+  });
+
+  it('Browser Run 429 and a source changed while rendering: not reactivated, Invalid kept; a later run completes', async () => {
+    const { t, before } = await revokedForCorrection();
+    expect(
+      await correct({ browser: browser(() => new Response('{}', { status: 429, headers: { 'retry-after': '11' } })) }),
+    ).toMatchObject({
+      outcome: 'not_reactivated',
+      reason: 'browser.rate_limited',
+      retryable: true,
+    });
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    const stale = browser(async (options) => {
+      await ownerWrite('UPDATE trainees SET full_name = $2 WHERE id = $1', [t.traineeId, 'Changed While Rendering']);
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    expect(await correct({ browser: stale })).toMatchObject({ outcome: 'not_reactivated', reason: 'source.stale' });
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    expect((await correct()).outcome).toBe('reactivated');
+    expect((await attempts(before.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Issued', null],
+      ['Failed', 'browser.rate_limited'],
+      ['Unreferenced', 'source.stale'],
+      ['Issued', null],
+    ]);
+  });
+
+  const saveCorrection = (
+    hr: string,
+    id: string,
+    values: Partial<Record<'name' | 'university' | 'field' | 'start' | 'end' | 'hours' | 'mentor', unknown>>,
+  ) =>
+    asHr(hr, 'SELECT ims_save_certificate_correction($1, $2, $3, $4, $5, $6, $7, $8, $9, now()) AS o', [
+      id,
+      hr,
+      values.name ?? null,
+      values.university ?? null,
+      values.field ?? null,
+      values.start ?? null,
+      values.end ?? null,
+      values.hours ?? null,
+      values.mentor ?? null,
+    ]);
+
+  it('C80: the corrected PDF prints the saved values; grade and comment stay R27; design, language and QR unchanged', async () => {
+    const { t, before, hr } = await revokedForCorrection();
+    const sourcesBefore = await owner((c) =>
+      c.query(
+        'SELECT to_jsonb(a) AS a, (SELECT to_jsonb(e) FROM evaluations e WHERE e.application_id = a.id) AS e FROM training_applications a WHERE a.id = $1',
+        [t.applicationId],
+      ),
+    ).then((r) => r.rows[0]);
+    expect(
+      await saveCorrection(hr, before.id, {
+        name: 'Corrected Trainee (synthetic)',
+        university: 'جامعة مصحّحة Synthetic',
+        field: 'Corrected Field',
+        start: '2026-05-03',
+        end: '2026-07-04',
+        hours: 123,
+        mentor: 'Corrected Mentor (synthetic)',
+      }),
+    ).toBe('saved');
+    await saveTemplate(design('modern', 'portrait', 'en')); // the current template changes: never used for a correction
+    const b = browser();
+    expect(await correct({ browser: b })).toEqual({ outcome: 'reactivated', certificateId: before.id });
+    await saveTemplate(design('classic', 'landscape', 'ar'));
+    const html = b.calls[0]!.html;
+    for (const value of [
+      'Corrected Trainee (synthetic)',
+      'جامعة مصحّحة Synthetic',
+      'Corrected Field',
+      'Corrected Mentor (synthetic)',
+      '123',
+    ]) {
+      expect(html).toContain(value);
+    }
+    expect(html).toContain('جيد جدًا'); // the authoritative R27 grade (Very Good)
+    expect(html).toContain(COMMENT_AR); // the authoritative R27 comment, whole
+    expect(html).toContain('lang="ar"');
+    expect(b.calls[0]!.pdfOptions.landscape).toBe(true);
+    expect(decodePageQr(html)).toBe(`${VERIFICATION_URL_BASE}${before.verification_code}`);
+    const after = await certificate(t.applicationId);
+    expect(after).toMatchObject({
+      status: 'Valid',
+      verification_code: before.verification_code,
+      language: before.language,
+      visibility: before.visibility,
+    });
+    expect(after.template_settings).toEqual(before.template_settings);
+    expect(after.pdf_storage_key).not.toBe(before.pdf_storage_key);
+    expect(await bucket.head(before.pdf_storage_key!)).not.toBeNull();
+    // The authoritative records are exactly as before (only certificate-only values were corrected).
+    expect(
+      await owner((c) =>
+        c.query(
+          'SELECT to_jsonb(a) AS a, (SELECT to_jsonb(e) FROM evaluations e WHERE e.application_id = a.id) AS e FROM training_applications a WHERE a.id = $1',
+          [t.applicationId],
+        ),
+      ).then((r) => r.rows[0]),
+    ).toEqual(sourcesBefore);
+  });
+
+  it('C80: a correction saved while rendering makes that PDF stale; R2 and Browser Run failures keep it Invalid', async () => {
+    const { t, before, hr } = await revokedForCorrection();
+    expect(await saveCorrection(hr, before.id, { hours: 111 })).toBe('saved');
+    const changing = browser(async (options) => {
+      expect(await saveCorrection(hr, before.id, { hours: 222 })).toBe('saved');
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    expect(await correct({ browser: changing })).toMatchObject({ outcome: 'not_reactivated', reason: 'source.stale' });
+    const failingBucket = {
+      ...bucket,
+      head: bucket.head.bind(bucket),
+      put: async () => {
+        throw new Error('r2 down');
+      },
+    } as unknown as R2Bucket;
+    expect(await correct({ bucket: failingBucket })).toMatchObject({
+      outcome: 'not_reactivated',
+      reason: 'storage.failed',
+    });
+    expect(await correct({ browser: browser(() => new Response('{}', { status: 503 })) })).toMatchObject({
+      outcome: 'not_reactivated',
+      reason: 'browser.unavailable',
+    });
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    const b = browser();
+    expect((await correct({ browser: b })).outcome).toBe('reactivated');
+    expect(b.calls[0]!.html).toContain('222'); // the latest saved value
+  });
+
+  const resetCorrection = (hr: string, id: string, field: string) =>
+    asHr(hr, 'SELECT ims_reset_certificate_correction($1, $2, $3, now()) AS o', [id, hr, field]);
+
+  it('C80 removal: the corrected PDF prints the official value again; the other corrections stay', async () => {
+    const { t, before, hr } = await revokedForCorrection({ name: 'Official Name (synthetic)' });
+    expect(await saveCorrection(hr, before.id, { name: 'Corrected Name (synthetic)', hours: 123 })).toBe('saved');
+    expect(await resetCorrection(hr, before.id, 'traineeName')).toBe('reset');
+    expect(await resetCorrection(hr, before.id, 'traineeName')).toBe('not_corrected');
+    const b = browser();
+    expect((await correct({ browser: b })).outcome).toBe('reactivated');
+    const html = b.calls[0]!.html;
+    expect(html).toContain('Official Name (synthetic)');
+    expect(html).not.toContain('Corrected Name (synthetic)');
+    expect(html).toContain('123'); // the hours correction is still active
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+
+  it('C80 removal while rendering makes that PDF stale; the next run prints the official value', async () => {
+    const { t, before, hr } = await revokedForCorrection({ name: 'Official Name Two (synthetic)' });
+    expect(await saveCorrection(hr, before.id, { name: 'Temporary Name (synthetic)' })).toBe('saved');
+    const removing = browser(async (options) => {
+      expect(await resetCorrection(hr, before.id, 'traineeName')).toBe('reset');
+      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    });
+    expect(await correct({ browser: removing })).toMatchObject({ outcome: 'not_reactivated', reason: 'source.stale' });
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    const b = browser();
+    expect((await correct({ browser: b })).outcome).toBe('reactivated');
+    expect(b.calls[0]!.html).toContain('Official Name Two (synthetic)');
+  });
+
+  it('C80: a missing official value is never invented: readiness stays authoritative, with or without the correction', async () => {
+    const { t, before, hr } = await revokedForCorrection();
+    await ownerWrite('UPDATE trainees SET university = NULL WHERE id = $1', [t.traineeId]);
+    expect(await saveCorrection(hr, before.id, { university: 'Corrected University (synthetic)' })).toBe('saved');
+    const b = browser();
+    expect(await correct({ browser: b })).toEqual({ outcome: 'idle', blocked: { 'source.not_ready': 1 } });
+    expect(await resetCorrection(hr, before.id, 'university')).toBe('reset');
+    expect(await correct({ browser: b })).toEqual({ outcome: 'idle', blocked: { 'source.not_ready': 1 } });
+    expect(b.calls).toEqual([]);
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    // Restored at the source (not by certificate management), the correction completes.
+    await ownerWrite("UPDATE trainees SET university = 'Synthetic University' WHERE id = $1", [t.traineeId]);
+    expect((await correct()).outcome).toBe('reactivated');
+  });
+
+  it('the issuance can never issue over an Invalid certificate, and ims_app cannot complete a correction', async () => {
+    const { t, before } = await revokedForCorrection();
+    const attemptId = crypto.randomUUID();
+    await withDb(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+      await c.query(
+        "INSERT INTO certificate_pdf_attempts (id, certificate_id, storage_key, status, created_at) VALUES ($1, $2, $3, 'Pending', now())",
+        [attemptId, before.id, `${CERTIFICATE_PDF_PREFIX}${before.id}/${crypto.randomUUID()}.pdf`],
+      );
+      await c.query('COMMIT');
+    }, isolated.appUrl);
+    const issue = await attempt(
+      isolated.issuerUrl,
+      'SELECT ims_issue_certificate($1, $2, $3, $4, NULL, $5, $6, 2048, now())',
+      [
+        before.id,
+        attemptId,
+        before.language,
+        JSON.stringify(before.template_settings),
+        before.final_assignment_id,
+        'a'.repeat(64),
+      ],
+    );
+    expect(issue).toBe('23001 certificates_valid_immutable');
+    expect(
+      await attempt(isolated.appUrl, 'SELECT ims_reactivate_certificate_with_pdf($1, $2, $3, 2048, now())', [
+        before.id,
+        attemptId,
+        'a'.repeat(64),
+      ]),
+    ).toBe('42501');
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    clock += ISSUANCE_LEASE_MS;
+    expect((await correct()).outcome).toBe('reactivated');
   });
 });

@@ -11,6 +11,8 @@ const BUSINESS_TABLES = [
   'assignment_extensions',
   'assignment_transfers',
   'assignments',
+  'certificate_corrections',
+  'certificate_lifecycle_events',
   'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
@@ -128,6 +130,28 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       level: 'ROW',
       events: ['INSERT', 'UPDATE'],
       fn: 'ims_certificates_guard',
+    },
+  ],
+  // Certificates Phase 2H.1 (C80): the certificate-only corrections are insert-only (migration CertificateCorrections).
+  certificate_corrections: [
+    {
+      name: 'certificate_corrections_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_certificate_corrections_guard',
+    },
+  ],
+  // Certificates Phase 2H: the lifecycle events are insert-only (migration CertificateLifecycle).
+  certificate_lifecycle_events: [
+    {
+      name: 'certificate_lifecycle_events_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_certificate_lifecycle_events_guard',
     },
   ],
   // Certificates Phase 2F: a PDF attempt is created Pending, resolved once, Issued only as its certificate's issued PDF

@@ -188,3 +188,22 @@ export interface HrMentorRequest {
     availableTo: string;
   };
 }
+
+/**
+ * An issued certificate the signed-in HR may manage now, as the current responsible HR (Certificates Phase 2H,
+ * `GET /api/hr/certificates`). Never its content (AD-75 C24): no PDF, grade, comment, design or visibility.
+ */
+export interface HrCertificate {
+  id: string;
+  applicationId: string;
+  traineeName: string | null;
+  fieldName: string | null;
+  status: 'Valid' | 'Invalid';
+  issuedAt: string;
+  correctionRequested: boolean;
+  lastEvent: { kind: 'Revoked' | 'CorrectionRequested' | 'Reactivated'; at: string } | null;
+  /** C80: which printed values carry a certificate-only correction (names only, never the values). */
+  correctedFields: string[];
+  actions: { revoke: boolean; correct: boolean; requestCorrection: boolean; reactivate: boolean };
+  reactivationActive: boolean;
+}

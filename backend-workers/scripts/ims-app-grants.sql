@@ -141,3 +141,22 @@ REVOKE ALL ON FUNCTION ims_issue_certificate(uuid, uuid, text, jsonb, text, uuid
 -- ims_set_certificate_visibility (SECURITY DEFINER, EXECUTE revoked from PUBLIC by the migration), which changes nothing
 -- unless the given trainee owns the Valid certificate. The Worker passes the signed-in trainee's own id only.
 GRANT EXECUTE ON FUNCTION ims_set_certificate_visibility(uuid, uuid, text, timestamptz) TO ims_app;
+-- Certificates Phase 2H (AD-75 C16–C19, C23, C24, C55; migration CertificateLifecycle; local only): revocation, the
+-- correction request and reactivation without a correction, by the current responsible HR, only through these
+-- SECURITY DEFINER functions (each re-checks the responsible HR inside its own transaction and locks against a
+-- concurrent appointment or role change). The lifecycle events are readable, never written directly (no INSERT or
+-- UPDATE). Completing a correction with a new PDF is ims_issuer's (ims-issuer-grants.sql), never ims_app's.
+GRANT SELECT ON certificate_lifecycle_events TO ims_app;
+GRANT EXECUTE ON FUNCTION ims_revoke_certificate(uuid, uuid, text, timestamptz) TO ims_app;
+GRANT EXECUTE ON FUNCTION ims_request_certificate_correction(uuid, uuid, timestamptz) TO ims_app;
+GRANT EXECUTE ON FUNCTION ims_reactivate_certificate(uuid, uuid, timestamptz) TO ims_app;
+REVOKE ALL ON FUNCTION ims_reactivate_certificate_with_pdf(uuid, uuid, text, integer, timestamptz) FROM ims_app;
+-- Certificates Phase 2H.1 (owner decision C80; migration CertificateCorrections; local only): certificate-only manual
+-- corrections, written only through ims_save_certificate_correction (the current responsible HR, Invalid only). SELECT
+-- for the correction's rendering (claim); no INSERT or UPDATE; the HR routes never return the saved values (C24).
+GRANT SELECT ON certificate_corrections TO ims_app;
+GRANT EXECUTE ON FUNCTION ims_save_certificate_correction(uuid, uuid, text, text, text, date, date, integer, text, timestamptz)
+    TO ims_app;
+-- C80 removal (owner approval after Phase 2H.1; migration CertificateCorrectionResets; local only): the current
+-- responsible HR removes one value's active correction through this function only (append-only; never DELETE).
+GRANT EXECUTE ON FUNCTION ims_reset_certificate_correction(uuid, uuid, text, timestamptz) TO ims_app;

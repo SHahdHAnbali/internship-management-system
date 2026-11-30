@@ -19,6 +19,8 @@ export const AUDITED_TABLES = [
   'assignment_extensions',
   'assignment_transfers',
   'assignments',
+  'certificate_corrections',
+  'certificate_lifecycle_events',
   'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
@@ -65,6 +67,8 @@ export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'evaluation_reminder_attempts',
   'certificates',
   'certificate_pdf_attempts',
+  // C80: the corrected printed values are certificate content (C24); the viewer shows the correction request instead.
+  'certificate_corrections',
 ] as const;
 
 /** The audited tables the Admin viewer shows and filters by. */
@@ -83,6 +87,12 @@ const NOTIFICATION_TYPES = [
   'MentorRequestRejected',
 ] as const;
 const IMAGE_ACTIONS = { uploaded: 'Uploaded', replaced: 'Replaced', removed: 'Removed' } as const;
+const CERTIFICATE_EVENTS = ['Revoked', 'CorrectionRequested', 'Reactivated'] as const;
+const CERTIFICATE_EVENT_CODES: Record<(typeof CERTIFICATE_EVENTS)[number], string> = {
+  Revoked: 'revoked',
+  CorrectionRequested: 'correctionRequested',
+  Reactivated: 'reactivated',
+};
 
 /** The properties an update may name, per table (column → property code shown in the description). */
 const CRITERION_PROPERTIES: Record<string, string> = {
@@ -129,6 +139,10 @@ const SPECIFIC_EVENTS = [
   'intervals.changed',
   'certificate.settingsChanged',
   ...['logo', 'signature'].flatMap((image) => Object.values(IMAGE_ACTIONS).map((a) => `certificate.${image}${a}`)),
+  // Certificates Phase 2H (C23): revocation, correction request, reactivation; the kind only (never the reason).
+  'certificateLifecycle.revoked',
+  'certificateLifecycle.correctionRequested',
+  'certificateLifecycle.reactivated',
   'mentorRequest.approved',
   'mentorRequest.rejected',
   'assignment.createdFromRequest',
@@ -189,6 +203,7 @@ export const AUDIT_FACTS_SQL = `CASE WHEN jsonb_typeof(a.new_values) = 'object' 
                            WHEN a.new_values ->> 'trainee_id' IS NOT NULL THEN 'trainee'
                            WHEN a.new_values ->> 'google_subject' IS NOT NULL THEN 'google' END END,
     'kind', CASE WHEN a.table_name = 'application_attachments' THEN a.new_values ->> 'kind' END,
+    'certificateEvent', CASE WHEN a.table_name = 'certificate_lifecycle_events' THEN a.new_values ->> 'kind' END,
     'fromRequest', CASE WHEN a.table_name = 'assignments' AND a.operation = 'INSERT'
                         THEN a.new_values ->> 'mentor_request_id' IS NOT NULL END,
     'logoAction', CASE WHEN a.table_name = 'certificate_templates'
@@ -239,6 +254,11 @@ function describeCreated(table: AuditedTable, facts: Facts): AuditDescription | 
     case 'training_applications': {
       const status = oneOf(text(facts, 'newStatus'), APPLICATION_STATUSES);
       return status ? { event: 'application.createdWithStatus', params: { status } } : null;
+    }
+    case 'certificate_lifecycle_events': {
+      // C23: the operation only; the certificate, the trainee and the revocation reason are never described.
+      const kind = oneOf(text(facts, 'certificateEvent'), CERTIFICATE_EVENTS);
+      return kind ? { event: `certificateLifecycle.${CERTIFICATE_EVENT_CODES[kind]}` } : null;
     }
     case 'application_attachments': {
       const kind = text(facts, 'kind');

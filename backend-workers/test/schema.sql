@@ -1676,3 +1676,700 @@ VALUES ('20261129214923_CertificateVisibility', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+ALTER TABLE certificates DROP CONSTRAINT ck_certificates_issuance;
+
+ALTER TABLE certificates DROP CONSTRAINT ck_certificates_status;
+
+CREATE TABLE certificate_lifecycle_events (
+    id uuid NOT NULL,
+    certificate_id uuid NOT NULL,
+    kind character varying(32) NOT NULL,
+    hr_id uuid NOT NULL,
+    reason character varying(2000),
+    pdf_storage_key character varying(128),
+    occurred_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_certificate_lifecycle_events PRIMARY KEY (id),
+    CONSTRAINT ck_certificate_lifecycle_events_kind CHECK (kind IN ('Revoked', 'CorrectionRequested', 'Reactivated')),
+    CONSTRAINT ck_certificate_lifecycle_events_pdf CHECK ((kind = 'Reactivated') = (pdf_storage_key IS NOT NULL)),
+    CONSTRAINT ck_certificate_lifecycle_events_reason CHECK ((kind = 'Revoked') = (reason IS NOT NULL AND btrim(reason) <> '')),
+    CONSTRAINT fk_certificate_lifecycle_events_certificates_certificate_id FOREIGN KEY (certificate_id) REFERENCES certificates (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_certificate_lifecycle_events_employees_hr_id FOREIGN KEY (hr_id) REFERENCES employees (id) ON DELETE RESTRICT
+);
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_issuance CHECK ((status = 'Preparing' AND language IS NULL AND visibility IS NULL AND template_settings IS NULL AND template_logo_sha256 IS NULL AND final_assignment_id IS NULL AND pdf_storage_key IS NULL AND pdf_sha256 IS NULL AND pdf_size_bytes IS NULL AND issued_at IS NULL) OR (status IN ('Valid', 'Invalid') AND eligible AND cardinality(missing_items) = 0 AND verification_code IS NOT NULL AND language IS NOT NULL AND visibility IS NOT NULL AND template_settings IS NOT NULL AND final_assignment_id IS NOT NULL AND pdf_storage_key IS NOT NULL AND pdf_sha256 IS NOT NULL AND pdf_size_bytes IS NOT NULL AND issued_at IS NOT NULL));
+
+ALTER TABLE certificates ADD CONSTRAINT ck_certificates_status CHECK (status IN ('Preparing', 'Valid', 'Invalid'));
+
+CREATE INDEX ix_certificate_lifecycle_events_certificate_id_occurred_at ON certificate_lifecycle_events (certificate_id, occurred_at);
+
+CREATE INDEX ix_certificate_lifecycle_events_hr_id ON certificate_lifecycle_events (hr_id);
+
+CREATE OR REPLACE FUNCTION ims_certificates_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    unchanged certificates%ROWTYPE;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        -- Created Preparing, without a verification code or anything of the issuance (C4: issuance follows).
+        IF NEW.status <> 'Preparing' OR NEW.verification_code IS NOT NULL THEN
+            RAISE EXCEPTION 'A certificate is created Preparing, without a verification code.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_created_preparing';
+        END IF;
+        -- Created only for an eligible training (C1–C3), with that training's own submitted evaluation.
+        IF NOT NEW.eligible THEN
+            RAISE EXCEPTION 'A certificate is created only for an eligible training.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_created_eligible';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM evaluations e
+                        WHERE e.id = NEW.evaluation_id AND e.application_id = NEW.application_id
+                          AND e.status = 'Submitted') THEN
+            RAISE EXCEPTION 'A certificate belongs to its training''s submitted final evaluation.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_submitted_evaluation';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.application_id IS DISTINCT FROM OLD.application_id
+       OR NEW.evaluation_id IS DISTINCT FROM OLD.evaluation_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        -- Permanent: the certificate keeps its training, evaluation and creation time (C10: same id).
+        RAISE EXCEPTION 'A certificate''s training, evaluation and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_identity_immutable';
+    END IF;
+    IF OLD.status IN ('Valid', 'Invalid') AND NEW IS DISTINCT FROM OLD THEN
+        -- An issued certificate (Valid or Invalid) changes only through its functions, each for its own
+        -- columns (a transaction setting the function sets for this record); everything else, the code,
+        -- design, language and issuance data included, stays exactly as it was (C13, C15, C19, C35).
+        unchanged := NEW;
+        IF current_setting('ims.certificate_visibility', true) IS NOT DISTINCT FROM NEW.id::text THEN
+            -- Phase 2G: the trainee's Private ⇄ Public switch of a Valid certificate.
+            unchanged.visibility := OLD.visibility;
+            unchanged.updated_at := OLD.updated_at;
+            IF OLD.status <> 'Valid' OR unchanged IS DISTINCT FROM OLD THEN
+                RAISE EXCEPTION 'An issued certificate cannot be changed.'
+                    USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_valid_immutable';
+            END IF;
+        ELSIF current_setting('ims.certificate_lifecycle', true) IS NOT DISTINCT FROM NEW.id::text THEN
+            -- Phase 2H: revocation (Valid → Invalid) and reactivation (Invalid → Valid); only a reactivation
+            -- may make another stored PDF current (a correction); the earlier one stays stored (C36).
+            unchanged.status := OLD.status;
+            unchanged.updated_at := OLD.updated_at;
+            unchanged.pdf_storage_key := OLD.pdf_storage_key;
+            unchanged.pdf_sha256 := OLD.pdf_sha256;
+            unchanged.pdf_size_bytes := OLD.pdf_size_bytes;
+            IF unchanged IS DISTINCT FROM OLD
+               OR NOT ((OLD.status = 'Valid' AND NEW.status = 'Invalid')
+                       OR (OLD.status = 'Invalid' AND NEW.status = 'Valid'))
+               OR (NEW.status <> 'Valid'
+                   AND (NEW.pdf_storage_key, NEW.pdf_sha256, NEW.pdf_size_bytes)
+                       IS DISTINCT FROM (OLD.pdf_storage_key, OLD.pdf_sha256, OLD.pdf_size_bytes)) THEN
+                RAISE EXCEPTION 'An issued certificate cannot be changed.'
+                    USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_valid_immutable';
+            END IF;
+        ELSE
+            -- An issued certificate keeps its PDF, design, language and code; no return to Preparing.
+            RAISE EXCEPTION 'An issued certificate cannot be changed.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_valid_immutable';
+        END IF;
+    END IF;
+    IF OLD.verification_code IS NOT NULL AND NEW.verification_code IS DISTINCT FROM OLD.verification_code THEN
+        -- C13: the code is printed in the PDF's QR code and never changes.
+        RAISE EXCEPTION 'A certificate''s verification code cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_verification_code_immutable';
+    END IF;
+    IF OLD.status = 'Preparing' AND NEW.status NOT IN ('Preparing', 'Valid') THEN
+        -- A certificate is revoked only once issued.
+        RAISE EXCEPTION 'Only an issued certificate can be revoked.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_lifecycle_transition';
+    END IF;
+    IF NEW.status = 'Valid' AND OLD.status = 'Preparing'
+       AND current_setting('ims.certificate_issuing', true) IS DISTINCT FROM NEW.id::text THEN
+        -- Only ims_issue_certificate issues (also for the schema owner).
+        RAISE EXCEPTION 'A certificate is issued only by ims_issue_certificate.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_issued_by_function';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION ims_certificate_pdf_attempts_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'Pending' OR NEW.pdf_sha256 IS NOT NULL OR NEW.pdf_size_bytes IS NOT NULL THEN
+            RAISE EXCEPTION 'A PDF attempt is created Pending.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_created_pending';
+        END IF;
+        -- Phase 2H: also for an Invalid certificate whose current responsible HR requested its correction
+        -- (its latest lifecycle event), never for a Valid one.
+        IF NOT EXISTS (SELECT 1 FROM certificates c WHERE c.id = NEW.certificate_id AND c.status = 'Preparing'
+                          AND c.verification_code IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM certificates c WHERE c.id = NEW.certificate_id AND c.status = 'Invalid'
+                              AND (SELECT e.kind FROM certificate_lifecycle_events e
+                                    WHERE e.certificate_id = c.id
+                                    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1) = 'CorrectionRequested') THEN
+            RAISE EXCEPTION 'A PDF is rendered only for a Preparing certificate with its code, or an Invalid one to correct.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_certificate_preparing';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.certificate_id IS DISTINCT FROM OLD.certificate_id
+       OR NEW.storage_key IS DISTINCT FROM OLD.storage_key OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'A PDF attempt''s certificate, key and creation time cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_identity_immutable';
+    END IF;
+    IF OLD.status <> 'Pending' AND NEW IS DISTINCT FROM OLD THEN
+        RAISE EXCEPTION 'A resolved PDF attempt cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_resolved_immutable';
+    END IF;
+    IF NEW.status = 'Issued' AND OLD.status = 'Pending' AND NOT EXISTS (
+           SELECT 1 FROM certificates c
+            WHERE c.id = NEW.certificate_id AND c.status = 'Valid' AND c.pdf_storage_key = NEW.storage_key
+              AND c.pdf_sha256 = NEW.pdf_sha256 AND c.pdf_size_bytes = NEW.pdf_size_bytes) THEN
+        RAISE EXCEPTION 'A PDF attempt is Issued only as its certificate''s issued PDF.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_pdf_attempts_issued_matches';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- The current responsible HR of the certificate's training (AD-64, the one rule of
+-- features/training/responsibleHr.ts), only while that user holds the HR role; NULL otherwise (C55: then
+-- nobody, the Admin included, manages the certificate). Internal: not executable by any application role.
+CREATE FUNCTION ims_certificate_responsible_hr(p_application_id uuid) RETURNS uuid
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT e.id
+      FROM public.training_applications a
+      JOIN public.employees e ON e.id = coalesce(
+           (SELECT r.hr_id FROM public.responsible_hr_changes r
+             WHERE r.application_id = a.id ORDER BY r.sequence DESC LIMIT 1),
+           a.decided_by_id)
+     WHERE a.id = p_application_id AND a.status = 'Accepted' AND e.role = 'HR'
+$$;
+REVOKE ALL ON FUNCTION ims_certificate_responsible_hr(uuid) FROM PUBLIC;
+
+-- Locks the certificate, its training (against a concurrent responsible-HR appointment, which takes FOR NO
+-- KEY UPDATE on it) and the acting HR's account (against a concurrent role change), then checks that the
+-- acting HR is the training's current responsible HR. The Worker passes the signed-in HR's id from the
+-- session; the audit actor must be that HR (audit correctness only: the caller sets the actor).
+CREATE FUNCTION ims_certificate_lock_for_hr(p_certificate_id uuid, p_hr_id uuid)
+RETURNS public.certificates
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+BEGIN
+    IF coalesce(current_setting('ims.actor_type', true), '') <> 'Staff'
+       OR coalesce(current_setting('ims.actor_id', true), '') <> p_hr_id::text THEN
+        RAISE EXCEPTION 'Only the responsible HR manages a certificate, as themselves.'
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'certificates_management_actor';
+    END IF;
+    SELECT * INTO c FROM public.certificates WHERE id = p_certificate_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    PERFORM 1 FROM public.training_applications WHERE id = c.application_id FOR SHARE;
+    PERFORM 1 FROM public.employees WHERE id = p_hr_id FOR SHARE;
+    IF ims_certificate_responsible_hr(c.application_id) IS DISTINCT FROM p_hr_id THEN
+        RETURN NULL;
+    END IF;
+    RETURN c;
+END;
+$$;
+REVOKE ALL ON FUNCTION ims_certificate_lock_for_hr(uuid, uuid) FROM PUBLIC;
+
+-- The HR who requested the pending correction (the latest event is a correction request), or NULL. A request
+-- counts only while its HR is the current responsible HR: after a reassignment the new HR decides again.
+CREATE FUNCTION ims_certificate_correction_requester(p_certificate_id uuid) RETURNS uuid
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE WHEN e.kind = 'CorrectionRequested' THEN e.hr_id END
+      FROM public.certificate_lifecycle_events e
+     WHERE e.certificate_id = p_certificate_id ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
+$$;
+REVOKE ALL ON FUNCTION ims_certificate_correction_requester(uuid) FROM PUBLIC;
+
+-- C16: revocation by the current responsible HR, with the mandatory reason: Valid → Invalid, atomically with
+-- its event. Nothing else of the certificate changes; its PDFs stay stored; the trainee's visibility is kept.
+-- Outcomes carry no content: 'not_found' covers an unknown certificate and an HR who is not responsible.
+CREATE FUNCTION ims_revoke_certificate(p_certificate_id uuid, p_hr_id uuid, p_reason text, p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+BEGIN
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL OR p_reason IS NULL
+       OR btrim(p_reason) = '' OR char_length(btrim(p_reason)) > 2000 THEN
+        RAISE EXCEPTION 'A revocation needs the certificate, the HR, a reason (1–2000 characters) and a time.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_revocation_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status = 'Invalid' THEN
+        RETURN 'already_invalid';
+    END IF;
+    IF c.status <> 'Valid' THEN
+        RETURN 'not_issued';
+    END IF;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', c.id::text, true);
+    UPDATE public.certificates SET status = 'Invalid', updated_at = p_at WHERE id = c.id;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', '', true);
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, reason, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'Revoked', p_hr_id, btrim(p_reason), p_at);
+    RETURN 'revoked';
+END;
+$$;
+
+-- C18, C32–C35: the current responsible HR's request to correct an Invalid certificate. The correction is a
+-- new PDF rendered from the authoritative records as they are (never a value typed in, the R27 grade
+-- included), with the certificate's original design and language, by the issuance (ims_issuer).
+CREATE FUNCTION ims_request_certificate_correction(p_certificate_id uuid, p_hr_id uuid, p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+BEGIN
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL THEN
+        RAISE EXCEPTION 'A correction request needs the certificate, the HR and a time.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_management_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status <> 'Invalid' THEN
+        RETURN 'not_invalid';
+    END IF;
+    IF ims_certificate_correction_requester(c.id) = p_hr_id THEN
+        RETURN 'already_requested';
+    END IF;
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'CorrectionRequested', p_hr_id, p_at);
+    RETURN 'requested';
+END;
+$$;
+
+-- C19: reactivation without a correction: Invalid → Valid with its current PDF, same id and code. Refused
+-- while a correction is requested (that request is completed by the issuance with a new PDF).
+CREATE FUNCTION ims_reactivate_certificate(p_certificate_id uuid, p_hr_id uuid, p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+BEGIN
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL THEN
+        RAISE EXCEPTION 'A reactivation needs the certificate, the HR and a time.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_management_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status = 'Valid' THEN
+        RETURN 'already_valid';
+    END IF;
+    IF c.status <> 'Invalid' THEN
+        RETURN 'not_invalid';
+    END IF;
+    IF ims_certificate_correction_requester(c.id) = p_hr_id THEN
+        RETURN 'correction_pending';
+    END IF;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', c.id::text, true);
+    UPDATE public.certificates SET status = 'Valid', updated_at = p_at WHERE id = c.id;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', '', true);
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, pdf_storage_key, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'Reactivated', p_hr_id, c.pdf_storage_key, p_at);
+    RETURN 'reactivated';
+END;
+$$;
+
+-- C19, C36: completing a correction: Invalid → Valid with the new PDF (rendered, stored and verified by the
+-- issuance), the earlier PDF kept stored. Like ims_issue_certificate: only for a session of ims_issuer, only
+-- with the System audit actor; and the HR who requested it must still be the current responsible HR (C41,
+-- C55); the training and its evaluation and final assignment must still be what was issued.
+CREATE FUNCTION ims_reactivate_certificate_with_pdf(
+    p_certificate_id uuid,
+    p_attempt_id uuid,
+    p_pdf_sha256 text,
+    p_pdf_size_bytes integer,
+    p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+    a public.certificate_pdf_attempts%ROWTYPE;
+    requested public.certificate_lifecycle_events%ROWTYPE;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'ims_issuer')
+       OR NOT pg_catalog.pg_has_role(session_user, 'ims_issuer', 'MEMBER') THEN
+        RAISE EXCEPTION 'Certificates are corrected only through the issuance role.'
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'certificates_issuer_role';
+    END IF;
+    IF coalesce(current_setting('ims.actor_type', true), '') <> 'System' THEN
+        RAISE EXCEPTION 'Corrections are completed by the system only.'
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'certificates_issued_by_system';
+    END IF;
+    IF p_certificate_id IS NULL OR p_attempt_id IS NULL OR p_at IS NULL THEN
+        RAISE EXCEPTION 'Every value is required.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_management_values';
+    END IF;
+    SELECT * INTO c FROM public.certificates WHERE id = p_certificate_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_found';
+    END IF;
+    SELECT * INTO a FROM public.certificate_pdf_attempts WHERE id = p_attempt_id FOR UPDATE;
+    IF NOT FOUND OR a.certificate_id <> c.id THEN
+        RETURN 'attempt_invalid';
+    END IF;
+    IF c.status = 'Valid' THEN
+        RETURN CASE WHEN c.pdf_storage_key = a.storage_key THEN 'already_reactivated' ELSE 'not_invalid' END;
+    END IF;
+    IF c.status <> 'Invalid' OR a.status <> 'Pending' THEN
+        RETURN 'attempt_invalid';
+    END IF;
+    SELECT * INTO requested FROM public.certificate_lifecycle_events e
+     WHERE e.certificate_id = c.id ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1;
+    IF requested.kind IS DISTINCT FROM 'CorrectionRequested' THEN
+        RETURN 'no_correction_requested';
+    END IF;
+    PERFORM 1 FROM public.training_applications WHERE id = c.application_id FOR SHARE;
+    PERFORM 1 FROM public.employees WHERE id = requested.hr_id FOR SHARE;
+    IF ims_certificate_responsible_hr(c.application_id) IS DISTINCT FROM requested.hr_id THEN
+        RETURN 'not_responsible';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.evaluations e
+                    WHERE e.id = c.evaluation_id AND e.application_id = c.application_id AND e.status = 'Submitted')
+       OR NOT EXISTS (SELECT 1 FROM public.assignments s
+                       WHERE s.id = c.final_assignment_id AND s.status IN ('Completed', 'EndedEarly')
+                         AND NOT EXISTS (SELECT 1 FROM public.assignment_transfers x WHERE x.from_assignment_id = s.id)) THEN
+        RETURN 'not_ready';
+    END IF;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', c.id::text, true);
+    UPDATE public.certificates
+       SET status = 'Valid', pdf_storage_key = a.storage_key, pdf_sha256 = p_pdf_sha256,
+           pdf_size_bytes = p_pdf_size_bytes, updated_at = p_at
+     WHERE id = c.id;
+    PERFORM pg_catalog.set_config('ims.certificate_lifecycle', '', true);
+    UPDATE public.certificate_pdf_attempts
+       SET status = 'Issued', pdf_sha256 = p_pdf_sha256, pdf_size_bytes = p_pdf_size_bytes, resolved_at = p_at
+     WHERE id = a.id;
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, pdf_storage_key, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'Reactivated', requested.hr_id, a.storage_key, p_at);
+    RETURN 'reactivated';
+END;
+$$;
+
+CREATE FUNCTION ims_certificate_lifecycle_events_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Insert-only history: an event never changes.
+    RAISE EXCEPTION 'A certificate lifecycle event cannot be changed.'
+        USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_lifecycle_events_immutable';
+END;
+$$;
+CREATE TRIGGER certificate_lifecycle_events_guard BEFORE UPDATE ON certificate_lifecycle_events
+    FOR EACH ROW EXECUTE FUNCTION ims_certificate_lifecycle_events_guard();
+
+REVOKE ALL ON FUNCTION ims_revoke_certificate(uuid, uuid, text, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ims_request_certificate_correction(uuid, uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ims_reactivate_certificate(uuid, uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ims_reactivate_certificate_with_pdf(uuid, uuid, text, integer, timestamptz) FROM PUBLIC;
+
+SELECT ims_protect_table('certificate_lifecycle_events');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261129230142_CertificateLifecycle', '10.0.13');
+
+COMMIT;
+
+START TRANSACTION;
+CREATE TABLE certificate_corrections (
+    id uuid NOT NULL,
+    certificate_id uuid NOT NULL,
+    hr_id uuid NOT NULL,
+    trainee_name character varying(200),
+    university character varying(200),
+    field_name character varying(100),
+    start_date date,
+    end_date date,
+    agreed_hours integer,
+    final_mentor_name character varying(200),
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_certificate_corrections PRIMARY KEY (id),
+    CONSTRAINT ck_certificate_corrections_any CHECK (num_nonnulls(trainee_name, university, field_name, start_date, end_date, agreed_hours, final_mentor_name) > 0),
+    CONSTRAINT ck_certificate_corrections_dates CHECK (start_date IS NULL OR end_date IS NULL OR start_date <= end_date),
+    CONSTRAINT ck_certificate_corrections_hours CHECK (agreed_hours IS NULL OR agreed_hours > 0),
+    CONSTRAINT ck_certificate_corrections_text CHECK ((trainee_name IS NULL OR (trainee_name = btrim(trainee_name) AND trainee_name <> '')) AND (university IS NULL OR (university = btrim(university) AND university <> '')) AND (field_name IS NULL OR (field_name = btrim(field_name) AND field_name <> '')) AND (final_mentor_name IS NULL OR (final_mentor_name = btrim(final_mentor_name) AND final_mentor_name <> ''))),
+    CONSTRAINT fk_certificate_corrections_certificates_certificate_id FOREIGN KEY (certificate_id) REFERENCES certificates (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_certificate_corrections_employees_hr_id FOREIGN KEY (hr_id) REFERENCES employees (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_certificate_corrections_certificate_id_created_at ON certificate_corrections (certificate_id, created_at);
+
+CREATE INDEX ix_certificate_corrections_hr_id ON certificate_corrections (hr_id);
+
+CREATE FUNCTION ims_certificate_corrections_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Insert-only history: a saved correction never changes (a later save supersedes a value).
+    RAISE EXCEPTION 'A certificate correction cannot be changed.'
+        USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_corrections_immutable';
+END;
+$$;
+CREATE TRIGGER certificate_corrections_guard BEFORE UPDATE ON certificate_corrections
+    FOR EACH ROW EXECUTE FUNCTION ims_certificate_corrections_guard();
+
+-- C80: the current responsible HR saves certificate-only replacements of printed values on an Invalid
+-- certificate (NULL = unchanged), and the Phase 2H correction request that has the issuance render the
+-- corrected PDF. Never an authoritative record, never the grade, the comment, the code, the language, the
+-- design, the visibility or the signatory. The same locks and responsibility check as the other HR functions.
+-- The printed period stays coherent: the effective start (this save, else the latest saved value, else the
+-- training's) must not be after the effective end. Outcomes carry no content.
+CREATE FUNCTION ims_save_certificate_correction(
+    p_certificate_id uuid,
+    p_hr_id uuid,
+    p_trainee_name text,
+    p_university text,
+    p_field_name text,
+    p_start_date date,
+    p_end_date date,
+    p_agreed_hours integer,
+    p_final_mentor_name text,
+    p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+    trainee_name text := nullif(btrim(p_trainee_name), '');
+    university text := nullif(btrim(p_university), '');
+    field_name text := nullif(btrim(p_field_name), '');
+    mentor_name text := nullif(btrim(p_final_mentor_name), '');
+    effective_start date;
+    effective_end date;
+BEGIN
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL
+       OR num_nonnulls(trainee_name, university, field_name, p_start_date, p_end_date, p_agreed_hours, mentor_name) = 0
+       OR (p_trainee_name IS NOT NULL AND trainee_name IS NULL) OR char_length(trainee_name) > 200
+       OR (p_university IS NOT NULL AND university IS NULL) OR char_length(university) > 200
+       OR (p_field_name IS NOT NULL AND field_name IS NULL) OR char_length(field_name) > 100
+       OR (p_final_mentor_name IS NOT NULL AND mentor_name IS NULL) OR char_length(mentor_name) > 200
+       OR p_agreed_hours <= 0 THEN
+        RAISE EXCEPTION 'A correction needs at least one valid value of the seven printed values.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status <> 'Invalid' THEN
+        RETURN 'not_invalid';
+    END IF;
+    effective_start := coalesce(
+        p_start_date,
+        (SELECT x.start_date FROM public.certificate_corrections x
+          WHERE x.certificate_id = c.id AND x.start_date IS NOT NULL ORDER BY x.created_at DESC, x.id DESC LIMIT 1),
+        (SELECT min(s.start_date) FROM public.assignments s WHERE s.application_id = c.application_id));
+    effective_end := coalesce(
+        p_end_date,
+        (SELECT x.end_date FROM public.certificate_corrections x
+          WHERE x.certificate_id = c.id AND x.end_date IS NOT NULL ORDER BY x.created_at DESC, x.id DESC LIMIT 1),
+        (SELECT s.end_date FROM public.assignments s WHERE s.id = c.final_assignment_id));
+    IF effective_start > effective_end THEN
+        RAISE EXCEPTION 'The printed start date cannot be after the printed end date.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_dates';
+    END IF;
+    INSERT INTO public.certificate_corrections
+        (id, certificate_id, hr_id, trainee_name, university, field_name, start_date, end_date, agreed_hours,
+         final_mentor_name, created_at)
+    VALUES (gen_random_uuid(), c.id, p_hr_id, trainee_name, university, field_name, p_start_date, p_end_date,
+            p_agreed_hours, mentor_name, p_at);
+    -- The Phase 2H request (each save is one audited request; the latest one is pending).
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'CorrectionRequested', p_hr_id, p_at);
+    RETURN 'saved';
+END;
+$$;
+REVOKE ALL ON FUNCTION ims_save_certificate_correction(uuid, uuid, text, text, text, date, date, integer, text, timestamptz)
+    FROM PUBLIC;
+
+SELECT ims_protect_table('certificate_corrections');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261130073322_CertificateCorrections', '10.0.13');
+
+COMMIT;
+
+START TRANSACTION;
+ALTER TABLE certificate_corrections DROP CONSTRAINT ck_certificate_corrections_any;
+
+ALTER TABLE certificate_corrections ADD reset_fields text[];
+
+ALTER TABLE certificate_corrections ADD sequence bigint GENERATED ALWAYS AS IDENTITY;
+
+CREATE INDEX ix_certificate_corrections_certificate_id_sequence ON certificate_corrections (certificate_id, sequence);
+
+ALTER TABLE certificate_corrections ADD CONSTRAINT ck_certificate_corrections_any CHECK ((reset_fields IS NULL AND num_nonnulls(trainee_name, university, field_name, start_date, end_date, agreed_hours, final_mentor_name) > 0) OR (reset_fields IS NOT NULL AND cardinality(reset_fields) > 0 AND num_nonnulls(trainee_name, university, field_name, start_date, end_date, agreed_hours, final_mentor_name) = 0));
+
+ALTER TABLE certificate_corrections ADD CONSTRAINT ck_certificate_corrections_reset_fields CHECK (reset_fields <@ ARRAY['traineeName', 'university', 'field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName']::text[]);
+
+-- The effective corrected date of a certificate (C80): its latest operation by sequence, a saved date or a
+-- reset (then NULL: the official value). Internal: not executable by any application role.
+CREATE FUNCTION ims_certificate_corrected_date(p_certificate_id uuid, p_field text) RETURNS date
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE p_field WHEN 'startDate' THEN x.start_date ELSE x.end_date END
+      FROM public.certificate_corrections x
+     WHERE x.certificate_id = p_certificate_id
+       AND (p_field = ANY (coalesce(x.reset_fields, ARRAY[]::text[]))
+            OR (p_field = 'startDate' AND x.start_date IS NOT NULL)
+            OR (p_field = 'endDate' AND x.end_date IS NOT NULL))
+     ORDER BY x.sequence DESC LIMIT 1
+$$;
+REVOKE ALL ON FUNCTION ims_certificate_corrected_date(uuid, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ims_save_certificate_correction(
+    p_certificate_id uuid,
+    p_hr_id uuid,
+    p_trainee_name text,
+    p_university text,
+    p_field_name text,
+    p_start_date date,
+    p_end_date date,
+    p_agreed_hours integer,
+    p_final_mentor_name text,
+    p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+    trainee_name text := nullif(btrim(p_trainee_name), '');
+    university text := nullif(btrim(p_university), '');
+    field_name text := nullif(btrim(p_field_name), '');
+    mentor_name text := nullif(btrim(p_final_mentor_name), '');
+    effective_start date;
+    effective_end date;
+BEGIN
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL
+       OR num_nonnulls(trainee_name, university, field_name, p_start_date, p_end_date, p_agreed_hours, mentor_name) = 0
+       OR (p_trainee_name IS NOT NULL AND trainee_name IS NULL) OR char_length(trainee_name) > 200
+       OR (p_university IS NOT NULL AND university IS NULL) OR char_length(university) > 200
+       OR (p_field_name IS NOT NULL AND field_name IS NULL) OR char_length(field_name) > 100
+       OR (p_final_mentor_name IS NOT NULL AND mentor_name IS NULL) OR char_length(mentor_name) > 200
+       OR p_agreed_hours <= 0 THEN
+        RAISE EXCEPTION 'A correction needs at least one valid value of the seven printed values.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status <> 'Invalid' THEN
+        RETURN 'not_invalid';
+    END IF;
+    effective_start := coalesce(p_start_date, ims_certificate_corrected_date(c.id, 'startDate'),
+        (SELECT min(s.start_date) FROM public.assignments s WHERE s.application_id = c.application_id));
+    effective_end := coalesce(p_end_date, ims_certificate_corrected_date(c.id, 'endDate'),
+        (SELECT s.end_date FROM public.assignments s WHERE s.id = c.final_assignment_id));
+    IF effective_start > effective_end THEN
+        RAISE EXCEPTION 'The printed start date cannot be after the printed end date.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_dates';
+    END IF;
+    INSERT INTO public.certificate_corrections
+        (id, certificate_id, hr_id, trainee_name, university, field_name, start_date, end_date, agreed_hours,
+         final_mentor_name, created_at)
+    VALUES (gen_random_uuid(), c.id, p_hr_id, trainee_name, university, field_name, p_start_date, p_end_date,
+            p_agreed_hours, mentor_name, p_at);
+    -- The Phase 2H request (each save is one audited request; the latest one is pending).
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'CorrectionRequested', p_hr_id, p_at);
+    RETURN 'saved';
+END;
+$$;
+
+-- C80 removal (owner approval after Phase 2H.1): the current responsible HR removes the active correction of
+-- one value of an Invalid certificate, so the official value is printed again. Append-only: a reset row (no
+-- value, the field named); history is kept and an older value never becomes active again. Nothing is
+-- rendered, the certificate stays Invalid, no authoritative record is written. The printed period must stay
+-- coherent. Like a save, it is the Phase 2H correction request. 'not_corrected' when nothing to remove.
+CREATE FUNCTION ims_reset_certificate_correction(
+    p_certificate_id uuid,
+    p_hr_id uuid,
+    p_field text,
+    p_at timestamptz)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    c public.certificates%ROWTYPE;
+    column_name text;
+    latest public.certificate_corrections%ROWTYPE;
+    effective_start date;
+    effective_end date;
+BEGIN
+    column_name := CASE p_field
+        WHEN 'traineeName' THEN 'trainee_name' WHEN 'university' THEN 'university'
+        WHEN 'field' THEN 'field_name' WHEN 'startDate' THEN 'start_date' WHEN 'endDate' THEN 'end_date'
+        WHEN 'agreedHours' THEN 'agreed_hours' WHEN 'finalMentorName' THEN 'final_mentor_name' END;
+    IF p_certificate_id IS NULL OR p_hr_id IS NULL OR p_at IS NULL OR column_name IS NULL THEN
+        RAISE EXCEPTION 'A correction removal needs the certificate, the HR, one of the seven values and a time.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_values';
+    END IF;
+    c := ims_certificate_lock_for_hr(p_certificate_id, p_hr_id);
+    IF c.id IS NULL THEN
+        RETURN 'not_found';
+    END IF;
+    IF c.status <> 'Invalid' THEN
+        RETURN 'not_invalid';
+    END IF;
+    -- The value's latest operation: a saved value (active) or a reset (nothing to remove).
+    SELECT x.* INTO latest FROM public.certificate_corrections x
+     WHERE x.certificate_id = c.id
+       AND (p_field = ANY (coalesce(x.reset_fields, ARRAY[]::text[])) OR to_jsonb(x) ->> column_name IS NOT NULL)
+     ORDER BY x.sequence DESC LIMIT 1;
+    IF NOT FOUND OR p_field = ANY (coalesce(latest.reset_fields, ARRAY[]::text[])) THEN
+        RETURN 'not_corrected';
+    END IF;
+    effective_start := coalesce(CASE WHEN p_field = 'startDate' THEN NULL ELSE ims_certificate_corrected_date(c.id, 'startDate') END,
+        (SELECT min(s.start_date) FROM public.assignments s WHERE s.application_id = c.application_id));
+    effective_end := coalesce(CASE WHEN p_field = 'endDate' THEN NULL ELSE ims_certificate_corrected_date(c.id, 'endDate') END,
+        (SELECT s.end_date FROM public.assignments s WHERE s.id = c.final_assignment_id));
+    IF effective_start > effective_end THEN
+        RAISE EXCEPTION 'The printed start date cannot be after the printed end date.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificates_correction_dates';
+    END IF;
+    INSERT INTO public.certificate_corrections (id, certificate_id, hr_id, reset_fields, created_at)
+    VALUES (gen_random_uuid(), c.id, p_hr_id, ARRAY[p_field], p_at);
+    INSERT INTO public.certificate_lifecycle_events (id, certificate_id, kind, hr_id, occurred_at)
+    VALUES (gen_random_uuid(), c.id, 'CorrectionRequested', p_hr_id, p_at);
+    RETURN 'reset';
+END;
+$$;
+REVOKE ALL ON FUNCTION ims_reset_certificate_correction(uuid, uuid, text, timestamptz) FROM PUBLIC;
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261130080832_CertificateCorrectionResets', '10.0.13');
+
+COMMIT;
+
