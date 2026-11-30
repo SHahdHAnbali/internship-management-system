@@ -191,15 +191,21 @@ describe('no direct issuance (Phase 2C, issue 1; Phase 2F: only through ims_issu
       c.query<{ proname: string }>(
         `SELECT proname FROM pg_proc WHERE proname ILIKE '%certificate%'
           AND proname NOT IN ('ims_certificates_guard', 'ims_certificate_pdf_attempts_guard',
-                              'ims_certificate_lifecycle_events_guard', 'ims_certificate_corrections_guard') ORDER BY 1`,
+                              'ims_certificate_lifecycle_events_guard', 'ims_certificate_corrections_guard',
+                              'ims_certificate_notifications_guard') ORDER BY 1`,
       ),
     );
     // Phase 2G adds the trainee's visibility switch (never a status); Phase 2H the lifecycle functions (Valid ⇄ Invalid
-    // only, and Valid again only after a revocation) and their internal helpers. None makes a Preparing record Valid.
+    // only, and Valid again only after a revocation) and their internal helpers; Phase 2I the notification triggers,
+    // which only record a pending notice. None makes a Preparing record Valid.
     expect(functions.rows.map((r) => r.proname)).toEqual([
       'ims_certificate_corrected_date',
       'ims_certificate_correction_requester',
       'ims_certificate_lock_for_hr',
+      'ims_certificate_notifications_wake',
+      'ims_certificate_notify_missing',
+      'ims_certificate_notify_reactivated',
+      'ims_certificate_notify_ready',
       'ims_certificate_responsible_hr',
       'ims_issue_certificate',
       'ims_reactivate_certificate',

@@ -8,6 +8,9 @@ export const traineeApi = {
   applications: () => apiRequest<MyApplication[]>('GET', '/trainee/applications'),
   /** The application form (PDF §4) as multipart: profile, request, `cv` and any `letters`. */
   submit: (form: FormData) => apiRequest<{ id: string }>('POST', '/trainee/applications', form),
+  /** Q34: the trainee's own submitted application, edited before HR's decision (the same form's text fields). */
+  update: (id: string, form: FormData) =>
+    apiRequest<{ id: string }>('PUT', `/trainee/applications/${id}`, form),
   fileLink: (attachmentId: string) =>
     apiRequest<{ url: string }>('POST', `/trainee/attachments/${attachmentId}/link`),
   /** The trainee's own issued certificates (Certificates Phase 2G). */

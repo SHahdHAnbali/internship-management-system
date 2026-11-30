@@ -2373,3 +2373,175 @@ VALUES ('20261130080832_CertificateCorrectionResets', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+CREATE TABLE certificate_notifications (
+    id uuid NOT NULL,
+    certificate_id uuid NOT NULL,
+    kind character varying(32) NOT NULL,
+    idempotency_key character varying(100) NOT NULL,
+    missing_fields text[],
+    status character varying(32) NOT NULL,
+    attempts integer NOT NULL,
+    next_attempt_at timestamp with time zone,
+    last_attempt_at timestamp with time zone,
+    sent_at timestamp with time zone,
+    recipient_id uuid,
+    reason character varying(64),
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_certificate_notifications PRIMARY KEY (id),
+    CONSTRAINT ck_certificate_notifications_attempts CHECK (attempts >= 0),
+    CONSTRAINT ck_certificate_notifications_kind CHECK (kind IN ('CertificateReady', 'CertificateReactivated', 'MissingPersonalInformation', 'MissingOfficialInformation')),
+    CONSTRAINT ck_certificate_notifications_missing_fields CHECK ((kind = 'MissingPersonalInformation' AND cardinality(missing_fields) > 0 AND missing_fields <@ ARRAY['traineeName', 'university']::text[]) OR (kind = 'MissingOfficialInformation' AND cardinality(missing_fields) > 0 AND missing_fields <@ ARRAY['field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName', 'grade', 'mentorComment']::text[]) OR (kind IN ('CertificateReady', 'CertificateReactivated') AND missing_fields IS NULL)),
+    CONSTRAINT ck_certificate_notifications_sent CHECK ((status = 'Sent') = (sent_at IS NOT NULL)),
+    CONSTRAINT ck_certificate_notifications_status CHECK (status IN ('Pending', 'Sent', 'Failed', 'Uncertain', 'Unsent')),
+    CONSTRAINT fk_certificate_notifications_certificates_certificate_id FOREIGN KEY (certificate_id) REFERENCES certificates (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_certificate_notifications_certificate_id ON certificate_notifications (certificate_id);
+
+CREATE INDEX ix_certificate_notifications_status_next_attempt_at ON certificate_notifications (status, next_attempt_at);
+
+CREATE UNIQUE INDEX ux_certificate_notifications_idempotency_key ON certificate_notifications (idempotency_key);
+
+-- C9: certificate ready, once, when the certificate becomes Valid for the first time (issuance only: a
+-- reactivation leaves Invalid, not Preparing).
+CREATE FUNCTION ims_certificate_notify_ready() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    INSERT INTO public.certificate_notifications (id, certificate_id, kind, idempotency_key, status, attempts, created_at)
+    VALUES (gen_random_uuid(), NEW.id, 'CertificateReady', 'ready:' || NEW.id, 'Pending', 0, clock_timestamp())
+    ON CONFLICT (idempotency_key) DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER certificates_notify_ready AFTER UPDATE ON certificates
+    FOR EACH ROW WHEN (OLD.status = 'Preparing' AND NEW.status = 'Valid')
+    EXECUTE FUNCTION ims_certificate_notify_ready();
+
+-- C20: certificate reactivated, once per reactivation event (both paths insert a Reactivated event).
+CREATE FUNCTION ims_certificate_notify_reactivated() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    INSERT INTO public.certificate_notifications (id, certificate_id, kind, idempotency_key, status, attempts, created_at)
+    VALUES (gen_random_uuid(), NEW.certificate_id, 'CertificateReactivated', 'reactivated:' || NEW.id, 'Pending', 0,
+            clock_timestamp())
+    ON CONFLICT (idempotency_key) DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER certificate_lifecycle_events_notify_reactivated AFTER INSERT ON certificate_lifecycle_events
+    FOR EACH ROW WHEN (NEW.kind = 'Reactivated')
+    EXECUTE FUNCTION ims_certificate_notify_reactivated();
+
+-- C44–C49, C60–C62: the first detection of missing information on an eligible Preparing certificate, one
+-- consolidated notice per kind and certificate, ever (never a reminder): the trainee's personal values, and
+-- the official training values for the responsible HR. Field codes only.
+CREATE FUNCTION ims_certificate_notify_missing() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    personal text[] := ARRAY(SELECT m FROM unnest(NEW.missing_items) m
+                              WHERE m = ANY (ARRAY['traineeName', 'university']) ORDER BY m);
+    official text[] := ARRAY(SELECT m FROM unnest(NEW.missing_items) m
+                              WHERE NOT m = ANY (ARRAY['traineeName', 'university']) ORDER BY m);
+BEGIN
+    IF cardinality(personal) > 0 THEN
+        INSERT INTO public.certificate_notifications
+            (id, certificate_id, kind, idempotency_key, missing_fields, status, attempts, created_at)
+        VALUES (gen_random_uuid(), NEW.id, 'MissingPersonalInformation', 'missing-personal:' || NEW.id, personal,
+                'Pending', 0, clock_timestamp())
+        ON CONFLICT (idempotency_key) DO NOTHING;
+    END IF;
+    IF cardinality(official) > 0 THEN
+        INSERT INTO public.certificate_notifications
+            (id, certificate_id, kind, idempotency_key, missing_fields, status, attempts, created_at)
+        VALUES (gen_random_uuid(), NEW.id, 'MissingOfficialInformation', 'missing-official:' || NEW.id, official,
+                'Pending', 0, clock_timestamp())
+        ON CONFLICT (idempotency_key) DO NOTHING;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER certificates_notify_missing AFTER INSERT OR UPDATE ON certificates
+    FOR EACH ROW WHEN (NEW.status = 'Preparing' AND NEW.eligible AND cardinality(NEW.missing_items) > 0)
+    EXECUTE FUNCTION ims_certificate_notify_missing();
+
+REVOKE ALL ON FUNCTION ims_certificate_notify_ready() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ims_certificate_notify_reactivated() FROM PUBLIC;
+REVOKE ALL ON FUNCTION ims_certificate_notify_missing() FROM PUBLIC;
+
+-- A notification is created Pending with no attempt; what it is (certificate, kind, key, fields, creation)
+-- never changes; a final state (Sent, Failed, Uncertain, Unsent) never changes either.
+CREATE FUNCTION ims_certificate_notifications_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'Pending' OR NEW.attempts <> 0 OR NEW.sent_at IS NOT NULL THEN
+            RAISE EXCEPTION 'A certificate notification is created Pending.'
+                USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_notifications_created_pending';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.certificate_id IS DISTINCT FROM OLD.certificate_id
+       OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+       OR NEW.missing_fields IS DISTINCT FROM OLD.missing_fields OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'A certificate notification''s content cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_notifications_identity_immutable';
+    END IF;
+    IF OLD.status <> 'Pending' AND NEW IS DISTINCT FROM OLD THEN
+        RAISE EXCEPTION 'A delivered or closed certificate notification cannot be changed.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_notifications_final';
+    END IF;
+    IF NEW.attempts < OLD.attempts THEN
+        RAISE EXCEPTION 'Attempts never decrease.'
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'certificate_notifications_attempts';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER certificate_notifications_guard BEFORE INSERT OR UPDATE ON certificate_notifications
+    FOR EACH ROW EXECUTE FUNCTION ims_certificate_notifications_guard();
+
+-- Phase 2I.1: an official-information notice that found no current responsible HR waits (Pending, reason
+-- awaiting_responsible_hr) instead of being lost; it becomes due again only when an HR can exist for it: an
+-- Admin appoints a responsible HR for its training, or a user gains the HR role. Nothing is sent here; the
+-- dispatcher re-checks the current responsible HR (never the Admin or a previous HR). No reminder: still one
+-- e-mail at most per notice.
+CREATE FUNCTION ims_certificate_notifications_wake() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- No lost wake-up: the pending notices concerned are locked first and stay locked until this transaction
+-- commits. A dispatcher deciding meanwhile skips them (SKIP LOCKED) instead of parking them unseen; one that
+-- already holds them is waited for, and its parking is then seen by the UPDATE (a new statement).
+BEGIN
+    IF TG_TABLE_NAME = 'responsible_hr_changes' THEN
+        PERFORM 1 FROM public.certificate_notifications n JOIN public.certificates c ON c.id = n.certificate_id
+         WHERE c.application_id = NEW.application_id AND n.status = 'Pending'
+           AND n.kind = 'MissingOfficialInformation'
+           FOR UPDATE OF n;
+        UPDATE public.certificate_notifications n SET reason = NULL
+          FROM public.certificates c
+         WHERE n.certificate_id = c.id AND c.application_id = NEW.application_id AND n.status = 'Pending'
+           AND n.kind = 'MissingOfficialInformation' AND n.reason = 'awaiting_responsible_hr';
+    ELSE
+        PERFORM 1 FROM public.certificate_notifications n
+         WHERE n.status = 'Pending' AND n.kind = 'MissingOfficialInformation'
+           FOR UPDATE;
+        UPDATE public.certificate_notifications n SET reason = NULL
+         WHERE n.status = 'Pending' AND n.kind = 'MissingOfficialInformation'
+           AND n.reason = 'awaiting_responsible_hr';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ims_certificate_notifications_wake() FROM PUBLIC;
+CREATE TRIGGER responsible_hr_changes_wake_certificate_notifications AFTER INSERT ON responsible_hr_changes
+    FOR EACH ROW EXECUTE FUNCTION ims_certificate_notifications_wake();
+CREATE TRIGGER employees_wake_certificate_notifications AFTER UPDATE OF role ON employees
+    FOR EACH ROW WHEN (NEW.role = 'HR' AND OLD.role IS DISTINCT FROM 'HR')
+    EXECUTE FUNCTION ims_certificate_notifications_wake();
+
+SELECT ims_protect_table('certificate_notifications');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261130083615_CertificateNotifications', '10.0.13');
+
+COMMIT;
+

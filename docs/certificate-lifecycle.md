@@ -32,7 +32,7 @@ Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business
 | Source | Can it change today? | Covered by |
 |---|---|---|
 | Evaluation grade / comment | Yes: authorized correction before issuance | `prepareCertificate` in the correction transaction |
-| Trainee name, university | Not through the app (the profile is written once, by the first application; university is required there) | `revalidatePreparing` at handoff (direct fixes, future profile edits) |
+| Trainee name, university | Not for an accepted training: Q34 lets the trainee edit the profile only while none of their applications is Accepted, and a certificate exists only for an accepted training (the profile is written by the first application; university is required there) | `revalidatePreparing` at handoff (direct fixes, future profile edits) |
 | Training status, dates | Not after ending (reopening, AD-63 L9, is not built) | `revalidatePreparing`; a future reopen must call `refreshCertificate` |
 | Final mentor | No (transfers end before the training ends) | `revalidatePreparing` |
 | Field name | Yes (Admin), never blank | `revalidatePreparing` (readiness only checks presence) |
@@ -427,7 +427,129 @@ disabled, original design/language with a corrected source value and a new PDF, 
 rendering, 429 and stale source, no issuance over Invalid), `CertificateLifecycleSchemaTests.cs`, frontend HR page and
 trainee panel tests.
 
+## Phase 2I: certificate e-mails (implemented and tested locally; delivery disabled, copy is a draft)
+
+**Status.** The four bilingual templates (A ready, B reactivated, C missing personal information, D missing official
+information) are **COPY APPROVED BY OWNER — DELIVERY NOT ACTIVATED** (2026-11-30; `CERTIFICATE_EMAIL_TEXTS_STATUS` in
+`backend-workers/src/features/certificates/notifications.ts`). Approving the copy is **not** an authorization to send:
+sending needs a separate owner authorization. A and C carry the owner's exact replacement sentences (A no longer
+assumes the certificate is Private; C no longer promises issuance); B and D are approved unchanged. **C stays
+undeliverable** while no approved post-acceptance completion route exists (`TRAINEE_PROFILE_COMPLETION_PATH` is null;
+the Q34 application form is not such a route). The dispatcher `deliverCertificateNotifications` returns
+`disabled` and sends nothing unless it receives an explicit `{ textsApproved: true }`; nothing in the Worker calls it
+(no route, no Cron), so it is not in the bundle. No reminder e-mail was changed. Migration `CertificateNotifications`
+is local only (not applied on Neon).
+
+**Four notices** (table `certificate_notifications`, one row per notice, append-only, audited):
+
+| Kind | Requirement | Recorded by (database trigger, same transaction) | Recipient | Idempotency key |
+|---|---|---|---|---|
+| `CertificateReady` | C9 | `certificates` Preparing → Valid (only `ims_issue_certificate` can do it) | the trainee | `ready:<certificate>` |
+| `CertificateReactivated` | C20 | insert of a `Reactivated` lifecycle event | the trainee | `reactivated:<event>` |
+| `MissingPersonalInformation` | C44–C48, C60–C62 | an eligible Preparing certificate with missing `traineeName` or `university` | the trainee | `missing-personal:<certificate>` |
+| `MissingOfficialInformation` | C49, C60–C62 | an eligible Preparing certificate with any other missing item | the **current** responsible HR | `missing-official:<certificate>` |
+
+A rolled-back issuance or reactivation records nothing (same transaction). The missing-information notices are
+consolidated (one notice lists every missing item of its kind) and recorded once per certificate (`ON CONFLICT DO
+NOTHING` on the unique key, safe under concurrent refreshes). The personal/official split is an implementation
+proposal for owner review. Revocation and correction requests record no notice.
+
+**Hardening.** The trigger functions are SECURITY DEFINER with a fixed `search_path`, EXECUTE revoked from PUBLIC.
+Nobody can insert a notice directly (`ims_app` and `ims_issuer` have no INSERT; the guard refuses an insert that is not
+Pending with 0 attempts). The guard also keeps the identity columns immutable, a resolved notice final and the attempt
+count non-decreasing. `ims_app` has SELECT and column-level UPDATE of the delivery columns only.
+
+**Delivery (when activated).** The dispatcher claims due Pending notices with `FOR UPDATE SKIP LOCKED` (concurrent
+dispatchers never send the same notice twice), re-checks at send time and resolves without sending (`Unsent` with a
+reason) when the certificate is no longer Valid (`certificate_not_valid`), nothing recorded is still missing
+(`no_longer_missing`; otherwise only the items still missing are listed), there is no current responsible HR
+(superseded by Phase 2I.1: it now waits, see below; never the Admin or a previous HR) or the address is unusable (`no_recipient_address`). A claim
+takes a 10-minute lease. The send happens outside any transaction through the existing `EmailSender`. Outcomes:
+accepted → `Sent`; refused (`FAILED`) → retried 5 min, 15 min, 1 h, 6 h, 24 h after the attempts (AD-60), then
+`Failed`; unknown (`UNKNOWN`) → `Uncertain`, never retried automatically (NEW-19 open). A crash between the send and
+recording its outcome may resend after the lease: delivery is at-least-once in that case, never exactly-once.
+
+**Content and privacy.** Bilingual in one message, Arabic first (AD-60; there is no stored per-user language
+preference, see the open points). Links only to signed-in pages (`/trainee`, `/hr/applications/:id`); never the
+verification code, the public verification link, the certificate content, the grade, a PDF or an attachment. Every
+value is HTML-escaped. Logs record only the kind, the notice id and the outcome.
+
+**Activation requires:** owner approval of the copy; a decision on the language rule; a trainee profile-completion
+destination (none exists; the link goes to `/trainee`); NEW-19; an entry point (Cron) and its schedule; applying the
+migration and grants on Neon; and the issuance activation itself (Phase 2F prerequisites).
+
+### Phase 2I.1: missing-information e-mails C and D (owner authorization 2026-11-30; local, delivery still disabled)
+
+**Language (owner decision).** Certificate e-mails stay bilingual, Arabic and English in one message (AD-60). This
+resolves, for certificates, the earlier proposal to use the recipient's interface language: no per-user language is
+stored or used.
+
+**Verified field classification** (sources: `features/certificates/eligibility.ts`, `domain/certificateEligibility.ts`).
+
+| Group | Item | Source | Who can change it today |
+|---|---|---|---|
+| A. Personal | `traineeName`, `university` | `trainees.full_name`, `trainees.university` (nullable columns) | **Nobody in the app**: written once by the first application, where both are required; changing a recorded profile is open (Q34). Missing only in legacy or directly edited data |
+| B. Training record | `field` | `fields.name` via `training_applications.field_id` (both NOT NULL) | Admin (field name, never blank) |
+| B. Training record | `startDate`, `endDate` | earliest assignment start; final assignment end (NOT NULL) | not after the training ended (reopening, AD-63 L9, is not built) |
+| B. Training record | `agreedHours` | `training_applications.hours` (NOT NULL, > 0) | nobody after submission |
+| B. Training record | `finalMentorName` | `employees.full_name` of the final assignment's mentor (NOT NULL) | not through the app |
+| C. Evaluation | `grade` | verbal grade of the submitted R27 evaluation's frozen scores | the final mentor or the current responsible HR, by an R27 correction of the scores (AD-72) |
+| C. Evaluation | `mentorComment` | the submitted evaluation's comment | the same evaluators (AD-72; required at submission, AD-71) |
+
+Consequences, verified in code and tests:
+
+- A comment-only evaluation (no active criterion, C3) is eligible **without** a grade; `grade` is never listed for it.
+- A missing or unsubmitted evaluation makes the training **ineligible**: no certificate record, so no notice (that is not
+  "missing information"; R28 reminders cover the evaluation).
+- For an eligible certificate, the schema and the R27 rules make every B and C item present, so D is defensive; it
+  can fire only for data changed outside the application.
+- **Blocker:** if any A or B item were missing, no existing authorized workflow lets the trainee (A) or HR (B) supply it
+  for a Preparing certificate. Nothing was invented: C80 corrections apply to Invalid certificates only.
+
+**Q34 and email C (2026-11-30).** The answered Q34 lets the trainee edit the shared profile (the certificate's name and
+university source) only while **none** of their applications is Accepted. A certificate exists only for an accepted
+training, so a trainee whose certificate lacks a name or university still has **no** way to complete it: Q34 gives
+email C no destination, and it stays undelivered.
+
+**Email C (trainee).** Not delivered: `TRAINEE_PROFILE_COMPLETION_PATH` is `null` because no signed-in page lets a trainee
+complete the profile, and `/trainee` cannot edit it. The dispatcher does not claim these notices, so they stay Pending
+and untouched, and the template refuses to render without a real completion page. Activation requires that page, which
+in turn needs Q34 decided.
+
+**Email D (current responsible HR).** Lists the training-record items and the evaluation items separately. Each group
+gets its own wording and its own authorized destination:
+
+- Training record: `/hr/applications/:id`, the HR application view (HR role).
+- Final evaluation: `/hr/evaluations/:applicationId`. The API (`/api/evaluations/:id`) allows only the final mentor and the
+  current responsible HR. A former HR gets 404, the trainee and the Admin get 403, and a request without a session gets 401.
+
+The e-mail never promises that one page edits everything and never suggests HR edits a grade or comment directly. No
+value, grade or comment is shown, only labels.
+
+**No responsible HR.** The notice is no longer closed as `Unsent`. It waits: Pending, no attempt, reason
+`awaiting_responsible_hr`, and the dispatcher no longer claims it. Two SECURITY DEFINER triggers make it due again:
+
+- an Admin appointment (`responsible_hr_changes` insert) wakes that training's waiting notices;
+- a user gaining the HR role (`employees` role update) wakes all waiting notices.
+
+The dispatcher then re-resolves the current responsible HR and either sends once or waits again. No lost
+wake-up: the triggers lock the concerned pending notices until their transaction commits, and the dispatcher skips
+locked notices, so an appointment that commits while a dispatcher decides is never missed (tested). It never sends to the
+Admin or a previous HR. Waiting is not a reminder: at most one e-mail per notice. If the information was completed in the
+meantime, the notice closes `Unsent` (`no_longer_missing`).
+
+**Unchanged:** the A and B e-mails, the append-only table and its guard, recording inside the business transaction, the
+idempotency keys, the AD-60 retry of FAILED, and UNKNOWN as Uncertain (NEW-19). `Sent` means the SMTP server accepted
+the message, not that it reached the inbox.
+
+**Tests:** `backend-workers/test/certificate-notifications.test.ts` (20), plus the catalog tests (audit protection,
+function lists).
+
 ## Open points (owner decisions, not decided here)
+
+- Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized; an approved post-acceptance
+  personal-information completion route before C can be delivered (Q34 does not provide one); an authorized workflow for a missing training-record item of a Preparing certificate;
+  retrying an uncertain send (NEW-19). Language is decided: bilingual (AD-60).
 
 - A `Preparing` record whose training becomes ineligible before issuance: kept with `eligible = false`; its final state
   (cancelled? which status?) is not decided.

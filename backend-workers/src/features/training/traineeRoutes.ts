@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { AppEnv } from '../../context';
-import { DomainError } from '../../domain/errors';
+import { DomainError, StateConflictError } from '../../domain/errors';
 import { verbalGrade } from '../../domain/evaluation';
 import { required } from '../../domain/guard';
 import {
@@ -157,32 +157,8 @@ export const traineeRoutes: Route[] = [
         'SELECT full_name FROM trainees WHERE id = $1',
         [c.var.user!.id],
       );
-      const profile =
-        me[0]?.full_name == null
-          ? traineeProfile({
-              fullName: text('fullName'),
-              phone: text('phone'),
-              university: text('university'),
-              major: text('major'),
-              studyYear: text('studyYear'),
-            })
-          : null;
-      const fieldId = parseGuid(text('fieldId') ?? '');
-      if (!fieldId) throw new DomainError('validation.required', 'Field is required.');
-      const available = period(
-        text('availableFrom'),
-        text('availableTo'),
-        'The available period',
-        'application.invalid_period',
-      );
-      const hours = applicationHours(text('hours'));
-      const mandatory = text('mandatoryForUniversity');
-      if (mandatory !== 'true' && mandatory !== 'false') {
-        throw new DomainError(
-          'validation.required',
-          'Whether the training is mandatory for the university is required.',
-        );
-      }
+      const profile = me[0]?.full_name == null ? profileOf(text) : null;
+      const { fieldId, available, hours, mandatory } = requestOf(text);
 
       const cv = form.getAll('cv').filter((v): v is File => typeof v !== 'string' && v.size > 0);
       if (cv.length !== 1) throw new DomainError('application.cv_required', 'Attach your CV (one file).');
@@ -237,7 +213,7 @@ export const traineeRoutes: Route[] = [
           `INSERT INTO training_applications
              (id, trainee_id, field_id, status, available_from, available_to, hours, mandatory_for_university, submitted_at)
            VALUES ($1, $2, $3, 'Submitted', $4, $5, $6, $7, $8)`,
-          [applicationId, traineeId, fieldId, available.start, available.end, hours, mandatory === 'true', now],
+          [applicationId, traineeId, fieldId, available.start, available.end, hours, mandatory, now],
         );
         for (const f of files) {
           await tx.query(
@@ -262,6 +238,86 @@ export const traineeRoutes: Route[] = [
     },
   },
   {
+    // Q34 (owner, 2026-11-30): the trainee edits their own submitted application, with the same form and the same
+    // validation as the submission, **only before HR accepts it**: while it awaits HR's decision (`Submitted` or
+    // `UnderReview`, the statuses HR decides from). Once decided, it is read-only. Never the status, HR's decision,
+    // attachments or any other record. The profile (name, phone, university, major, study year) belongs to the trainee
+    // and is shared by all their applications, so it may change only while none of them is `Accepted` (an accepted
+    // application's form is read-only, and its training, assignments and certificate read that profile).
+    // Race-safe: the trainee's application rows are locked first, so an acceptance either commits before (the edit is
+    // refused, 409) or waits for the edit to commit; the update itself re-checks the status.
+    method: 'PUT',
+    path: '/api/trainee/applications/:id',
+    policy: 'Trainee',
+    rateLimited: true,
+    async handle(c) {
+      const applicationId = routeId(c);
+      const form = await readForm(c);
+      if (!form) return statusProblem(415, c.var.traceId, true);
+      const text = (name: string) => {
+        const value = form.get(name);
+        return typeof value === 'string' ? value : null;
+      };
+      if (form.has('cv') || form.has('letters')) {
+        throw new DomainError('application.attachments_not_editable', 'Attachments cannot be changed.');
+      }
+      const request = requestOf(text);
+      const profile = PROFILE_FIELDS.some((name) => form.has(name)) ? profileOf(text) : null;
+      const traineeId = c.var.user!.id;
+
+      const found = await c.var.db.transaction(c.var.actor, async (tx) => {
+        const { rows: mine } = await tx.query<{ id: string; status: ApplicationStatus; field_id: string }>(
+          'SELECT id, status, field_id FROM training_applications WHERE trainee_id = $1 ORDER BY id FOR UPDATE',
+          [traineeId],
+        );
+        const target = mine.find((a) => a.id === applicationId);
+        if (!target) return false; // missing or another trainee's: the same 404
+        if (!EDITABLE_STATUSES.includes(target.status)) {
+          throw new StateConflictError('application.not_editable', 'The application can no longer be changed.');
+        }
+        if (profile && mine.some((a) => a.status === 'Accepted')) {
+          throw new StateConflictError(
+            'application.profile_locked',
+            'Your personal information can no longer be changed: an application was accepted.',
+          );
+        }
+        if (request.fieldId !== target.field_id) {
+          const { rows } = await tx.query('SELECT 1 FROM fields WHERE id = $1 AND is_active', [request.fieldId]);
+          if (rows.length === 0) {
+            throw new DomainError('application.field_unavailable', 'The selected field is not available.');
+          }
+        }
+        const { rowCount } = await tx.query(
+          `UPDATE training_applications
+              SET field_id = $3, available_from = $4, available_to = $5, hours = $6, mandatory_for_university = $7
+            WHERE id = $1 AND trainee_id = $2 AND status = ANY($8::text[])`,
+          [
+            applicationId,
+            traineeId,
+            request.fieldId,
+            request.available.start,
+            request.available.end,
+            request.hours,
+            request.mandatory,
+            EDITABLE_STATUSES,
+          ],
+        );
+        if (rowCount === 0) {
+          throw new StateConflictError('application.not_editable', 'The application can no longer be changed.');
+        }
+        if (profile) {
+          await tx.query(
+            'UPDATE trainees SET full_name = $2, phone = $3, university = $4, major = $5, study_year = $6 WHERE id = $1',
+            [traineeId, profile.fullName, profile.phone, profile.university, profile.major, profile.studyYear],
+          );
+        }
+        return true;
+      });
+      if (!found) return statusProblem(404, c.var.traceId, true);
+      return json({ id: applicationId });
+    },
+  },
+  {
     // A temporary link to one of the trainee's own files.
     method: 'POST',
     path: '/api/trainee/attachments/:id/link',
@@ -273,6 +329,39 @@ export const traineeRoutes: Route[] = [
     },
   },
 ];
+
+/** Q34: an application can be edited by its trainee only while it awaits HR's decision. */
+export const EDITABLE_STATUSES: ApplicationStatus[] = ['Submitted', 'UnderReview'];
+const PROFILE_FIELDS = ['fullName', 'phone', 'university', 'major', 'studyYear'] as const;
+
+/** The profile part of the application form (PDF §8), validated as at the first submission. */
+function profileOf(text: (name: string) => string | null) {
+  return traineeProfile({
+    fullName: text('fullName'),
+    phone: text('phone'),
+    university: text('university'),
+    major: text('major'),
+    studyYear: text('studyYear'),
+  });
+}
+
+/** The request part of the application form (PDF §4), validated as at the submission. */
+function requestOf(text: (name: string) => string | null) {
+  const fieldId = parseGuid(text('fieldId') ?? '');
+  if (!fieldId) throw new DomainError('validation.required', 'Field is required.');
+  const available = period(
+    text('availableFrom'),
+    text('availableTo'),
+    'The available period',
+    'application.invalid_period',
+  );
+  const hours = applicationHours(text('hours'));
+  const mandatory = text('mandatoryForUniversity');
+  if (mandatory !== 'true' && mandatory !== 'false') {
+    throw new DomainError('validation.required', 'Whether the training is mandatory for the university is required.');
+  }
+  return { fieldId, available, hours, mandatory: mandatory === 'true' };
+}
 
 async function readForm(c: Context<AppEnv>): Promise<FormData | null> {
   if (!(c.req.header('content-type') ?? '').toLowerCase().startsWith('multipart/form-data')) return null;

@@ -3,13 +3,15 @@ import { Link } from 'react-router';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { openFileLink } from '../../lib/fileLinks';
+import { ApplicationForm } from './ApplicationForm';
 import { CertificatePanel } from './CertificatePanel';
-import type { MyApplication, MyCertificate } from './models';
+import type { FieldOption, MyApplication, MyCertificate, Profile } from './models';
 import { traineeApi } from './traineeApi';
 
 /**
  * The status board (PDF §4): where each of the trainee's own applications stands; no other trainee is visible. A rejected
- * application shows the reason HR recorded (AD-61).
+ * application shows the reason HR recorded (AD-61). Q34: each application also shows the application form with its
+ * submitted values, editable until HR decides it and read-only afterwards.
  */
 export function TraineeHome() {
   const { t, language } = useI18n();
@@ -17,11 +19,20 @@ export function TraineeHome() {
   const [applications, setApplications] = useState<MyApplication[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [certificates, setCertificates] = useState<MyCertificate[]>([]);
+  // The form's data; without it the board still works (the forms are just not shown).
+  const [form, setForm] = useState<{ fields: FieldOption[]; profile: Profile } | null>(null);
+
+  const loadForm = () =>
+    Promise.all([traineeApi.fields(), traineeApi.profile()]).then(
+      ([fields, profile]) => setForm({ fields, profile }),
+      () => setForm(null),
+    );
 
   useEffect(() => {
     traineeApi.applications().then(
       (list) => {
         setApplications(list);
+        if (list.length > 0) void loadForm();
         // Certificates exist only for accepted trainings; the board works without them if they cannot be read.
         if (list.some((a) => a.status === 'Accepted')) {
           traineeApi.certificates().then(setCertificates, () => undefined);
@@ -111,6 +122,29 @@ export function TraineeHome() {
                   .map((c) => (
                     <CertificatePanel key={c.id} certificate={c} />
                   ))}
+                {form && (
+                  <details open className="rounded-control border border-border p-3">
+                    <summary className="cursor-pointer font-semibold text-heading">
+                      {t('trainee.edit.formLabel')}
+                    </summary>
+                    <div className="mt-4">
+                      <ApplicationForm
+                        // Remounted after a save so the fields show the saved values.
+                        key={`${a.id}-${a.status}-${a.availableFrom}-${a.availableTo}-${a.hours}-${a.field.id}-${String(a.mandatoryForUniversity)}-${form.profile.fullName}-${form.profile.university}`}
+                        fields={form.fields}
+                        profile={form.profile}
+                        application={a}
+                        profileEditable={!applications.some((x) => x.status === 'Accepted')}
+                        onSubmit={async (data) => {
+                          await traineeApi.update(a.id, data);
+                          toast('trainee.edit.saved');
+                          setApplications(await traineeApi.applications());
+                          await loadForm();
+                        }}
+                      />
+                    </div>
+                  </details>
+                )}
                 {a.attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {a.attachments.map((file) => (

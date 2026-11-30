@@ -160,3 +160,8 @@ GRANT EXECUTE ON FUNCTION ims_save_certificate_correction(uuid, uuid, text, text
 -- C80 removal (owner approval after Phase 2H.1; migration CertificateCorrectionResets; local only): the current
 -- responsible HR removes one value's active correction through this function only (append-only; never DELETE).
 GRANT EXECUTE ON FUNCTION ims_reset_certificate_correction(uuid, uuid, text, timestamptz) TO ims_app;
+-- Certificates Phase 2I (AD-75 C9, C20, C44–C49, C60–C62; migration CertificateNotifications; local only): certificate
+-- e-mails. Enqueued only by database triggers inside the business transactions (never inserted by the Worker); the
+-- dispatcher (disabled: copy approved, sending not authorized) reads them and records the delivery state only.
+GRANT SELECT ON certificate_notifications TO ims_app;
+GRANT UPDATE (status, attempts, next_attempt_at, last_attempt_at, sent_at, recipient_id, reason) ON certificate_notifications TO ims_app;

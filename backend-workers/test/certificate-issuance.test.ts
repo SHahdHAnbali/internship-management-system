@@ -1334,11 +1334,13 @@ describe('future revocation, correction and reactivation: compatible, not implem
           ORDER BY proname`,
       ),
     );
-    // Phase 2H added the lifecycle functions (tested in certificate-management.test.ts and below).
+    // Phase 2H added the lifecycle functions (tested in certificate-management.test.ts and below); Phase 2I the trigger
+    // that records the "reactivated" notice (certificate-notifications.test.ts).
     expect(functions.map((f) => f.proname)).toEqual([
       'ims_certificate_corrected_date',
       'ims_certificate_correction_requester',
       'ims_certificate_corrections_guard',
+      'ims_certificate_notify_reactivated',
       'ims_reactivate_certificate',
       'ims_reactivate_certificate_with_pdf',
       'ims_request_certificate_correction',

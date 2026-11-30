@@ -691,7 +691,7 @@
         "hours": "Enter the number of hours as a whole number greater than zero.",
         "invalid": "Please check the form: every field except the university letter is required."
       },
-      "profileRecorded": "These details were recorded with your first application. Changing them is not available yet."
+      "profileRecorded": "These details were recorded with your first application. You can change them from your application form on your page while none of your applications has been accepted."
     },
     "certificate": {
       "title": "Certificate",
@@ -707,6 +707,23 @@
       "changeFailed": "The certificate visibility could not be changed.",
       "stateInvalid": "Invalid",
       "invalidHint": "This certificate was revoked: it cannot be viewed or downloaded now, and its public page shows Invalid."
+    },
+    "edit": {
+      "formLabel": "Application form",
+      "intro": "You can edit and save your application while it awaits HR’s decision. Once it is accepted, it can no longer be changed.",
+      "save": "Save changes",
+      "saved": "Your changes to the application have been saved.",
+      "attachments": "Attachments stay as submitted with the application and can be opened from the application card. They cannot be changed here.",
+      "profileLocked": "Your personal details can no longer be changed because one of your applications has been accepted.",
+      "profileReadOnly": "Your details as recorded.",
+      "locked": {
+        "Accepted": "This application has been accepted and can no longer be modified.",
+        "Rejected": "This application has been decided and can no longer be modified."
+      },
+      "errors": {
+        "notEditable": "This application can no longer be changed because it has been decided. Refresh the page to see its current status.",
+        "profileLocked": "Your personal details can no longer be changed because one of your applications has been accepted."
+      }
     }
   },
   "employee": {

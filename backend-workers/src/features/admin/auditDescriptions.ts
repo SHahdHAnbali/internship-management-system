@@ -21,6 +21,7 @@ export const AUDITED_TABLES = [
   'assignments',
   'certificate_corrections',
   'certificate_lifecycle_events',
+  'certificate_notifications',
   'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
@@ -69,6 +70,8 @@ export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'certificate_pdf_attempts',
   // C80: the corrected printed values are certificate content (C24); the viewer shows the correction request instead.
   'certificate_corrections',
+  // Phase 2I: certificate e-mails reveal certificate events (C11, C23 shows the lifecycle events instead).
+  'certificate_notifications',
 ] as const;
 
 /** The audited tables the Admin viewer shows and filters by. */

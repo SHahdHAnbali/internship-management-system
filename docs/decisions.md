@@ -498,6 +498,23 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
   «إلغاء التصحيح والرجوع للقيمة الرسمية» (remove the correction and use the official value): append-only (history kept,
   the latest operation per value counts), Invalid only, nothing rendered or reactivated.
 
+**Certificate e-mails (Certificates Phase 2I and 2I.1, 2026-11-30; implemented locally; COPY APPROVED BY OWNER — DELIVERY NOT ACTIVATED)**
+
+- C9 (ready), C20 (reactivated), C44–C49 and C60–C62 (missing information) are recorded as notices and delivered by a
+  disabled dispatcher; see [certificate-lifecycle.md](certificate-lifecycle.md), Phases 2I and 2I.1.
+- *Owner decision (Phase 2I.1):* certificate e-mails stay **bilingual in one message** (AD-60); no per-user e-mail
+  language is stored or used. This resolves the Phase 2I language proposal.
+- **Open, for the owner:**
+  1. *Answered (owner, 2026-11-30):* the copy of A, B, C and D is approved, with the owner's exact replacement
+     sentences in A (no assumed Private status) and C (no promised issuance); B and D unchanged. **This approves the
+     wording only; sending is not authorized** and needs a separate authorization.
+  2. An approved post-acceptance personal-information completion route. Q34 allows profile edits only before any
+     acceptance, so it is not one. Until such a route exists, email C stays undeliverable (`TRAINEE_PROFILE_COMPLETION_PATH`
+     is null).
+  3. No authorized workflow supplies a missing training-record item of a Preparing certificate. This cannot happen
+     through the app today; it is recorded as a blocker, not built.
+  4. NEW-19 for uncertain sends (not retried).
+
 **Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
 
 - **C79 Verification code:** at least **128 bits of cryptographically secure randomness**, generated once per
@@ -671,7 +688,7 @@ The first AD-75 record listed these four points as conflicts with earlier decisi
 | Q31 | **Removing an evaluation criterion:** the PDF lists only name, weight and order, has no active flag, and forbids deletion. How does an Admin retire a criterion? *Answered (owner, AD-66):* an active/inactive status; criteria are never deleted. | Admin module: criteria can be added and edited only |
 | Q32 | **Department of a staff member:** the PDF's Employee table has it, but Google sign-in doesn't provide it. Who sets it, and can the Admin edit it? | Admin users page shows it read-only |
 | Q33 | **Session lifetime:** how long should a user stay signed in? Today the cookie is browser-session-only, with an 8-hour sliding idle timeout (assumption B3; the PDF sets none), so a session ends after 8 h without activity or when the browser fully quits. Should it persist across browser restarts (`Max-Age`), for how long when idle, and with what absolute maximum? A longer lifetime would also need server-side revocation on sign-out | **Answered by AD-44** (7 days idle, 30 days absolute, persistent cookie, server-side revocation) |
-| Q34 | **Trainee profile after the first application:** the PDF stores it on the trainee. May a later application (or the trainee) change it, and should each application keep a copy as submitted (the owner's preliminary snapshot idea)? | Today the first application records it and later forms do not change it (AD-47) |
+| Q34 | **Trainee profile after the first application:** the PDF stores it on the trainee. May a later application (or the trainee) change it, and should each application keep a copy as submitted (the owner's preliminary snapshot idea)? | Today the first application records it and later forms do not change it (AD-47). *Answered (owner, 2026-11-30; implemented locally, not committed):* after submitting, the trainee keeps seeing the **existing** application form on their page, filled with the submitted values, next to the existing status board, and may edit and save it **only before HR accepts it**; afterwards the form stays visible, read-only, and the API refuses every edit. *Implementation:* `PUT /api/trainee/applications/:id` (same multipart form and validation as the submission), allowed only while the application awaits HR's decision (`Submitted` or `UnderReview`, the statuses HR decides from); *Owner decision (2026-11-30, final):* `Submitted` and `UnderReview`: visible and editable; `Accepted` and `Rejected`: visible and **read-only**; the status board stays visible in every state. The profile is stored once per trainee and shared by all their applications, so it changes only while none of them is `Accepted` (otherwise an accepted application's form would change). Attachments are not editable (they are insert-only; replacing a CV is not defined). No snapshot per application is kept (the preliminary snapshot idea is not built). |
 | Q35 | **Application form rules:** which fields are mandatory, how many CVs and letters, the period as two dates, hours as a whole number? | Implemented as AD-47 describes, pending confirmation |
 | Q36 | **Rejection reason:** may the trainee see it? | *Answered (owner, 2026-11-10, AD-61):* yes, in the rejection e-mail and on the trainee's application-status page. Reasons recorded earlier are shown too (NEW-25, answered 2026-11-10). *Status:* on the application-status page, **deployed 2026-11-10** (Worker `3f953830`, Pages `ff7586bf`; production visual verification pending a legitimate rejected application); in the rejection e-mail, **not built** |
 | Q37 | **Editing:** may an employee edit their own progress notes, and HR its contact-log entries? Who else reads progress notes (HR)? *Partly answered (owner, 2026-11-13, AD-65):* after a transfer, the mentor of the training's latest assignment reads the earlier mentors' notes, read-only | No editing offered; otherwise notes visible to their author only |

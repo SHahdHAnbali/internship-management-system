@@ -13,6 +13,7 @@ const BUSINESS_TABLES = [
   'assignments',
   'certificate_corrections',
   'certificate_lifecycle_events',
+  'certificate_notifications',
   'certificate_pdf_attempts',
   'certificate_templates',
   'certificates',
@@ -79,6 +80,27 @@ const AUDIT = {
  * evaluation_scores: the final evaluation write guards (S2.2, K1 option B, migration EvaluationWriteGuards).
  */
 const EXTRA_TRIGGERS: Record<string, object[]> = {
+  // Certificates Phase 2I.1: a waiting official-information notice becomes due again when an HR can exist for it.
+  employees: [
+    {
+      name: 'employees_wake_certificate_notifications',
+      enabled: true,
+      timing: 'AFTER',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_certificate_notifications_wake',
+    },
+  ],
+  responsible_hr_changes: [
+    {
+      name: 'responsible_hr_changes_wake_certificate_notifications',
+      enabled: true,
+      timing: 'AFTER',
+      level: 'ROW',
+      events: ['INSERT'],
+      fn: 'ims_certificate_notifications_wake',
+    },
+  ],
   evaluations: [
     {
       name: 'evaluations_guard',
@@ -131,6 +153,35 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       events: ['INSERT', 'UPDATE'],
       fn: 'ims_certificates_guard',
     },
+    // Certificates Phase 2I: records the trainee/HR notice for missing information, once per certificate and kind.
+    {
+      name: 'certificates_notify_missing',
+      enabled: true,
+      timing: 'AFTER',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_certificate_notify_missing',
+    },
+    // Certificates Phase 2I: records the "certificate ready" notice when a certificate becomes Valid by issuance.
+    {
+      name: 'certificates_notify_ready',
+      enabled: true,
+      timing: 'AFTER',
+      level: 'ROW',
+      events: ['UPDATE'],
+      fn: 'ims_certificate_notify_ready',
+    },
+  ],
+  // Certificates Phase 2I: a notification is created Pending; identity never changes; a resolved one is final.
+  certificate_notifications: [
+    {
+      name: 'certificate_notifications_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_certificate_notifications_guard',
+    },
   ],
   // Certificates Phase 2H.1 (C80): the certificate-only corrections are insert-only (migration CertificateCorrections).
   certificate_corrections: [
@@ -152,6 +203,15 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       level: 'ROW',
       events: ['UPDATE'],
       fn: 'ims_certificate_lifecycle_events_guard',
+    },
+    // Certificates Phase 2I: one "certificate reactivated" notice per reactivation event.
+    {
+      name: 'certificate_lifecycle_events_notify_reactivated',
+      enabled: true,
+      timing: 'AFTER',
+      level: 'ROW',
+      events: ['INSERT'],
+      fn: 'ims_certificate_notify_reactivated',
     },
   ],
   // Certificates Phase 2F: a PDF attempt is created Pending, resolved once, Issued only as its certificate's issued PDF
@@ -245,7 +305,11 @@ describe('audit and no-delete protection (database catalog)', () => {
     // Every table found, including any added later, must carry the three protections.
     for (const table of business) {
       const extra = EXTRA_TRIGGERS[table] ?? [];
-      expect(byTable.get(table), table).toEqual([AUDIT, ...extra, NO_DELETE, NO_TRUNCATE]);
+      // The catalog lists triggers by name.
+      const expected = [AUDIT, ...extra, NO_DELETE, NO_TRUNCATE].sort((x, y) =>
+        (x as { name: string }).name < (y as { name: string }).name ? -1 : 1,
+      );
+      expect(byTable.get(table), table).toEqual(expected);
     }
     // The known tables, so that a new one is a deliberate change here too.
     expect(business).toEqual(BUSINESS_TABLES);

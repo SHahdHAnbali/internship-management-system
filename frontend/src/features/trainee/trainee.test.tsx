@@ -44,6 +44,14 @@ function formApi(submission: (form: FormData) => Response, profile: object = NO_
   return sent;
 }
 
+/** The board without the form's data (these tests are about the board; the form has its own tests). */
+const boardOnly = (handler: Parameters<typeof mockFetch>[0]) =>
+  mockFetch((method, url, body) =>
+    url === '/api/trainee/fields' || url === '/api/trainee/profile'
+      ? [404]
+      : handler(method, url, body),
+  );
+
 describe('application form (PDF §4)', () => {
   async function fill(
     user: ReturnType<typeof userEvent.setup>,
@@ -155,7 +163,7 @@ describe('application form (PDF §4)', () => {
 
 describe('status board', () => {
   it("lists the trainee's own applications with their status, and opens a file through a temporary link", async () => {
-    const fetchMock = mockFetch((method) => {
+    const fetchMock = boardOnly((method) => {
       if (method === 'POST')
         return [200, { url: '/api/files?token=abc', expiresAt: '2027-01-01T00:00:00Z' }];
       return [
@@ -231,7 +239,7 @@ describe('rejection reason on the status board (AD-61)', () => {
   ] as const)(
     'in %s: shows the reason as plain text under a rejected application only',
     async (language, raw, label, rejected) => {
-      mockFetch(() => [200, board]);
+      boardOnly(() => [200, board]);
       const { container } = renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], {
         url: '/trainee',
         i18n: testI18n(JSON.parse(raw), language),
@@ -259,7 +267,7 @@ describe('rejection reason on the status board (AD-61)', () => {
   );
 
   it('never shows a reason for an application that is not Rejected, even if one were sent', async () => {
-    mockFetch(() => [
+    boardOnly(() => [
       200,
       [application('u', 'Under review field', 'UnderReview', 'Should not appear')],
     ]);
@@ -321,7 +329,7 @@ describe('final evaluation on the status board (S2.5)', () => {
   ] as const)(
     'in %s: each card shows its own grade and original submission date; no grade label without a grade; nothing before submission',
     async (language, raw, gradeLabel, dateLabel, noGrade, veryGood, poor) => {
-      mockFetch(() => [200, board]);
+      boardOnly(() => [200, board]);
       renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], {
         url: '/trainee',
         i18n: testI18n(JSON.parse(raw), language),
@@ -362,7 +370,7 @@ describe('final evaluation on the status board (S2.5)', () => {
   );
 
   it('renders only the grade and date even if more were sent; no left/right layout classes', async () => {
-    mockFetch(() => [
+    boardOnly(() => [
       200,
       [
         card('g', 'Graded field', {
@@ -385,5 +393,184 @@ describe('final evaluation on the status board (S2.5)', () => {
       expect(within(graded).queryByText(hidden, { exact: false })).not.toBeInTheDocument();
     for (const element of container.querySelectorAll('[class]'))
       expect(element.getAttribute('class')).not.toMatch(/\b(ml|mr|pl|pr|left|right)-/);
+  });
+});
+
+describe('Q34: the submitted application form on the board (editable until HR decides)', () => {
+  const application = (overrides: object = {}) => ({
+    id: 'a1',
+    field: { id: 'f1', name: 'Backend' },
+    status: 'Submitted',
+    availableFrom: '2027-02-01',
+    availableTo: '2027-04-30',
+    hours: 240,
+    mandatoryForUniversity: true,
+    submittedAt: '2026-10-29T10:00:00Z',
+    decidedAt: null,
+    rejectionReason: null,
+    attachments: [{ id: 'x1', kind: 'Cv', fileName: 'cv.pdf', sizeBytes: 4 }],
+    ...overrides,
+  });
+
+  /** The board's API; `put` answers the edit and records it. */
+  function boardApi(
+    board: () => object[],
+    put: (form: FormData) => Response = () => json(200, { id: 'a1' }),
+  ) {
+    const sent: { url: string; form: FormData }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/trainee/fields')
+          return json(200, [
+            { id: 'f1', name: 'Backend', description: null },
+            { id: 'f2', name: 'Frontend', description: null },
+          ]);
+        if (url === '/api/trainee/profile') return json(200, RECORDED);
+        if (url === '/api/trainee/applications') return json(200, board());
+        if (url === '/api/trainee/certificates') return json(200, []);
+        if (init?.method === 'PUT') {
+          sent.push({ url, form: init.body as FormData });
+          return put(init.body as FormData);
+        }
+        return json(404, {});
+      }),
+    );
+    return sent;
+  }
+
+  const renderBoard = () =>
+    renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], { url: '/trainee' });
+
+  it('shows the existing form with the saved values next to the unchanged status, and saves an edit before the decision', async () => {
+    let hours = 240;
+    const sent = boardApi(
+      () => [application({ hours })],
+      (form) => {
+        hours = Number(form.get('hours'));
+        return json(200, { id: 'a1' });
+      },
+    );
+    renderBoard();
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'trainee.edit.formLabel' });
+    expect(screen.getByText('training.applicationStatus.Submitted')).toBeInTheDocument();
+    expect(within(form).getByLabelText('training.fields.field')).toHaveValue('f1');
+    expect(within(form).getByLabelText('training.fields.availableFrom')).toHaveValue('2027-02-01');
+    expect(within(form).getByLabelText('training.fields.availableTo')).toHaveValue('2027-04-30');
+    expect(within(form).getByLabelText('training.fields.hours')).toHaveValue(240);
+    expect(within(form).getByLabelText('training.yes')).toBeChecked();
+    // No accepted application: the shared profile is editable, with its recorded values.
+    expect(within(form).getByLabelText('training.profile.university')).toHaveValue(
+      'Example University',
+    );
+    // Attachments are not re-uploaded here.
+    expect(within(form).queryByLabelText('training.attachmentKind.Cv')).not.toBeInTheDocument();
+
+    const hoursInput = within(form).getByLabelText('training.fields.hours');
+    await user.clear(hoursInput);
+    await user.type(hoursInput, '300');
+    await user.click(within(form).getByRole('button', { name: 'trainee.edit.save' }));
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.url).toBe('/api/trainee/applications/a1');
+    expect(sent[0]!.form.get('hours')).toBe('300');
+    expect(sent[0]!.form.get('fieldId')).toBe('f1');
+    expect(sent[0]!.form.get('university')).toBe('Example University');
+    expect(sent[0]!.form.has('cv')).toBe(false);
+    expect(await screen.findByText('trainee.edit.saved')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('form', { name: 'trainee.edit.formLabel' })).getByLabelText(
+          'training.fields.hours',
+        ),
+      ).toHaveValue(300),
+    );
+  });
+
+  it('after acceptance: the saved form stays visible, read-only, with no save action and a clear message', async () => {
+    const sent = boardApi(() => [application({ status: 'Accepted' })]);
+    renderBoard();
+    const form = await screen.findByRole('form', { name: 'trainee.edit.formLabel' });
+    expect(within(form).getByText('trainee.edit.locked.Accepted')).toBeInTheDocument();
+    expect(within(form).getByLabelText('training.fields.hours')).toBeDisabled();
+    expect(within(form).getByLabelText('training.fields.hours')).toHaveValue(240);
+    expect(within(form).getByLabelText('training.fields.field')).toBeDisabled();
+    expect(
+      within(form).queryByRole('button', { name: 'trainee.edit.save' }),
+    ).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText('training.profile.fullName')).not.toBeInTheDocument();
+    expect(within(form).getByText('Lina Haddad')).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it('Rejected (owner decision): the saved form stays visible, prefilled and read-only, next to the status and the reason', async () => {
+    const sent = boardApi(() => [
+      application({
+        status: 'Rejected',
+        rejectionReason: 'Synthetic reason',
+        mandatoryForUniversity: false,
+      }),
+    ]);
+    renderBoard();
+    const form = await screen.findByRole('form', { name: 'trainee.edit.formLabel' });
+    expect(screen.getByText('training.applicationStatus.Rejected')).toBeInTheDocument();
+    expect(screen.getByText('Synthetic reason')).toBeInTheDocument();
+    expect(within(form).getByText('trainee.edit.locked.Rejected')).toBeInTheDocument();
+    expect(within(form).getByLabelText('training.fields.field')).toHaveValue('f1');
+    expect(within(form).getByLabelText('training.fields.availableFrom')).toHaveValue('2027-02-01');
+    expect(within(form).getByLabelText('training.fields.hours')).toHaveValue(240);
+    expect(within(form).getByLabelText('training.no')).toBeChecked();
+    for (const control of within(form)
+      .getAllByRole('spinbutton')
+      .concat(within(form).getAllByRole('radio'))) {
+      expect(control).toBeDisabled();
+    }
+    expect(
+      within(form).queryByRole('button', { name: 'trainee.edit.save' }),
+    ).not.toBeInTheDocument();
+    expect(within(form).queryByRole('button')).not.toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it('UnderReview stays editable', async () => {
+    boardApi(() => [application({ status: 'UnderReview' })]);
+    renderBoard();
+    const form = await screen.findByRole('form', { name: 'trainee.edit.formLabel' });
+    expect(within(form).getByLabelText('training.fields.hours')).toBeEnabled();
+    expect(within(form).getByRole('button', { name: 'trainee.edit.save' })).toBeEnabled();
+  });
+
+  it('a pending application of a trainee with an accepted one: the request is editable, the shared profile is not', async () => {
+    boardApi(() => [
+      application(),
+      application({ id: 'a0', status: 'Accepted', field: { id: 'f2', name: 'Frontend' } }),
+    ]);
+    renderBoard();
+    const forms = await screen.findAllByRole('form', { name: 'trainee.edit.formLabel' });
+    const pending = forms[0]!;
+    expect(within(pending).getByLabelText('training.fields.hours')).toBeEnabled();
+    expect(within(pending).queryByLabelText('training.profile.university')).not.toBeInTheDocument();
+    expect(within(pending).getByText('trainee.edit.profileLocked')).toBeInTheDocument();
+  });
+
+  it('shows the refusal when HR decided meanwhile (409), and the validation messages of the form', async () => {
+    let answer = json(409, { code: 'application.not_editable', status: 409 });
+    boardApi(
+      () => [application()],
+      () => answer,
+    );
+    renderBoard();
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'trainee.edit.formLabel' });
+    await user.click(within(form).getByRole('button', { name: 'trainee.edit.save' }));
+    expect(await within(form).findByRole('alert')).toHaveTextContent(
+      'trainee.edit.errors.notEditable',
+    );
+    answer = json(400, { code: 'application.invalid_period', status: 400 });
+    await user.click(within(form).getByRole('button', { name: 'trainee.edit.save' }));
+    await waitFor(() =>
+      expect(within(form).getByRole('alert')).toHaveTextContent('trainee.apply.errors.period'),
+    );
   });
 });

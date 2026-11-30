@@ -660,6 +660,100 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateNotification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("certificate_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTimeOffset?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_attempt_at");
+
+                    b.PrimitiveCollection<string[]>("MissingFields")
+                        .HasColumnType("text[]")
+                        .HasColumnName("missing_fields");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid?>("RecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recipient_id");
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_certificate_notifications");
+
+                    b.HasIndex("CertificateId")
+                        .HasDatabaseName("ix_certificate_notifications_certificate_id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificate_notifications_idempotency_key");
+
+                    b.HasIndex("Status", "NextAttemptAt")
+                        .HasDatabaseName("ix_certificate_notifications_status_next_attempt_at");
+
+                    b.ToTable("certificate_notifications", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_certificate_notifications_attempts", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_certificate_notifications_kind", "kind IN ('CertificateReady', 'CertificateReactivated', 'MissingPersonalInformation', 'MissingOfficialInformation')");
+
+                            t.HasCheckConstraint("ck_certificate_notifications_missing_fields", "(kind = 'MissingPersonalInformation' AND cardinality(missing_fields) > 0 AND missing_fields <@ ARRAY['traineeName', 'university']::text[]) OR (kind = 'MissingOfficialInformation' AND cardinality(missing_fields) > 0 AND missing_fields <@ ARRAY['field', 'startDate', 'endDate', 'agreedHours', 'finalMentorName', 'grade', 'mentorComment']::text[]) OR (kind IN ('CertificateReady', 'CertificateReactivated') AND missing_fields IS NULL)");
+
+                            t.HasCheckConstraint("ck_certificate_notifications_sent", "(status = 'Sent') = (sent_at IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_certificate_notifications_status", "status IN ('Pending', 'Sent', 'Failed', 'Uncertain', 'Unsent')");
+                        });
+                });
+
             modelBuilder.Entity("Ims.Domain.Certificates.CertificatePdfAttempt", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2194,6 +2288,16 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_certificate_lifecycle_events_employees_hr_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificateNotification", b =>
+                {
+                    b.HasOne("Ims.Domain.Certificates.Certificate", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_notifications_certificates_certificate_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Certificates.CertificatePdfAttempt", b =>

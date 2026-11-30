@@ -55,6 +55,8 @@ public interface IAppDbContext
 
     DbSet<CertificateCorrection> CertificateCorrections { get; }
 
+    DbSet<CertificateNotification> CertificateNotifications { get; }
+
     DbSet<UserSession> UserSessions { get; }
 
     DbSet<TrainingApplication> TrainingApplications { get; }
