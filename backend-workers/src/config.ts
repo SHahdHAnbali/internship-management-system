@@ -53,6 +53,14 @@ export interface Bindings {
    */
   CERTIFICATE_EMAILS?: string;
   /**
+   * Certificate operations: `enabled` is the owner's explicit authorization (here: the HR reactivation without a
+   * correction). Never sufficient alone: the gates of features/certificates/activation.ts must hold, including the HR
+   * signature (C8), which no setting can satisfy. The issuance itself runs in the dedicated Worker
+   * `ims-certificate-issuer` (src/issuer.ts), the only holder of the `ims_issuer` credential (Phase 2F.1): `ims-api`
+   * never has ISSUER_DATABASE_URL or a Browser Run binding. Absent from every committed configuration.
+   */
+  CERTIFICATE_OPERATIONS?: string;
+  /**
    * The pending-request reminder's launch cutoff (NEW-05, AD-61 item 18): the UTC instant of its first production
    * activation, e.g. `2026-11-20T10:15:00Z`. Only requests created at or after it are reminded. Set once in
    * wrangler.jsonc and never changed; empty, missing or invalid: the reminder job does nothing (fail closed).

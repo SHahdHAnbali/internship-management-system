@@ -1,0 +1,31 @@
+// ims-certificate-issuer: the dedicated Worker of the certificate issuance and corrected-PDF completion (owner decision,
+// option A, 2026-11-30; docs/certificate-lifecycle.md). Separate from ims-api (wrangler.jsonc): its own entry, build and
+// bindings. NOT DEPLOYED: local configuration only; deploying it, setting its secrets and registering its triggers each
+// need a separate owner authorization.
+// Secrets (never in this file): DATABASE_URL (ims_app) and ISSUER_DATABASE_URL (ims_issuer). This is the ONLY Worker that
+// may hold ISSUER_DATABASE_URL (Phase 2F.1); never an owner or administrator credential.
+// Activation (all required, fail closed in code; the HR signature C8 is a code constant and cannot be set here):
+// CERTIFICATE_OPERATIONS=enabled, CERTIFICATE_EMAILS=enabled and EVENT_EMAILS=enabled (as on ims-api), the secrets, and
+// the bindings below. None of the three variables is set in this file.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ims-certificate-issuer",
+  "main": "src/issuer.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat", "nodejs_compat_do_not_populate_process_env"],
+  // No HTTP surface: no route, no workers.dev and no preview URL.
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // The same five daily invocations as ims-api, in UTC: 03:05, 21:05 and 22:05; 06:00 and 07:00. Two cron triggers.
+  "triggers": { "crons": ["5 3,21,22 * * *", "0 6,7 * * *"] },
+  // The shared certificate renderer (the template editor's own component, rendered on the server; see
+  // src/features/certificates/pdf/rendererModule.d.ts), resolved for this Worker only. React resolves from the frontend.
+  "alias": {
+    "@ims/certificate-renderer": "../frontend/src/features/admin/certificate/renderCertificateMarkup.ts",
+  },
+  // Private R2 storage (the same private bucket as ims-api; PDFs under certificates/, never public).
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "ims-files" }],
+  // Browser Run (Workers Free allowance; one PDF Quick Action per run, at least 10 s apart).
+  "browser": { "binding": "BROWSER" },
+}

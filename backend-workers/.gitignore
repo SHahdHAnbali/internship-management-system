@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-issuer/
 .wrangler/
 # Local secrets for `wrangler dev` (DATABASE_URL, SESSION_SECRET, …). Never commit.
 .dev.vars

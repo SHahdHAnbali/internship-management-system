@@ -542,6 +542,20 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
      through the app today; it is recorded as a blocker, not built.
   4. NEW-19 for uncertain sends (not retried).
 
+**Certificate operations scheduling (owner, 2026-11-30; dedicated issuer Worker, option A; local only)**
+
+- The issuance and the corrected-PDF completion reuse the existing five daily scheduled invocations (three transfer
+  runs, two reminder checks). No dedicated or hourly Cron.
+- Per invocation: at most one eligible issuance and one pending authorized corrected-PDF operation.
+- Reactivation keeps its explicit HR authorization: arbitrary Invalid certificates are never reactivated
+  automatically.
+- Still refused by the fail-closed gates (C8 cannot hold).
+- *Answered (owner, option A, 2026-11-30):* a separate Cloudflare Worker **`ims-certificate-issuer`** runs the
+  issuance and the corrected-PDF completion on the same five daily invocations, in its own configuration
+  (`wrangler.issuer.jsonc`). It is the **only** Worker that receives the `ims_issuer` credential (Phase 2F.1
+  preserved). `ims-api` stays separate and unchanged in configuration. Workers Free; no paid upgrade. Implemented
+  locally, not deployed; see certificate-lifecycle.md.
+
 **Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
 
 - **C79 Verification code:** at least **128 bits of cryptographically secure randomness**, generated once per

@@ -628,6 +628,188 @@ Implementation:
 - No entry point is wired: no Cron, no route, no Browser Run binding, no `ims_issuer` credential. It cannot honestly be
   activated before C8.
 
+## Issuance and reactivation: operational integration (2026-11-30; local, nothing activated)
+
+**1. Implemented and tested.**
+
+The pipelines (unchanged; see Phases 2F, 2F.1, 2H and 2H.1 and their tests) cover:
+
+- the claim through an advisory-lock rendering slot, with a 15-minute lease and 10 s Quick Action spacing;
+- one Browser Run request per run (30 s render timeout; 429 and 5xx retryable);
+- private R2 storage under a reserved key that is never overwritten, verified after upload and again before the
+  transition;
+- the snapshot fingerprint against stale data;
+- `ims_issue_certificate` and `ims_reactivate_certificate_with_pdf`, callable by `ims_issuer` only;
+- the Ready and Reactivated notices, recorded by database triggers in the same transaction (never SMTP);
+- failures resolved on the attempt; a stopped run resolved as `lease.expired`.
+
+New:
+
+- **`features/certificates/activation.ts`**: the fail-closed gates in one place. **All** must hold:
+  - `hrSignature`: C8. A **code constant** (`HR_SIGNATURE_IMPLEMENTED = false`), not a setting, so no configuration
+    can satisfy it.
+  - `certificateEmails`: CERTIFICATE_EMAILS and EVENT_EMAILS enabled.
+  - `operatorAuthorization`: `CERTIFICATE_OPERATIONS=enabled`.
+  - `issuerCredential`: the `ISSUER_DATABASE_URL` secret, distinct from DATABASE_URL.
+  - `browserBinding`: `BROWSER`.
+  - `certificateBucket`: `FILES`.
+- **`issuance/operations.ts` (`runCertificateOperations`)**: the operational entry point.
+  - When refused, it returns the missing prerequisite names before any database connection, R2 access or Browser Run
+    request.
+  - When every gate holds, it runs at most one issuance then at most one correction per run, with `ims_app` for the
+    claim and `ims_issuer` for the transition.
+- **The HR reactivation without a correction** (`POST /api/hr/certificates/:id/reactivate`, in `ims-api`) reads the
+  shared gates when no test activation is injected: C8, e-mail delivery (C20) and `CERTIFICATE_OPERATIONS`. It needs
+  no issuer credential or Browser Run, because it runs through the `ims_app` lifecycle function. It stays refused (503)
+  in every configuration.
+
+**2. Blocked by C8 and C20.**
+
+- Issuance, correction with a new PDF and reactivation are all unreachable: C8 is not built.
+- C20 (and C9) also need the e-mail delivery authorization.
+- `runCertificateOperations` is called only by the dedicated issuer Worker (below), never by `ims-api`. Its "all gates
+  hold" branch is deliberately untested: no bypass of C8 exists, not even for tests. The pipelines themselves are tested
+  directly.
+
+**3. Local-only configuration.**
+
+- `ims-api` declares only `CERTIFICATE_OPERATIONS` in its `Bindings` type. `ISSUER_DATABASE_URL` and `BROWSER` belong
+  to the dedicated issuer Worker's environment (`IssuerEnv`, `src/issuer.ts`) alone. Neither `wrangler.jsonc` nor
+  `wrangler.issuer.jsonc` sets any of them (tested).
+- The local tests inject a disposable `ims_issuer` connection.
+
+To verify the issuer locally (disposable database only):
+
+1. Create the role as in `scripts/ims-issuer-grants.sql` (header).
+2. Run that file as the schema owner.
+3. Confirm with the tests "ims_issuer: exactly the privileges of the issuance transaction" and "function privileges"
+   that:
+   - `ims_app` cannot execute `ims_issue_certificate` / `ims_reactivate_certificate_with_pdf`;
+   - `ims_issuer` cannot run the HR lifecycle functions;
+   - neither role is a member of the other.
+4. Never put the credential in a tracked file or in the frontend.
+
+**4. Production prerequisites.**
+
+- C8, built and approved.
+- E-mail delivery authorization (CERTIFICATE_EMAILS).
+- The migrations of Phases 2B–2I and the `ims_app` and `ims_issuer` grants applied on Neon.
+- The `ims_issuer` role and its generated credential, set as a Worker secret.
+- The Browser Run binding.
+- `CERTIFICATE_OPERATIONS=enabled`.
+- An entry point decided by the owner (below).
+- A live CPU measurement of a complete issuance.
+
+**5. Open decisions.**
+
+- **Scheduling and placement: decided (owner, 2026-11-30, option A); implemented locally, not deployed.** See
+  "Dedicated issuer Worker" below.
+- Retention of `Unreferenced` objects.
+- NEW-19.
+
+**6. Workers Free limits.**
+
+- 10 ms CPU per invocation: the cold render can exceed it (Phase 2E.2), which still needs a live measurement.
+- One Browser Run Quick Action per 10 s, and the Browser Run free allowance.
+- Each run processes one certificate per pipeline.
+- What cannot be validated locally: the real Browser Run (mocked in the tests), real R2 consistency, and CPU in
+  production.
+
+## Dedicated issuer Worker `ims-certificate-issuer` (owner decision, option A, 2026-11-30; local, not deployed)
+
+**Architecture.** A separate Cloudflare Worker (Workers Free).
+
+- Entry `backend-workers/src/issuer.ts`, configuration `backend-workers/wrangler.issuer.jsonc`, build output
+  `dist-issuer/` (git-ignored).
+- **Scheduled only.** No route, workers.dev or preview URL; any request gets an empty 404.
+- It reuses the existing modules: `runCertificateOperations` → `issueNextCertificate` / `correctNextCertificate`, the
+  snapshot, the shared renderer, Browser Run, private R2 with SHA-256 verification, the advisory-lock slot and lease,
+  and the source fingerprint. No business logic is duplicated.
+- The HR correction workflow (request, C80 saves and resets) stays in `ims-api`. The issuer only completes a correction
+  the responsible HR requested. It never reactivates an Invalid certificate on its own; reactivation without a
+  correction is the HR action in `ims-api`.
+
+**Credential isolation (Phase 2F.1, preserved).**
+
+- **`ims-certificate-issuer`** holds two secrets:
+  - `DATABASE_URL` (`ims_app`: claims and failure records);
+  - `ISSUER_DATABASE_URL` (`ims_issuer`: the final transition only).
+
+  They are separate connections; never an owner or administrator credential.
+- **`ims-api`** never has `ISSUER_DATABASE_URL`, a Browser Run binding or the renderer:
+  - its `Bindings` type no longer declares them;
+  - `wrangler.jsonc` has none (tested);
+  - its bundle contains none of the pipeline (`npm run build` checked: no `issueNextCertificate`,
+    `renderToStaticMarkup`, `quickAction` or `ISSUER_DATABASE_URL`).
+- The HR reactivation gate in `ims-api` needs only C8, e-mail delivery and `CERTIFICATE_OPERATIONS`. It runs through
+  the `ims_app` lifecycle function, which needs no issuer credential.
+
+**Schedule and limits.**
+
+- The same five daily invocations as `ims-api`, as two cron expressions **in the issuer's own configuration**:
+  - `5 3,21,22 * * *`: 03:05, 21:05 and 22:05 UTC;
+  - `0 6,7 * * *`: 06:00 and 07:00 UTC.
+
+  No hourly schedule; `ims-api`'s triggers are unchanged.
+- Each invocation: at most one issuance and one pending corrected-PDF completion.
+- **Theoretical maximum** of 5 issuances and 5 corrections a day, **not a guarantee**. The 10 s Quick Action spacing
+  usually moves the correction to a later invocation; Browser Run 429 or 5xx, a quota limit or a CPU overrun postpone
+  work to the next invocation.
+- An unknown cron runs nothing. Transfers, reminders and certificate e-mails are unaffected (different Worker).
+
+**Renderer resolution.**
+
+- `wrangler.issuer.jsonc` sets `alias` `@ims/certificate-renderer` → the frontend's `renderCertificateMarkup.ts`.
+  React and `react-dom/server` resolve from `frontend/node_modules` (the frontend's `npm ci` is required before the
+  build).
+- The fonts and the default logo are bundled (`pdf/bundled`).
+- `npm run build:issuer` (a dry run) succeeds: 3,176 KiB (gzip 1,858 KiB). `ims-api` is unchanged at about 1,056 KiB.
+
+**Activation (fail closed, in code).** Refused before any database, R2 or Browser Run access unless all of these hold:
+
+- the HR signature: C8, the code constant `HR_SIGNATURE_IMPLEMENTED = false`; no setting can satisfy it;
+- `CERTIFICATE_EMAILS=enabled` and `EVENT_EMAILS=enabled`, as on `ims-api`;
+- `CERTIFICATE_OPERATIONS=enabled`;
+- `DATABASE_URL`;
+- `ISSUER_DATABASE_URL`, distinct from `DATABASE_URL`;
+- the `BROWSER` and `FILES` bindings.
+
+None of the three variables is set in the configuration. Logs carry outcome and prerequisite names only. C20 is
+preserved.
+
+**Local build and test.**
+
+```bash
+cd frontend && npm ci                # React for the shared renderer
+cd ../backend-workers
+npm run build:issuer                 # dry run of ims-certificate-issuer -> dist-issuer/
+npm run build                        # dry run of ims-api (no pipeline)
+npx vitest --run test/certificate-operations.test.ts test/certificate-issuance.test.ts
+```
+
+**Future deployment checklist** (each step needs separate owner authorization; none is done):
+
+1. C8 built and approved; `HR_SIGNATURE_IMPLEMENTED` set true in reviewed code.
+2. Certificate e-mail delivery authorized (`CERTIFICATE_EMAILS`) on `ims-api`, and the same values on the issuer.
+3. The Phase 2B–2I migrations and the `ims_app` grants applied on Neon; the `ims_issuer` role created
+   (`scripts/ims-issuer-grants.sql`) with a generated password.
+4. Issuer secrets set with `wrangler secret put --config wrangler.issuer.jsonc`: DATABASE_URL (`ims_app`) and
+   ISSUER_DATABASE_URL (`ims_issuer`). Never in a file; never on `ims-api`.
+5. Deploy `ims-certificate-issuer` (this registers its two cron triggers) and confirm the Browser Run binding on the
+   Free plan.
+6. Set `CERTIFICATE_OPERATIONS=enabled` on the issuer.
+7. Monitor the first runs: `Certificate operations run` logs and CPU time.
+
+**Cloudflare Free limits.** These come from Cloudflare's documentation as known at writing; **not verified on this
+account**.
+
+- **Cron Triggers:** a per-account limit (5 on Free). `ims-api` 2 plus the issuer 2 makes 4.
+- **Script size:** 3 MB compressed. The issuer is about 1.86 MB gzip.
+- **CPU:** 10 ms per invocation. The renderer's cold start can exceed it (Phase 2E.2); a live measurement is
+  required.
+- **Browser Run:** the Free allowance, and one Quick Action per 10 s.
+- **Not validated locally:** live Browser Run (mocked in the tests), R2 consistency, and CPU and memory in production.
+
 ## Open points (owner decisions, not decided here)
 
 - Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized (CERTIFICATE_EMAILS); an authorized workflow for a missing training-record item of a Preparing certificate;

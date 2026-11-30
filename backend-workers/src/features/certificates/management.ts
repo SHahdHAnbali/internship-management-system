@@ -4,6 +4,7 @@ import { bindJson, type RequestSchema } from '../../http/body';
 import { errorProblem, json, statusProblem, validationProblem } from '../../http/problems';
 import { routeId, type Route } from '../../http/routes';
 import { sqlState } from '../../db';
+import { reactivationActivation } from './activation';
 import { parseIsoDate } from './correctionValues';
 import { CURRENT_RESPONSIBLE_HR_ID } from '../training/responsibleHr';
 import { filesBucket } from '../training/files';
@@ -59,6 +60,15 @@ async function act(c: Context<AppEnv>, sql: string, params: unknown[]): Promise<
   });
 }
 
+/**
+ * The reactivation's activation: a test may inject it through the dependencies; otherwise the fail-closed gates of
+ * activation.ts (which include the HR signature, C8, so it stays refused in every configuration today).
+ */
+function reactivation(c: Context<AppEnv>): { ownerDecisions: readonly string[] } | null {
+  const injected = c.var.deps.certificateReactivation;
+  return injected !== undefined ? injected : reactivationActivation(c.env, c.var.settings);
+}
+
 function answer(c: Context<AppEnv>, outcome: string, ok: Record<string, string>): Response {
   if (outcome in ok) return json({ id: routeId(c), status: ok[outcome] });
   if (outcome === 'not_found') return statusProblem(404, c.var.traceId, true);
@@ -112,9 +122,7 @@ export const certificateManagementRoutes: Route[] = [
       );
       // What the HR may do now (the server decides; the page only shows it). Reactivation is offered only while
       // activated (C20); every action is checked again by its database function.
-      const reactivationActive = Boolean(
-        c.var.deps.certificateReactivation?.ownerDecisions.includes('reactivationEmail'),
-      );
+      const reactivationActive = Boolean(reactivation(c)?.ownerDecisions.includes('reactivationEmail'));
       return json(
         rows.map((r) => {
           // A request counts only while its HR is the current responsible HR (the one asking now).
@@ -191,7 +199,7 @@ export const certificateManagementRoutes: Route[] = [
     async handle(c) {
       const body = await readEmptyBody(c);
       if (!body.ok) return body.response;
-      if (!c.var.deps.certificateReactivation?.ownerDecisions.includes('reactivationEmail')) {
+      if (!reactivation(c)?.ownerDecisions.includes('reactivationEmail')) {
         return errorProblem(
           503,
           'certificate.reactivation_disabled',

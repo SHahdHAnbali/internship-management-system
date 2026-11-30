@@ -369,13 +369,14 @@ describe('disabled unless activated (Phase 2F isolation)', () => {
     expect(await run()).toMatchObject({ outcome: 'issued', certificateId: before.id });
   });
 
-  it('no deployed module imports the issuance, and no route or Cron reaches it', () => {
+  it('only the dedicated issuer Worker entry reaches the issuance; no ims-api module, route or Cron does', () => {
     const sources = import.meta.glob('../src/**/*.ts', { query: '?raw', import: 'default', eager: true });
     const importers = Object.entries(sources)
       .filter(([path]) => !path.includes('/features/certificates/issuance/'))
       .filter(([, text]) => /certificates\/issuance|ims_issue_certificate|issueNextCertificate/.test(text as string))
       .map(([path]) => path);
-    expect(importers).toEqual([]);
+    // Owner decision (option A, 2026-11-30): ims-certificate-issuer (src/issuer.ts, wrangler.issuer.jsonc) only.
+    expect(importers).toEqual(['../src/issuer.ts']);
   });
 
   it('adds no certificate API: nothing is exposed to any role or anonymously', async () => {
