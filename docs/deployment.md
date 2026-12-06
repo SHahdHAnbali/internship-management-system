@@ -199,7 +199,102 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-11-28, R28 final evaluation reminders, AD-74)
+### Current deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated)
+- **Status: DEPLOYED TO PRODUCTION — 2026-12-05 (Phase 4B), certificate issuance and certificate e-mails OFF.**
+  - **Deployed:** certificate migrations 22–29 and their `ims_app` grants; the certificate code paths of `ims-api`
+    and the matching site (the inline certificate template editor, eligibility rules and the evaluation limits; a
+    `Preparing` certificate record prepared in the same transaction as a final-evaluation submission or correction
+    (R27 integration); the certificate notification outbox, which only records; public verification `/c/:code` and the
+    trainee's certificate list and visibility; HR certificate management pages; the HR signature page `/hr/signature`
+    (C8 upload, own account only); trainee profile completion and application editing).
+  - **Implemented but NOT activated:** actual issuance (Browser Run PDF, R2 storage under `certificates/`,
+    `ims_issue_certificate`), the dedicated issuer Worker `ims-certificate-issuer` (not deployed), the certificate-ready
+    and reactivation e-mails and every certificate e-mail delivery, the C20 reactivation flows and C8 activation.
+    Gates in production: `HR_SIGNATURE_IMPLEMENTED = false` (code), `CERTIFICATE_OPERATIONS` and `CERTIFICATE_EMAILS`
+    absent on `ims-api`, no `ims_issuer` role, no issuer secrets, no Browser Run binding on `ims-api`.
+    See [certificate-lifecycle.md](certificate-lifecycle.md).
+- **Source:** commit `8c695f09bf5688c11359526d760ce4ac8fe4e4da` (`main`, GitHub), the 18 commits after `e38ca45`
+  (`aa81f2c` … `8c695f0`). No release tag was created.
+- **Backup (AD-54):** `neon-2026-12-05-phase1-20261205T185017Z` (outside the repository): `pg_dump -Fc` in a READ ONLY
+  snapshot, 18:50:22–18:51:27 UTC, 200,076 bytes, plaintext SHA-256
+  `53ec95dd9b9f2bf7f78d8351c59f654a0f167be808288112a6db896c8730058c`, kept only encrypted (AES-256-CBC, PBKDF2; the
+  encrypted file's SHA-256 `e586194664a0affd4e88b0f0b8accbf613ce8f5d483db74f01a2a6ffdbe11cee`; the passphrase in the
+  owner's macOS Keychain). **Restore drill passed** in a disposable container (single transaction, exit 0; 21
+  migrations, 28 tables, 87 triggers, every table's row count equal to the source; `pg_amcheck --heapallindexed` OK).
+  The release scripts were then rehearsed on that restored copy: both exit 0, the 413 existing rows and every existing
+  object and ACL unchanged (only additions), R27 with certificate preparation 8/8, and the previous Worker `e38ca45`
+  3/3 against the migrated schema. The disposable container was removed.
+- **Neon `ims_db` (PostgreSQL 18.7):**
+  - Migrations 21 → **29** (`20261129144711_CertificatePreparation` … `20261130183800_HrSignatures`), applied at
+    21:06:08–21:06:33 UTC as the schema owner over the direct endpoint (TLS verify-full) with the guarded
+    single-transaction script `apply-C.sql` (SHA-256 `80e0bcc00312d78558f885311c7807f2190480be9f651a780b5165af3b74f2cc`:
+    guards on the database, the role, the exact 21-entry history and the absence of certificate objects; `lock_timeout`
+    5 s; the EF script for migrations 22–29 unchanged; a post-check before COMMIT). Exit 0, no errors. Its guards were
+    tested beforehand on disposable copies (wrong database or role, unexpected history, a stray certificate table,
+    a held lock, an injected failure): each refused without changing the copy.
+  - The `ims_app` grants (`scripts/ims-app-grants.sql`, byte-identical, inside the guarded script `apply-C-grants.sql`,
+    SHA-256 `461110115fc158b4eea2efe33334cae70600c7e7de8dd63c77fdb271bed4192b`) at 21:06:39–21:06:49 UTC, exit 0.
+  - Verified read-only afterwards: 29 migrations, 34 tables, 116 triggers, 37 functions, 421 rows (the 413 existing
+    rows plus 8 history rows); `ims_app` has no DELETE or TRUNCATE anywhere, no UPDATE of `certificates.status`, no
+    SELECT of `hr_signatures.image`, no EXECUTE on `ims_issue_certificate` or `ims_certificate_signature_image`; no
+    SECURITY DEFINER function executable by PUBLIC; no disabled trigger; **`ims_issuer` not created**. See
+    [least-privilege.md](least-privilege.md).
+- **Worker `ims-api`:** version `f40434fc-8ee4-41fb-9c37-4c7d1f726e14` uploaded with `wrangler versions upload`
+  (bindings and public vars identical to `6946abc2`: `FILES`, `TRAINEE_RATE_LIMITER` and the same 13 variables; no
+  certificate variable, no issuer secret, no Browser Run binding), activated with `wrangler versions deploy …@100%` at
+  21:07:25 UTC. The Cron triggers are unchanged (`0 6,7 * * *`, `5 3,21,22 * * *`, same modification dates);
+  `workers.dev` stays disabled; `ims-api` is the account's only Worker.
+- **Pages `progineer-ims`:** the `8c695f0` build (`npm run build`) deployed with
+  `wrangler pages deploy --branch main --commit-hash 8c695f0…`: production deployment
+  `af9f5e1a-e074-41b6-b359-fdf7247682b0`; project configuration unchanged.
+- **Checks after the release (signed out, read-only):** `/health` 200 (Healthy, includes the database);
+  `/api/auth/config` 200; `/api/auth/me` and every role endpoint tried (HR signature, HR and trainee certificates,
+  trainee profile, evaluations, Admin template) 401 without a session; the public verification API answers
+  `{"state":"unavailable"}` for an unknown code; the served `index.html` equals the `8c695f0` build and its 64 static
+  files answer 200; in Google Chrome the role pages redirect to sign-in and `/c/<unknown>` shows "certificate not
+  available", with no page error. Database after the release: 0 evaluations, 0 certificates, 0 certificate
+  notifications, 0 HR signatures, so no submitted evaluation lacks a certificate record (the deployment gap was 0;
+  no backfill was run). Cloudflare analytics from the deployment to 21:09 UTC: 16 requests on `f40434fc`, all
+  successful, 0 errors, CPU at most 13.9 ms. R2 `ims-files` unchanged (10 objects).
+- **First scheduled runs after the release:** see *Release C: first scheduled runs* below.
+- **Not verified:** authenticated production UAT (signing in creates sessions, and a trainee sign-in sends an
+  e-mail); a real final-evaluation submission in production (none has occurred); real HR signature upload (none yet).
+- **Rollback (not executed; owner authorization needed):** Worker `npx wrangler rollback 6946abc2-7591-4441-961f-c50edda65c0c`
+  and Pages `74b85625-79cd-4ef8-94d1-339eee89cdb9`. The previous Worker was tested against the migrated schema, so the
+  schema stays; never run the migrations' `Down` (it would also leave grants behind, and the database refuses deletes).
+
+#### Release C: first scheduled runs (2026-12-05 22:05 to 2026-12-06 07:00 UTC, checked read-only)
+Evidence: Cloudflare GraphQL analytics (`workersInvocationsScheduled`, `workersInvocationsAdaptive`) and read-only
+database checks. **The execution logs were not available:** the Workers Logs query is refused (Forbidden) with the
+available token, so no log line of these runs was read.
+
+| Trigger | Run (UTC) | Version | Status | CPU | Subrequests | What the database shows |
+|---|---|---|---|---|---|---|
+| `5 3,21,22 * * *` | 2026-12-05 22:05:30 | `f40434fc` | `success` | 22.0 ms | 1 | no transfer due; nothing written |
+| `5 3,21,22 * * *` | 2026-12-06 03:05:30 | `f40434fc` | `success` | 20.1 ms | 1 | no transfer due; nothing written |
+| `0 6,7 * * *` | 2026-12-06 06:00:56 | `f40434fc` | `success` | 1.1 ms | 0 | 08:00 Asia/Hebron (UTC+2): not the daily check, so the reminder jobs return without opening a database connection, as designed |
+| `0 6,7 * * *` | 2026-12-06 07:00:56 | `f40434fc` | `success` | 35.2 ms (13.2 s wall) | 2 | 09:00 Asia/Hebron: the daily check of the pending-request reminders (NEW-05) and the late-evaluation reminders (R28); 0 eligible, nothing written |
+
+- **Confirmed from analytics:** every run on the new version succeeded, with 0 errors and no `exceededResources`
+  status. For comparison, the 35 scheduled runs of the previous 7 days on `6946abc2` all succeeded (median 14.1 ms,
+  maximum 30.7 ms CPU). The 07:00 run's 35.2 ms is above the Workers Free nominal 10 ms, as earlier runs were, and was
+  not refused.
+- **Confirmed from read-only database checks (2026-12-06 about 07:20 UTC):**
+  - Pending-request reminders: at 07:00 no request was eligible. The rule is: waiting more than
+    `pending_request_alert_days` = 5 days, submitted at or after the activation cutoff 2026-11-15T19:10Z, and never
+    reminded. Of the 7 waiting applications, 6 predate the cutoff and 1 was already reminded once, on 2026-11-24, and
+    no mentor request is pending. No `pending_reminders` row has been written since the deployment.
+  - Late-evaluation reminders: no ended training exists, so there are no `evaluation_reminders` and no attempts.
+  - No notification row and no system audit row since the deployment; the only audit rows are two session rows of
+    signed-in users.
+  - Certificates: 0 certificates, 0 certificate notifications, 0 HR signatures, 0 evaluations; 29 migrations. R2
+    `ims-files` unchanged: 10 objects, none under `certificates/`.
+- **Inferred from configuration and code, not from logs:** the certificate e-mail dispatcher skipped on every run
+  (`CERTIFICATE_EMAILS` absent: it opens no database connection), and no certificate e-mail was sent.
+- **E-mail delivery: not applicable and not verified.** No reminder or transfer e-mail was due, so none was attempted;
+  a successful run is not evidence of SMTP delivery. Live reminder e-mail delivery is still unverified in production.
+
+### Previous deployment (2026-11-28, R28 final evaluation reminders, AD-74)
 - **Status: DEPLOYED TO PRODUCTION — 2026-11-28.** R28: the initial final-evaluation request (in-app and e-mail) when
   HR records a Completed or EndedEarly ending, the daily late-evaluation reminders with the responsible HR's escalation,
   the SMTP outcome records, the `EvaluationRequested` notification (visible only while its recipient may evaluate) and
@@ -250,7 +345,7 @@ unset CATCH_UP_DATABASE
   (the R27 version) and Pages `cd5daf06-c3b7-4690-a71a-0c458afde2ee`. The R28 schema is additive and the R27 Worker
   never reads it, so it can stay; never run the migration's `Down`.
 
-### Previous deployment (2026-11-24, R27 final evaluation: stages S2.1–S2.5, AD-69 to AD-73)
+### Earlier deployment (2026-11-24, R27 final evaluation: stages S2.1–S2.5, AD-69 to AD-73)
 - **Status: DEPLOYED TO PRODUCTION — 2026-11-24.** Released together: the final evaluation (R27, stages S2.1–S2.5),
   the Admin audit-log cursor (AD-69) and the Arabic header wrap fix (`b5f4446`). The AD-49 mentor request protections
   were already in production and are unchanged (`hrRoutes.ts` and `pendingRequestReminders.ts` are byte-identical to the

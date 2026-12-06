@@ -1,9 +1,26 @@
 # Certificate lifecycle (technical design)
 
-Status (2026-11-30): **Preparing is implemented (Phases 2B–2C, not deployed); PDF generation and storage are
-implemented but not activated (Phases 2D–2E); the issuance (Preparing → Valid) is implemented but disabled (Phase 2F);
-public verification and the trainee's visibility (Phase 2G) and revocation, correction and reactivation (Phase 2H,
-local) are implemented; nothing is deployed and no migration since `CertificatePreparation` is applied on Neon.**
+**Production status (2026-12-05, release C; see [deployment.md](deployment.md)):**
+
+- **Deployed:** migrations `CertificatePreparation` … `HrSignatures` (22–29) and their `ims_app` grants on Neon; in
+  `ims-api` (`f40434fc`) and the site (`af9f5e1a`): `Preparing` records prepared with a final-evaluation submission or
+  correction (R27), the notification outbox (records only), public verification and the trainee's certificate list
+  and visibility, the HR certificate pages, the HR signature page (C8 upload), trainee profile completion and
+  application editing, and the inline template editor.
+- **Implemented but NOT activated:** the issuance (Preparing → Valid), Browser Run PDFs and their R2 storage, the
+  dedicated issuer Worker (not deployed), the certificate e-mails (A–D; `CERTIFICATE_EMAILS` absent), the C20
+  reactivation flows and C8 activation (`HR_SIGNATURE_IMPLEMENTED = false`). No certificate has been issued.
+- **Outstanding:** HR signature collection, the `ims_issuer` role and grants and the issuer credentials, the issuer
+  deployment, the owner's final C8 authorization, the certificate e-mail authorization, a live CPU measurement of the
+  complete issuance in production, the first live issuance, and the open points at the end of this file.
+
+The phase sections below keep their original status lines as history (written before release C).
+
+Status (2026-11-30, before release C): **Preparing is implemented (Phases 2B–2C, not deployed); PDF generation and
+storage are implemented but not activated (Phases 2D–2E); the issuance (Preparing → Valid) is implemented but disabled
+(Phase 2F); public verification and the trainee's visibility (Phase 2G) and revocation, correction and reactivation
+(Phase 2H, local) are implemented; nothing is deployed and no migration since `CertificatePreparation` is applied on
+Neon.**
 Business rules: [decisions.md](decisions.md) AD-75. Nothing here adds a business rule; open points are listed at the end.
 
 ## What exists now
@@ -143,7 +160,7 @@ got 429, mapped to `browser.rate_limited` (retry after 10 s), with nothing store
 Goal: no Valid certificate without a successfully generated **and privately stored and verified** PDF; no duplicate
 issuance; no direct status writes; a PDF issued only for the records and template it was rendered from; the
 certificate keeps its id and verification code (C10, C13–C15, C27). Code: `backend-workers/src/features/certificates/issuance/`;
-schema: migration `CertificateIssuance` (local only, **not applied on Neon**); grants: `scripts/ims-app-grants.sql`.
+schema: migration `CertificateIssuance` (applied on Neon on 2026-12-05, release C; the issuance stays disabled); grants: `scripts/ims-app-grants.sql`.
 
 **Schema.** `certificates` gains `verification_code` (C79, Phase 2F.1: 128 bits from the Web Crypto CSPRNG, written as
 26 characters of Crockford Base32, the first one 0–7, e.g. `3J8Q0M2XKZ7P4T9C1V6W5R8N0B`; unique; never derived from an
@@ -258,11 +275,11 @@ whose CPU is not measured; one Quick Action per 10 s; extreme
 unbroken long words can shrink the QR code (about 13 mm at 0.78 scale) below reliable decoding at 150 dpi. Free-tier
 compatibility of the complete issuance is therefore **not** claimed; it is to be measured at activation.
 
-## Phase 2G: public verification, visibility and PDF access (implemented and tested locally; not deployed)
+## Phase 2G: public verification, visibility and PDF access (deployed 2026-12-05, release C; no certificate issued yet)
 
 Code: `backend-workers/src/features/certificates/access.ts` (routes), `src/domain/verificationCode.ts` (code format);
 frontend `features/public/CertificateVerificationPage.tsx` (`/c/:code`) and `features/trainee/CertificatePanel.tsx`;
-migration `CertificateVisibility` (local only, **not applied on Neon**). The issuance stays disabled, so no certificate
+migration `CertificateVisibility` (applied on Neon on 2026-12-05, release C). The issuance stays disabled, so no certificate
 is Valid anywhere yet: these routes have nothing to show until it is activated.
 
 **Privacy-response matrix** (`GET /api/public/certificate-verification?code=…` and `…/pdf?code=…[&download=1]`;
@@ -335,9 +352,9 @@ badge, the visibility switch (`role="switch"`) with what each choice means, the 
 on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
 above; the per-certificate social preview; the Admin audit entry for publication (C23).
 
-## Phase 2H: revocation, correction and reactivation (implemented and tested locally; not deployed)
+## Phase 2H: revocation, correction and reactivation (deployed 2026-12-05, release C; reactivation and corrected PDFs gated)
 
-Migration `CertificateLifecycle` (local only, **not applied on Neon**); Worker `features/certificates/management.ts`
+Migration `CertificateLifecycle` (applied on Neon on 2026-12-05, release C); Worker `features/certificates/management.ts`
 (HR routes) and `features/certificates/issuance/correct.ts` (completing a correction; not imported by the deployed
 application); frontend `features/hr/CertificatesPage.tsx` (`/hr/certificates`). Replaces the Phase 2F.1 compatibility
 review: each "later migration" listed there is this one.
@@ -438,7 +455,7 @@ personal-information completion page (owner decision, see "Certificates operatio
 form is not its destination. The dispatcher `deliverCertificateNotifications` returns `disabled` and sends nothing
 unless it receives `{ deliveryAuthorized: true }`. Only the scheduled job passes it, and only when
 `CERTIFICATE_EMAILS=enabled`, which no committed configuration sets. No reminder e-mail was changed. Migration
-`CertificateNotifications` is local only (not applied on Neon).
+`CertificateNotifications` was applied on Neon on 2026-12-05 (release C); delivery stays off.
 
 **Four notices** (table `certificate_notifications`, one row per notice, append-only, audited):
 
@@ -545,9 +562,9 @@ the message, not that it reached the inbox.
 **Tests:** `backend-workers/test/certificate-notifications.test.ts` (20), plus the catalog tests (audit protection,
 function lists).
 
-## Certificates operational readiness (2026-11-30; local, nothing activated)
+## Certificates operational readiness (2026-11-30; deployed 2026-12-05 with release C, nothing activated)
 
-**A/B/D delivery: implemented locally, off.** `src/scheduled.ts` runs the dispatcher as an independent job on every run
+**A/B/D delivery: deployed 2026-12-05 (release C), off** (`CERTIFICATE_EMAILS` absent). `src/scheduled.ts` runs the dispatcher as an independent job on every run
 of the **existing** Cron triggers (`5 3,21,22 * * *` and `0 6,7 * * *`: five runs a day; no new trigger, as Workers Free
 allows only a few). It does nothing unless all of these hold, and it then opens no database connection:
 
@@ -575,7 +592,7 @@ Free-tier safeguards:
 Tests: `certificate-notifications.test.ts` covers the in-flight state, lease recovery, the unconfigured sender, the job
 off by default (and with EVENT_EMAILS off), the per-run limit, overlapping runs of both triggers, and no C.
 
-**C (missing personal information): implemented locally (owner decision, 2026-11-30).** Approved rules:
+**C (missing personal information): deployed 2026-12-05, release C (owner decision, 2026-11-30); the notice is recorded, never sent while certificate e-mails are off.** Approved rules:
 
 1. A trainee may fill a genuinely missing full name and/or university, including after HR acceptance. A recorded,
    non-blank value can never be replaced this way.
@@ -806,7 +823,8 @@ npm run build                        # dry run of ims-api (no pipeline)
 npx vitest --run test/certificate-operations.test.ts test/certificate-issuance.test.ts
 ```
 
-**Future deployment checklist** (each step needs separate owner authorization; none is done):
+**Future deployment checklist** (each step needs separate owner authorization; only the migrations and `ims_app`
+grants of step 3 are done, 2026-12-05, release C):
 
 1. C8 built and approved; `HR_SIGNATURE_IMPLEMENTED` set true in reviewed code.
 2. Certificate e-mail delivery authorized (`CERTIFICATE_EMAILS`) on `ims-api`, and the same values on the issuer.
@@ -830,7 +848,7 @@ account**.
 - **Browser Run:** the Free allowance, and one Quick Action per 10 s.
 - **Not validated locally:** live Browser Run (mocked in the tests), R2 consistency, and CPU and memory in production.
 
-## C8: the responsible HR's signature (owner approval 2026-11-30; implemented locally, gate still closed)
+## C8: the responsible HR's signature (owner approval 2026-11-30; upload page deployed 2026-12-05, gate still closed)
 
 **Approved approach.** An HR user uploads an image of their signature from their own IMS account (the HR area,
 `/hr/signature`). The issuance prints the signature of the training's responsible HR, and it stays historically fixed at
@@ -1024,8 +1042,8 @@ policy for unreferenced objects are unchanged.
 
 **Production rollout prerequisites.**
 
-- Migration `HrSignatures` and the updated `ims_app` and `ims_issuer` grants (the new function signature) on Neon,
-  under separate authorization.
+- Migration `HrSignatures` and the updated `ims_app` grants: **applied on Neon on 2026-12-05 (release C)**. The
+  `ims_issuer` grants (the new function signature) still wait for the role, under separate authorization.
 - Every responsible HR uploads a signature before their trainings can be issued.
 - The owner's review of this implementation, then `HR_SIGNATURE_IMPLEMENTED = true` in reviewed code.
 - The rest of the activation checklist above.
@@ -1045,8 +1063,8 @@ policy for unreferenced objects are unchanged.
 - Unreferenced R2 objects after a failed issuance (`certificate_pdf_attempts` with status `Unreferenced`, or `Pending`
   past the lease): keep or remove, and for how long. Automatic cleanup is not implemented.
 - Activation of the issuance: the HR signature (C8, Deferred 1), the certificate-ready e-mail (C9, Deferred 3), the
-  entry point (Cron schedule within the Browser Run limits), the Browser Run binding, applying the migration and grants
-  on Neon, creating the `ims_issuer` role with its own generated credential and isolating that credential to the
+  entry point (Cron schedule within the Browser Run limits), the Browser Run binding (applying the migration and the `ims_app` grants on Neon:
+  done 2026-12-05, release C), creating the `ims_issuer` role with its own generated credential and isolating that credential to the
   issuance entry point (Phase 2F.1), and a live CPU measurement of the complete issuance.
 - Still deferred elsewhere: the printed start date after a transfer (Deferred 6; such trainings are blocked from
   issuance), corrections of historical comments over 300 characters (blocked from issuance), and how the responsible HR

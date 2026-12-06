@@ -12,7 +12,7 @@ Status values: **Blocked** (a module, an owner decision or an external dependenc
 blocks it, not built) · **Partly done** · **Done**. Production means the Cloudflare Worker `ims-api` and Pages
 `progineer-ims` ([deployment.md](deployment.md)).
 
-## Modules (state 2026-11-04; e-mail rows updated 2026-11-10)
+## Modules (state 2026-11-04; e-mail rows updated 2026-11-10; evaluation and certificate rows updated 2026-12-05)
 
 | Module | PDF reference | State |
 |---|---|---|
@@ -21,9 +21,9 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 | Authentication: trainee (passwordless e-mail link/code, 15 min) | §2, §4 Trainee, §9 | **Built, in production**: verified by the owner on 2026-11-10 (e-mail through Gmail SMTP, AD-58). Since 2026-11-12 an existing trainee may also sign in with Google using the same verified non-staff e-mail (AD-42 B1); registration stays e-mail only |
 | Trainee: applications | §3 steps 1–4, §4 Trainee | **Built, in production** (AD-47, AD-48) |
 | HR: applications, contact log, mentor requests | §3 steps 2–6, §4 HR | **Built, in production** (AD-47, AD-49); direct assignment in production since 2026-11-14 (AD-67) |
-| Employee: mentoring and progress notes | §3 steps 4–5, §4 Employee | **Built, in production**; the final evaluation is not built |
-| Final evaluation | §3 step 8, §4 Employee, §8 | **Not built** (owner decisions, D-33) |
-| Certificates: public page, PDF, QR | §3 step 9, §5 | **Not built** (template settings only, AD-43) |
+| Employee: mentoring and progress notes | §3 steps 4–5, §4 Employee | **Built, in production**; the final evaluation is in production since 2026-11-24 (R27) |
+| Final evaluation | §3 step 8, §4 Employee, §8 | **Built, in production** since 2026-11-24 (R27, D-33); requests and late-evaluation reminders since 2026-11-28 (R28) |
+| Certificates: public page, PDF, QR | §3 step 9, §5 | **Deployed, issuance NOT activated** (release C, 2026-12-05): `Preparing` records, public verification page, trainee visibility, HR management, HR signature upload; the issuance, PDF, QR and certificate e-mails are implemented but off (see [certificate-lifecycle.md](certificate-lifecycle.md)) |
 | Reports and export | §6 | **Partly built, in production**: monthly, fields (no completed count), mentor profile (no average), trainee history; filters where defined. Hiring pipeline not built. Excel/PDF export: see D-45 |
 | Notifications (in-app) | §7 | **Partly built, in production** (AD-50): four in-app events |
 | E-mail | §7, §9 | **Transport operational, in production**: Gmail SMTP with Nodemailer (AD-58, replaces the planned SendGrid integration of AD-53), verified on 2026-11-10 with the trainee sign-in e-mail. Not built: the event e-mails, bilingual templates and scheduled reminders (D-50 to D-53) |
@@ -50,7 +50,7 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 | D-11 | Application form (name, phone, university, major, study year, field, period, hours, mandatory flag) | — | Form rules are implementation choices pending confirmation (Q35) | **Done** (in production by 2026-10-29) |
 | D-12 | Upload CV and university letter | File storage | — | **Done** (in production; private R2, temporary links) |
 | D-13 | Status board: where my application is, without seeing other trainees | — | After acceptance the board shows nothing more in production (L10; the final evaluation's grade and submission date are implemented locally, S2.5, AD-73, not deployed); the rejection e-mail is not built (event e-mails, D-50) | **Partly done** (in production): the application status, and for a rejected application the reason HR recorded (AD-61, Q36, NEW-25; deployed 2026-11-10, Worker `3f953830`, Pages `ff7586bf`; production visual verification pending a legitimate rejected application) |
-| D-14 | Publish or keep private, print and download my certificate as PDF | Certificates | Certificates are not built | **Blocked** |
+| D-14 | Publish or keep private, print and download my certificate as PDF | Certificates | Visibility and PDF access deployed 2026-12-05 (release C); no certificate is issued until the issuance is activated (C8, certificate e-mails, issuer Worker) | **Blocked** (activation) |
 | D-15 | Apply again later; every training stays on record | — | Several open applications at once is open (Q16) | **Done** (in production) |
 
 ### HR
@@ -63,7 +63,7 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 | D-23 | Direct assignment of a trainee to an employee | — | Decided (AD-67, owner 2026-11-14) | **Done** (in production since 2026-11-14, Worker `950d83d5`, Pages `b516b290`; tested by the owner in Production): the current responsible HR only; Accepted, never assigned; an Employee mentor; the period; pending requests rejected with a reason; the chosen mentor e-mail + in-app (never a rejection notice), the other requesters the ordinary rejection notices (none for a current Admin), the trainee e-mail |
 | D-24 | Running training: extend, end early, transfer, record withdrawal (with reason) | Assignments (built) | Rules decided 2026-11-11 (AD-63: D1, D2, L3, L4, L8, L2, L9 in part); transfer decided 2026-11-13 (AD-65, L5). Still open: NEW-34, NEW-36, L6 for withdrawal. Ending a training does not wait for the evaluation module: HR ends it, the mentor's final evaluation and then the certificate follow (D1). The read-only HR list of trainings (current and previous) is in production (2026-11-02) | **Partly done** (in production since 2026-11-12, Worker `ca7ec2a0`, Pages `7272d5d9`; manually tested by the owner locally, no real Production action yet): HR ends an Active training as Completed, Ended early or Withdrawn, with the actual end date and reason (AD-63, NEW-32). Extension (NEW-35, answered 2026-11-12) in production since 2026-11-12 (Worker `422b35e8`, Pages `54722aca`; migration `AssignmentExtensions` applied on Neon): HR extends an Active training to a later planned end date with a mandatory reason, any number of times, with every extension kept. Transfer (AD-65, decided and revised 2026-11-13) in production since 2026-11-13 (Worker `beaf2d36`, Pages `0ac20f21`; migrations `AssignmentTransfers` and `TransferDecisions` applied on Neon; manually tested by the owner locally): the responsible HR transfers an Active training to another Employee today (at once) or schedules it for a later date (executed automatically on that date by the Worker's Cron Trigger), with a reason, and may cancel a scheduled transfer with a reason; every decision, both assignments and the link are kept; the latest mentor reads the earlier notes. Not built: return to Active (NEW-34); final evaluation and certificates follow separately (D1) |
 | D-25 | Reports and export (all reports) | — | See D-40–D-45 | **Partly done** |
-| D-26 | Revoke a certificate (page stays and shows invalid) | Certificates | Rules recorded (AD-75 C16–C19, owner, 2026-11-28); not built | **Blocked** |
+| D-26 | Revoke a certificate (page stays and shows invalid) | Certificates | Rules recorded (AD-75 C16–C19, owner, 2026-11-28); HR revocation deployed 2026-12-05 (release C); nothing to revoke until the issuance is activated | **Blocked** (activation) |
 
 ### Employee
 
@@ -72,15 +72,15 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 | D-30 | Available trainees list, filterable by field, university and period, with CV view | — | — | **Done** (in production) |
 | D-31 | "I want to train them" request with a short note | — | A cap per employee is open (Q5) | **Done** (in production) |
 | D-32 | My trainees (current and past), with periodic progress notes | — | Notes of previous trainees not shown (B2); editing and readers (Q37); note date (Q40); notes only while Active (B5); after a transfer (L5); text rules (B7); access after a role change (B8) | **Partly done** (in production since 2026-10-29): the employee's own assignments; notes on their Active ones (author, time of saving, text); never deleted; audited |
-| D-33 | Final evaluation: score per criterion, comment, hiring recommendation | — | Rules decided (AD-66, owner, 2026-11-14; answers Q3, Q11, Q12, Q13, Q31, N1–N7, L6 for withdrawals, NEW-37, NEW-38) | **Not built** (ready to plan; L7 not implemented) |
+| D-33 | Final evaluation: score per criterion, comment, hiring recommendation | — | Rules decided (AD-66, owner, 2026-11-14; answers Q3, Q11, Q12, Q13, Q31, N1–N7, L6 for withdrawals, NEW-37, NEW-38) | **Done** (in production since 2026-11-24, R27; L7 not implemented) |
 | D-34 | Own mentor profile report | — | Average evaluation (N2, Q11, NEW-03); "over time" (NEW-13) | **Partly done** (deployed 2026-11-03): the employee's own trainees and assignments |
 
 ### Certificates
 
 | ID | Feature (PDF) | Depends on | Why | Status |
 |---|---|---|---|---|
-| D-35 | Public certificate page with fixed link and verification code (`/c/<code>`) | Final evaluation (D-33) | Business decisions recorded (AD-75, owner, 2026-11-28; the domain answered by C13); not built; deferred points (the four conflicts reconciled on 2026-11-28) in AD-75 | **Blocked** |
-| D-36 | QR code on the page and the printed copy, official PDF | D-35 | Q8 partly answered (AD-75 C8); signature details and the PDF mechanism deferred | **Blocked** |
+| D-35 | Public certificate page with fixed link and verification code (`/c/<code>`) | Final evaluation (D-33) | Business decisions recorded (AD-75, owner, 2026-11-28; the domain answered by C13); deferred points in AD-75. The page is deployed (2026-12-05, release C) and answers "not available" until a certificate is issued; the issuance is not activated | **Blocked** (activation) |
+| D-36 | QR code on the page and the printed copy, official PDF | D-35 | C8 decided (owner, 2026-11-30) and its upload page deployed (2026-12-05); the PDF (Browser Run, private R2) and QR are implemented in the issuer Worker, not deployed | **Blocked** (activation) |
 | D-37 | Share on LinkedIn button | D-35 | — | **Blocked** |
 
 ### Reports and export

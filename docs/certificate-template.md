@@ -2,8 +2,7 @@
 
 The Admin designs the certificate at `/admin/certificate` (AD-43). The template stores **presentation settings only**: preset design, layout, typography, colours, background, border, the logo image, the HR signature's size and place (C8: the signature itself is always the responsible HR's own, always shown; no generic signature image and no switch to hide it), QR-code placeholder placement and the static texts. The certificate data (PDF §5: trainee name, training field, university, training period, total hours, trainer name, overall grade, trainer's comment) are filled from the training record when certificates are issued, which is a later module.
 
-> *Certificates Phase 1 (implemented on 2026-11-29; not deployed: production still runs the settings-based
-> editor):* inline editing of the static texts on the certificate (AD-75 C5), the trainer's
+> *Certificates Phase 1 (implemented on 2026-11-29; deployed to production on 2026-12-05 with release C):* inline editing of the static texts on the certificate (AD-75 C5), the trainer's
 > name always shown (C7), and one language per certificate, Arabic or English, with no Bilingual option (C25, C27);
 > dynamic values are shown as entered, in their own direction (C28). Still future: the responsible HR's signature
 > (C8), issuing certificates, freezing the language on each issued certificate (C27), the PDF, the QR code and the
