@@ -12,8 +12,10 @@ import issuer, { ISSUER_CRONS, runIssuerJob, type IssuerEnv } from '../src/issue
 /**
  * Certificates operational readiness (2026-11-30) and the dedicated issuer Worker `ims-certificate-issuer` (owner
  * decision, option A): the fail-closed gates, the operational entry point and the Worker's scheduled-only surface. The
- * HR signature (C8) is not built, so nothing may run in any configuration: these tests prove that even a complete
- * configuration is refused before any database connection, R2 access or Browser Run request. No real resource is used.
+ * HR signature (C8) is implemented (owner's final review, 2026-12-06), so the gate that keeps everything off by default
+ * is the operator's explicit authorization (CERTIFICATE_OPERATIONS, set in no configuration file): these tests prove
+ * that without it, or without any other prerequisite, nothing runs before a database connection, R2 access or Browser
+ * Run request, and that only a complete configuration opens the pipelines. No real resource is used.
  */
 const unreachableDb = 'postgres://nobody:nothing@127.0.0.1:1/none'; // any connection attempt would fail the run
 const issuerDb = 'postgres://issuer:nothing@127.0.0.1:1/none';
@@ -32,6 +34,12 @@ function complete() {
   };
   const settings = { certificateEmails: true, eventEmails: true, databaseUrl: unreachableDb };
   return { browser, bucket, issuerEnv, settings };
+}
+
+/** A deployed issuer before the operator's explicit authorization: everything else set, CERTIFICATE_OPERATIONS absent. */
+function unauthorized() {
+  const parts = complete();
+  return { ...parts, issuerEnv: { ...parts.issuerEnv, CERTIFICATE_OPERATIONS: undefined } };
 }
 
 /** Captures console output (JSON lines parsed) while `work` runs. */
@@ -65,12 +73,29 @@ const parse = (jsonc: string) =>
   );
 
 describe('activation gates (fail closed)', () => {
-  it('the HR signature (C8) is a code fact: not implemented, and no setting can satisfy it', () => {
-    expect(HR_SIGNATURE_IMPLEMENTED).toBe(false);
-    const { issuerEnv, settings } = complete();
-    expect(certificateOperationsReadiness(issuerEnv, settings)).toEqual({ ready: false, missing: ['hrSignature'] });
+  it('the HR signature (C8) is a code fact, now implemented; it opens nothing without the operator authorization', () => {
+    expect(HR_SIGNATURE_IMPLEMENTED).toBe(true);
+    const { issuerEnv, settings } = unauthorized();
+    expect(certificateOperationsReadiness(issuerEnv, settings)).toEqual({
+      ready: false,
+      missing: ['operatorAuthorization'],
+    });
+    // No other variable stands in for it (a C8 or signature "switch" is not a setting).
     const named = { ...issuerEnv, HR_SIGNATURE: 'enabled', C8: 'enabled' } as CertificateOperationsEnv;
-    expect(certificateOperationsReadiness(named, settings).missing).toEqual(['hrSignature']);
+    expect(certificateOperationsReadiness(named, settings).missing).toEqual(['operatorAuthorization']);
+  });
+
+  it('only a complete configuration is ready', () => {
+    const { issuerEnv, settings } = complete();
+    expect(certificateOperationsReadiness(issuerEnv, settings)).toEqual({ ready: true, missing: [] });
+  });
+
+  it('the repository configures no activation: neither Worker sets CERTIFICATE_OPERATIONS or the e-mail switches', () => {
+    for (const config of [apiConfig, issuerConfig].map(parse)) {
+      expect(config.vars?.CERTIFICATE_OPERATIONS).toBeUndefined();
+      expect(config.vars?.CERTIFICATE_EMAILS).toBeUndefined();
+    }
+    expect(parse(issuerConfig).vars).toBeUndefined();
   });
 
   it('every other prerequisite is required too, each on its own; a partial configuration opens nothing', () => {
@@ -94,15 +119,24 @@ describe('activation gates (fail closed)', () => {
         { ...settings, ...settingsChange },
       );
       expect(readiness.ready).toBe(false);
-      expect(readiness.missing).toEqual(['hrSignature', expected]);
+      expect(readiness.missing).toEqual([expected]);
     }
   });
 
-  it('HR reactivation in ims-api needs no issuer credential or Browser Run (Phase 2F.1), and stays refused (C8)', () => {
+  it('HR reactivation in ims-api needs no issuer credential or Browser Run (Phase 2F.1); off without its switches', () => {
     const { settings } = complete();
-    // ims-api's own environment: no issuer credential, no Browser Run; refused only by C8 (with everything else set).
-    expect(reactivationActivation({ CERTIFICATE_OPERATIONS: 'enabled' }, settings)).toBeNull();
-    expect(reactivationActivation({}, { ...settings, certificateEmails: false })).toBeNull();
+    // ims-api's own environment: no issuer credential, no Browser Run. Refused without the operator authorization or
+    // without deliverable e-mails; opened only with both (the reactivation e-mail decision).
+    expect(reactivationActivation({}, settings)).toBeNull();
+    expect(
+      reactivationActivation({ CERTIFICATE_OPERATIONS: 'enabled' }, { ...settings, certificateEmails: false }),
+    ).toBeNull();
+    expect(
+      reactivationActivation({ CERTIFICATE_OPERATIONS: 'enabled' }, { ...settings, eventEmails: false }),
+    ).toBeNull();
+    expect(reactivationActivation({ CERTIFICATE_OPERATIONS: 'enabled' }, settings)).toEqual({
+      ownerDecisions: ['reactivationEmail'],
+    });
   });
 });
 
@@ -156,7 +190,7 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
     }
   });
 
-  it('each of the five invocations: refused by C8 before any database, R2 or Browser Run access', async () => {
+  it('each of the five invocations: refused without the operator authorization, before any database, R2 or Browser Run', async () => {
     const invocations: [string, Date][] = [
       [ISSUER_CRONS[0], new Date('2020-01-15T03:05:00Z')],
       [ISSUER_CRONS[0], new Date('2020-01-15T21:05:00Z')],
@@ -165,10 +199,10 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
       [ISSUER_CRONS[1], new Date('2020-01-15T07:00:00Z')],
     ];
     for (const [cron, now] of invocations) {
-      const { browser, bucket, issuerEnv } = complete();
+      const { browser, bucket, issuerEnv } = unauthorized();
       const { parsed, lines } = await captured(() => runIssuerJob(cron, issuerEnv, () => now));
       expect(parsed).toEqual([
-        { level: 'info', message: 'Certificate operations skipped', cron, missing: ['hrSignature'] },
+        { level: 'info', message: 'Certificate operations skipped', cron, missing: ['operatorAuthorization'] },
       ]);
       expect(browser.quickAction).not.toHaveBeenCalled();
       expect(bucket.put).not.toHaveBeenCalled();
@@ -181,7 +215,6 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
     const { parsed } = await captured(() => runIssuerJob(ISSUER_CRONS[0], {}, () => new Date()));
     expect(parsed[0]).toMatchObject({ message: 'Certificate operations skipped' });
     expect(parsed[0]!.missing).toEqual([
-      'hrSignature',
       'certificateEmails',
       'operatorAuthorization',
       'applicationCredential',
@@ -196,7 +229,7 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
   });
 
   it('overlapping invocations of both triggers: each refused independently; nothing rendered or stored', async () => {
-    const { browser, bucket, issuerEnv } = complete();
+    const { browser, bucket, issuerEnv } = unauthorized();
     const { parsed } = await captured(() =>
       Promise.all(
         [...ISSUER_CRONS, ...ISSUER_CRONS, ISSUER_CRONS[0]].map((c) => runIssuerJob(c, issuerEnv, () => new Date())),
@@ -208,7 +241,7 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
   });
 
   it('the scheduled handler runs the job through the execution context', async () => {
-    const { issuerEnv } = complete();
+    const { issuerEnv } = unauthorized();
     const pending: Promise<unknown>[] = [];
     const { parsed } = await captured(async () => {
       issuer.scheduled(
@@ -219,18 +252,26 @@ describe('the dedicated issuer Worker ims-certificate-issuer (option A)', () => 
       await Promise.all(pending);
     });
     expect(pending).toHaveLength(1);
-    expect(parsed[0]).toMatchObject({ message: 'Certificate operations skipped', missing: ['hrSignature'] });
+    expect(parsed[0]).toMatchObject({ message: 'Certificate operations skipped', missing: ['operatorAuthorization'] });
   });
 });
 
 describe('the operational entry point', () => {
-  it('a complete configuration is still refused before any database connection, R2 access or Browser Run request', async () => {
-    const { browser, bucket, issuerEnv, settings } = complete();
+  it('without the operator authorization: refused before any database connection, R2 access or Browser Run request', async () => {
+    const { browser, bucket, issuerEnv, settings } = unauthorized();
     const { result, lines } = await captured(() => runCertificateOperations(issuerEnv, settings, () => new Date()));
-    expect(result).toEqual({ outcome: 'disabled', missing: ['hrSignature'] });
+    expect(result).toEqual({ outcome: 'disabled', missing: ['operatorAuthorization'] });
     expect(browser.quickAction).not.toHaveBeenCalled();
     expect(bucket.put).not.toHaveBeenCalled();
     expect(lines.join('\n')).not.toMatch(/postgres:|nothing@|issuer:/);
+  });
+
+  it('a complete configuration opens the pipelines (no test override): it goes on to the database', async () => {
+    const { browser, bucket, issuerEnv, settings } = complete();
+    // The unreachable database is the first thing it touches: the connection fails, nothing is rendered or stored.
+    await expect(runCertificateOperations(issuerEnv, settings, () => new Date())).rejects.toThrow();
+    expect(browser.quickAction).not.toHaveBeenCalled();
+    expect(bucket.put).not.toHaveBeenCalled();
   });
 
   it('the ims-api test runtime has no Browser Run binding', () => {

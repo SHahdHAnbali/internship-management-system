@@ -13,8 +13,9 @@ import { issueNextCertificate, type IssuanceResult } from './issue';
  * The operational entry point of the certificate issuance and of the correction with a new PDF (Certificates
  * operational readiness, 2026-11-30). **Called only by the dedicated issuer Worker** (`src/issuer.ts`,
  * `ims-certificate-issuer`, owner decision option A, 2026-11-30) on its five daily invocations; no route and no
- * `ims-api` module imports it. Every run is refused until all the fail-closed gates of `activation.ts` hold, the HR
- * signature (C8) included, which no configuration can satisfy today.
+ * `ims-api` module imports it. Every run is refused until all the fail-closed gates of `activation.ts` hold: the HR
+ * signature (C8, implemented) and the explicit operational switches (CERTIFICATE_OPERATIONS and the e-mails), the
+ * two credentials and the two bindings, none of which is set by default.
  *
  * When every gate holds, one run is bounded: at most one correction and then at most one issuance (one Browser Run
  * request each; the pipelines' advisory-lock rendering slot keeps the 10 s Quick Action spacing, so the second is

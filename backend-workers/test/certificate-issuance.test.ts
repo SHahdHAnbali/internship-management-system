@@ -2364,8 +2364,8 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect(b.calls[0]!.html).toContain(`data:image/jpeg;base64,${base64(jpeg)}`);
   });
 
-  it('C8 is still a closed gate: HR_SIGNATURE_IMPLEMENTED stays false and the decisions still list hrSignature', () => {
-    expect(HR_SIGNATURE_IMPLEMENTED).toBe(false);
+  it('C8 is implemented, and the pipelines still require the explicit owner decisions, hrSignature included', () => {
+    expect(HR_SIGNATURE_IMPLEMENTED).toBe(true);
     expect(ISSUANCE_OPEN_DECISIONS).toContain('hrSignature');
     expect(CORRECTION_OPEN_DECISIONS).toEqual(['hrSignature', 'reactivationEmail']);
   });

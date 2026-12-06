@@ -6,8 +6,11 @@ import type { BrowserRunBinding } from './pdf/browserRun';
  * place. **Fail closed:** every prerequisite must hold at once; a partial configuration never opens anything.
  *
  * - `hrSignature` (AD-75 C8, Deferred 1): the responsible HR's signature (collection, storage, rendering). It is a
- *   **code fact, not a setting**: until the signature mechanism is built and approved, `HR_SIGNATURE_IMPLEMENTED` is
- *   false and no environment value can satisfy it. There is no placeholder, dummy or test signature.
+ *   **code fact, not a setting**: `HR_SIGNATURE_IMPLEMENTED` records that the signature mechanism is built and approved
+ *   (owner's final C8 review, 2026-12-06), and no environment value can change it. It never activates anything by
+ *   itself: the operations still need every prerequisite below, `operatorAuthorization` (CERTIFICATE_OPERATIONS, set
+ *   nowhere by default) included, and each issuance still needs the responsible HR's own signature (`signature.missing`
+ *   otherwise). There is no placeholder, dummy or test signature.
  * - `certificateEmails` (C9, C20): the ready/reactivated e-mails must be deliverable (CERTIFICATE_EMAILS=enabled and
  *   EVENT_EMAILS=enabled), so an issuance or a reactivation is never left unannounced.
  * - `operatorAuthorization`: CERTIFICATE_OPERATIONS=enabled, the owner's explicit authorization for this environment.
@@ -19,7 +22,7 @@ import type { BrowserRunBinding } from './pdf/browserRun';
  *
  * The result lists the missing prerequisites by name only (never a value).
  */
-export const HR_SIGNATURE_IMPLEMENTED = false as boolean;
+export const HR_SIGNATURE_IMPLEMENTED = true as boolean;
 
 export type CertificateOperationPrerequisite =
   | 'hrSignature'

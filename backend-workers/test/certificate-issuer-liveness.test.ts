@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { env } from 'cloudflare:workers';
 import pg from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Database, type Queryable } from '../src/db';
 import { calendarDate } from '../src/domain/training';
 import * as activation from '../src/features/certificates/activation';
@@ -53,24 +53,9 @@ import { uploadSignature } from './signature-fixtures';
  * the database (each scenario on a PostgreSQL database of its own, with every constraint, trigger, guard and the
  * `ims_app` / `ims_issuer` roles) and `runCertificateOperations`. Test doubles: Browser Run (a synthetic Chrome-like
  * PDF, pdf-fixtures.ts) and, for issueNextCertificate / correctNextCertificate called directly, the fonts. Synthetic
- * people only. The only substitution of production logic: the C8 gate (`HR_SIGNATURE_IMPLEMENTED`, a code constant that
- * stays false) is lifted for `runCertificateOperations` in this file, every other activation prerequisite unchanged.
+ * people only. No production logic is substituted: `runCertificateOperations` runs through the real activation gates
+ * (C8 implemented; every operational prerequisite given explicitly by the test).
  */
-
-// The one test-only substitution: `certificateOperationsReadiness` with the `hrSignature` prerequisite (the C8 code
-// constant) removed and every other prerequisite computed by the production function. HR_SIGNATURE_IMPLEMENTED itself
-// is not changed (asserted below).
-vi.mock('../src/features/certificates/activation', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../src/features/certificates/activation')>();
-  return {
-    ...original,
-    certificateOperationsReadiness: (...args: Parameters<typeof original.certificateOperationsReadiness>) => {
-      const readiness = original.certificateOperationsReadiness(...args);
-      const missing = readiness.missing.filter((m) => m !== 'hrSignature');
-      return { ready: missing.length === 0, missing };
-    },
-  };
-});
 
 const bucket = (env as unknown as { FILES: R2Bucket }).FILES;
 const LIVENESS_TIMEOUT = 300_000;
@@ -503,8 +488,8 @@ describe('F-03 / F-08: corrections must progress', () => {
   it(
     'T-C1 LIVENESS: runCertificateOperations with issuance work in every invocation; the correction completes',
     async () => {
-      // The production gate is unchanged: C8 is still a closed code constant, and it is the only prerequisite lifted.
-      expect(activation.HR_SIGNATURE_IMPLEMENTED).toBe(false);
+      // The real gate, no override: C8 implemented, every operational prerequisite given explicitly below.
+      expect(activation.HR_SIGNATURE_IMPLEMENTED).toBe(true);
       const s = await scenario();
       const hr = await s.hrWithSignature();
       const k = await correctionRequested(s, hr, 'LIVENESS-K');

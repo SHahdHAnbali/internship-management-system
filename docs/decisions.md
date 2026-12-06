@@ -566,7 +566,8 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
   - the signatory and the exact version recorded on the certificate by `ims_issue_certificate`;
   - corrections reuse the historical version; a replacement or reassignment never changes an issued certificate.
   - See certificate-lifecycle.md (C8).
-- `HR_SIGNATURE_IMPLEMENTED` remains false until the owner reviews the implementation.
+- `HR_SIGNATURE_IMPLEMENTED` remained false until the owner's review; set **true** after the owner's final C8 review
+  (2026-12-06, local). It activates nothing by itself (`CERTIFICATE_OPERATIONS` and the e-mail switches stay off).
 - *Owner decisions (2026-11-30, template):*
   1. The actual HR signature is mandatory and always visible on new certificates and regenerated corrected PDFs.
   2. The Admin can no longer upload, replace, select or configure a generic signature image; the Admin still sets its
@@ -585,8 +586,8 @@ Recorded as given; the implementation is described in [certificate-lifecycle.md]
     only are restricted). No new dependency, no new privilege.
   - **D3:** an in-account HR warning only, with no e-mail.
   - See certificate-lifecycle.md (C8 final decisions).
-- Business rules approved; implementation ready for the owner's final C8 review (locally complete, not activated).
-  `HR_SIGNATURE_IMPLEMENTED` stays false.
+- Business rules approved; the owner's final C8 review given (2026-12-06): `HR_SIGNATURE_IMPLEMENTED = true`
+  (local). Not activated: the issuance needs the operational switches, the issuer deployment and separate approval.
 
 **Verification code strength (owner, C79, Certificates Phase 2F.1 authorization)**
 

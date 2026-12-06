@@ -9,7 +9,8 @@
 //
 // 1. Static: no `React.createElement` without a declared `React`; the automatic JSX runtime is used.
 // 2. Runtime: the bundle is run, unchanged, in workerd (Miniflare, the issuer's compatibility date and flags): module
-//    initialisation, the empty 404, and the closed C8 gate. A copy with one appended test-only `export { … }` line (the
+//    initialisation, the empty 404, C8 recorded as implemented, and a scheduled run with no configuration refused for
+//    the operator's authorization (nothing runs by default). A copy with one appended test-only `export { … }` line (the
 //    emitted code itself is byte-identical) renders a synthetic certificate to HTML with the bundled renderer.
 // Nothing is deployed, no database or R2 is used, no Browser Run request is made.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -106,8 +107,10 @@ if (Object.keys(names).length === 5) {
       if (!result.ok) fail(`runtime: ${result.error}`);
       else {
         if (result.fetchStatus !== 404) fail(`runtime: the issuer's fetch answered ${result.fetchStatus}, not 404`);
-        if (result.gate !== false) fail('runtime: HR_SIGNATURE_IMPLEMENTED is not false in the bundle');
-        if (!result.skippedMissingHrSignature) fail('runtime: a scheduled run was not refused for hrSignature (C8)');
+        if (result.gate !== true) fail('runtime: HR_SIGNATURE_IMPLEMENTED is not true in the bundle');
+        if (!result.skippedWithoutAuthorization) {
+          fail('runtime: a scheduled run with no configuration was not refused for operatorAuthorization');
+        }
         for (const [check, ok] of Object.entries(result.html)) if (!ok) fail(`runtime: rendered HTML: ${check}`);
       }
     } finally {
@@ -173,7 +176,7 @@ export default {
         ok: true,
         fetchStatus,
         gate: built.__gate,
-        skippedMissingHrSignature: !!skipped && Array.isArray(skipped.missing) && skipped.missing.includes('hrSignature'),
+        skippedWithoutAuthorization: !!skipped && Array.isArray(skipped.missing) && skipped.missing.includes('operatorAuthorization'),
         html: {
           'is a document': html.startsWith('<!DOCTYPE html>') || html.startsWith('<!doctype html>'),
           'Arabic, right to left': /<html[^>]*lang="ar"[^>]*dir="rtl"|<html[^>]*dir="rtl"[^>]*lang="ar"/.test(html),

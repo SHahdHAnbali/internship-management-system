@@ -9,7 +9,9 @@
   application editing, and the inline template editor.
 - **Implemented but NOT activated:** the issuance (Preparing → Valid), Browser Run PDFs and their R2 storage, the
   dedicated issuer Worker (not deployed), the certificate e-mails (A–D; `CERTIFICATE_EMAILS` absent), the C20
-  reactivation flows and C8 activation (`HR_SIGNATURE_IMPLEMENTED = false`). No certificate has been issued.
+  reactivation flows. C8 is recorded as implemented in code (`HR_SIGNATURE_IMPLEMENTED = true`, owner's final C8
+  review 2026-12-06; local, not committed or deployed), which activates nothing by itself: `CERTIFICATE_OPERATIONS` and
+  `CERTIFICATE_EMAILS` stay absent. No certificate has been issued.
 - **Outstanding:** HR signature collection, the `ims_issuer` role and grants and the issuer credentials, the issuer
   deployment, the owner's final C8 authorization, the certificate e-mail authorization, a live CPU measurement of the
   complete issuance in production, the first live issuance, and the open points at the end of this file.
@@ -681,8 +683,8 @@ The pipelines (unchanged; see Phases 2F, 2F.1, 2H and 2H.1 and their tests) cove
 New:
 
 - **`features/certificates/activation.ts`**: the fail-closed gates in one place. **All** must hold:
-  - `hrSignature`: C8. A **code constant** (`HR_SIGNATURE_IMPLEMENTED = false`), not a setting, so no configuration
-    can satisfy it.
+  - `hrSignature`: C8. A **code constant** (`HR_SIGNATURE_IMPLEMENTED`), not a setting: true since the owner's final
+    C8 review (2026-12-06). It opens nothing by itself; the switches below stay off by default.
   - `certificateEmails`: CERTIFICATE_EMAILS and EVENT_EMAILS enabled.
   - `operatorAuthorization`: `CERTIFICATE_OPERATIONS=enabled`.
   - `issuerCredential`: the `ISSUER_DATABASE_URL` secret, distinct from DATABASE_URL.
@@ -822,7 +824,7 @@ To verify the issuer locally (disposable database only):
 
 **Activation (fail closed, in code).** Refused before any database, R2 or Browser Run access unless all of these hold:
 
-- the HR signature: C8, the code constant `HR_SIGNATURE_IMPLEMENTED = false`; no setting can satisfy it;
+- the HR signature: C8, the code constant `HR_SIGNATURE_IMPLEMENTED` (true since 2026-12-06; not a setting);
 - `CERTIFICATE_EMAILS=enabled` and `EVENT_EMAILS=enabled`, as on `ims-api`;
 - `CERTIFICATE_OPERATIONS=enabled`;
 - `DATABASE_URL`;
@@ -845,7 +847,8 @@ npx vitest --run test/certificate-operations.test.ts test/certificate-issuance.t
 **Future deployment checklist** (each step needs separate owner authorization; only the migrations and `ims_app`
 grants of step 3 are done, 2026-12-05, release C):
 
-1. C8 built and approved; `HR_SIGNATURE_IMPLEMENTED` set true in reviewed code.
+1. C8 built and approved; `HR_SIGNATURE_IMPLEMENTED` set true in reviewed code (done locally 2026-12-06; commit
+   pending).
 2. Certificate e-mail delivery authorized (`CERTIFICATE_EMAILS`) on `ims-api`, and the same values on the issuer.
 3. The Phase 2B–2I migrations and the `ims_app` grants applied on Neon; the `ims_issuer` role created
    (`scripts/ims-issuer-grants.sql`) with a generated password.
@@ -1028,9 +1031,9 @@ Implementation:
 
   Issuance stays blocked for that HR user's trainings (`signature.missing`), with no fallback signature.
 
-**Gate.** `HR_SIGNATURE_IMPLEMENTED` stays **false**, and `ISSUANCE_OPEN_DECISIONS` / `CORRECTION_OPEN_DECISIONS` still
-list `hrSignature`. The implementation is ready for owner review, not activated. Every other activation prerequisite is
-unchanged (CERTIFICATE_EMAILS, EVENT_EMAILS, CERTIFICATE_OPERATIONS, the issuer credential, Browser Run, R2, the
+**Gate.** `HR_SIGNATURE_IMPLEMENTED` is **true** since the owner's final C8 review (2026-12-06), and
+`ISSUANCE_OPEN_DECISIONS` / `CORRECTION_OPEN_DECISIONS` still list `hrSignature` (the operations entry point passes
+it). Nothing is activated by it. Every other activation prerequisite is unchanged (CERTIFICATE_EMAILS, EVENT_EMAILS, CERTIFICATE_OPERATIONS, the issuer credential, Browser Run, R2, the
 migrations and grants, and the owner's authorization).
 
 **Tests.**
@@ -1064,14 +1067,15 @@ policy for unreferenced objects are unchanged.
 - Migration `HrSignatures` and the updated `ims_app` grants: **applied on Neon on 2026-12-05 (release C)**. The
   `ims_issuer` grants (the new function signature) still wait for the role, under separate authorization.
 - Every responsible HR uploads a signature before their trainings can be issued.
-- The owner's review of this implementation, then `HR_SIGNATURE_IMPLEMENTED = true` in reviewed code.
+- The owner's review of this implementation, then `HR_SIGNATURE_IMPLEMENTED = true` in reviewed code: done locally
+  (2026-12-06), not yet committed or deployed.
 - The rest of the activation checklist above.
 
 ## C8 hardening: signature rendering and PDF identity (Phases 5.1.1 to 5.1.2; local only, not deployed)
 
 **Status.** Implemented and tested locally (2026-12-05/06), not deployed: production `ims-api` (`f40434fc`) does not
 contain it, and nothing here changes a lifecycle rule, a status, a permission, the schema, the grants, eligibility, the
-template design or the notifications. `HR_SIGNATURE_IMPLEMENTED = false`, `CERTIFICATE_OPERATIONS` and
+template design or the notifications. `CERTIFICATE_OPERATIONS` and
 `CERTIFICATE_EMAILS` absent, the issuer Worker not deployed, `ims_issuer` not created: C8 and the issuance stay
 disabled until separately authorized.
 
@@ -1244,8 +1248,9 @@ decision).
 
 ## Open points (owner decisions, not decided here)
 
-- C8: every decision is made (storage, formats and limits, warning, template; 2026-11-30). Open: the owner's final C8
-  review before `HR_SIGNATURE_IMPLEMENTED` is changed.
+- C8: every decision is made (storage, formats and limits, warning, template; 2026-11-30), and the owner's final C8
+  review is given (2026-12-06; `HR_SIGNATURE_IMPLEMENTED = true`). Open: a visually blank but opaque signature (for
+  example white on white) is not refused (see *C8 hardening*, limits).
 
 - Certificate e-mails (Phase 2I/2I.1): copy approved (A to D), sending not authorized (CERTIFICATE_EMAILS); an authorized workflow for a missing training-record item of a Preparing certificate;
   retrying an uncertain send (NEW-19). Language is decided: bilingual (AD-60).

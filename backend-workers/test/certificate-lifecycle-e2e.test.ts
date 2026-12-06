@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { env } from 'cloudflare:workers';
 import pg from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { calendarDate } from '../src/domain/training';
 import * as activation from '../src/features/certificates/activation';
 import { runCertificateOperations } from '../src/features/certificates/issuance/operations';
@@ -27,21 +27,9 @@ import { uploadSignature } from './signature-fixtures';
  * installed Miniflare has no local `quickAction`, so a test double turns the page the application sends into a
  * Chrome-like PDF (pdf-fixtures.ts) that draws the page's real images with their real pixels; the application's own
  * checks then run on it. Real Chrome against the same production code is exercised outside the repository (the G9
- * report). R2 is the runtime's local bucket, not Cloudflare R2. The C8 code gate (HR_SIGNATURE_IMPLEMENTED, false)
- * is lifted for `runCertificateOperations` in this file only, every other activation prerequisite unchanged.
+ * report). R2 is the runtime's local bucket, not Cloudflare R2. `runCertificateOperations` runs through the real
+ * activation gates, with no override (C8 implemented; every operational prerequisite given explicitly by the test).
  */
-vi.mock('../src/features/certificates/activation', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../src/features/certificates/activation')>();
-  return {
-    ...original,
-    certificateOperationsReadiness: (...args: Parameters<typeof original.certificateOperationsReadiness>) => {
-      const readiness = original.certificateOperationsReadiness(...args);
-      const missing = readiness.missing.filter((m) => m !== 'hrSignature');
-      return { ready: missing.length === 0, missing };
-    },
-  };
-});
-
 const bucket = (env as unknown as { FILES: R2Bucket }).FILES;
 const E2E_TIMEOUT = 300_000;
 const today = () => calendarDate(new Date());
@@ -201,7 +189,7 @@ describe('certificate lifecycle end to end (local; Browser Run is a test double)
   it(
     'A + D: evaluation submitted → Preparing → issued Valid with a verified stored PDF → private, then public, access',
     async () => {
-      expect(activation.HR_SIGNATURE_IMPLEMENTED).toBe(false); // the production gate itself is unchanged
+      expect(activation.HR_SIGNATURE_IMPLEMENTED).toBe(true); // the real gate, no test override
       const l = await lifecycle();
       const hr = await signInStaff(l.api, 'HR');
       await uploadSignature(hr.client); // C8: the responsible HR's own signature, through the HR route
