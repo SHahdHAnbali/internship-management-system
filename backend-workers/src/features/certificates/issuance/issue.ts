@@ -1,6 +1,7 @@
 import type { AuditActor, Queryable } from '../../../db';
 import { uuidV7 } from '../../../domain/uuid';
-import { refreshCertificate, revalidatePreparing } from '../preparation';
+import { CURRENT_RESPONSIBLE_HR_ID } from '../../training/responsibleHr';
+import { refreshCertificate } from '../preparation';
 import { CertificatePdfError, type CertificatePdfErrorCode } from '../pdf/errors';
 import { generateCertificatePdf, type PdfGenerationDependencies } from '../pdf/generate';
 import { newCertificatePdfKey, verifyStoredPdf, type StoredPdf } from '../pdf/storage';
@@ -17,8 +18,9 @@ import { newVerificationCode } from './verification';
  * steps, with no database transaction open across Browser Run or R2:
  * 1. **Claim** (short transaction, System actor, one at a time through an advisory lock): resolves claims older than the
  *    lease; refuses while another PDF is being rendered or the last one finished less than 10 s ago (the Quick Action
- *    limit is counted from the end of the previous request); re-validates a batch of ready records from their sources
- *    (`revalidatePreparing`, row locks, SKIP LOCKED); for the first one whose snapshot is not blocked, assigns its
+ *    limit is counted from the end of the previous request); re-validates a window of 25 Preparing records from their
+ *    sources (`claimWindow`: apparently issuable first, then the least recently attempted; row locks, SKIP LOCKED); for
+ *    the first one whose snapshot is not blocked, assigns its
  *    verification code if it has none and records a Pending attempt with the R2 key reserved for its PDF. That Pending
  *    attempt is the claim (at most one per certificate, unique index): a second run never renders the same record.
  * 2. **Generate and store** (no transaction): render through Browser Run, check the PDF, store it privately under the
@@ -227,13 +229,62 @@ export async function reserveRenderingSlot(
   return null;
 }
 
+/**
+ * Phase 5.3-G6 / WP2 (owner decision G5C, option B; F-02 mitigation): a Preparing record `c` that LOOKS issuable from
+ * the database alone: stored readiness, a current responsible HR (the one rule, CURRENT_RESPONSIBLE_HR_ID) who still
+ * holds the HR role and has a signature (metadata only), and no recorded mentor transfer. The same checks as the
+ * snapshot's `source.not_ready`, `signature.no_responsible_hr`, `signature.missing` and `transfer.start_date_undecided`
+ * (test WP2-T11). A prioritization hint only, never an authorization: the snapshot stays mandatory, and it still blocks
+ * what this does not see (the stored comment's length, the template): the accepted residual risk R1.
+ */
+export const APPARENTLY_ISSUABLE = `(c.eligible AND cardinality(c.missing_items) = 0
+  AND EXISTS (SELECT 1 FROM training_applications a JOIN employees e ON e.id = ${CURRENT_RESPONSIBLE_HR_ID}
+               WHERE a.id = c.application_id AND a.status = 'Accepted' AND e.role = 'HR'
+                 AND EXISTS (SELECT 1 FROM hr_signatures s WHERE s.employee_id = e.id))
+  AND NOT EXISTS (SELECT 1 FROM assignment_transfers x JOIN assignments p ON p.id = x.from_assignment_id
+                   WHERE p.application_id = c.application_id))`;
+
+/**
+ * The claim's order (G5C over WP1): the apparently issuable records first; then, as owner decisions G4-D1 and G4-D10
+ * (WP1, F-01) require, a record never attempted before one attempted, and the least recently attempted first (from the
+ * existing attempt history: every attempt of a Preparing record is an issuance attempt, an issued certificate never
+ * returning to Preparing); then the oldest record and its id. Nothing is excluded: a record that keeps failing, or that
+ * cannot be issued yet, only waits behind the others.
+ */
+const CLAIM_ORDER = `${APPARENTLY_ISSUABLE} DESC,
+  (SELECT max(t.created_at) FROM certificate_pdf_attempts t WHERE t.certificate_id = c.id) ASC NULLS FIRST,
+  c.created_at, c.id`;
+
+/**
+ * The claim's window: at most `CANDIDATES` Preparing records in the claim's order (row locks, SKIP LOCKED, so concurrent
+ * runs never take the same record), each refreshed from its sources, then those ready now in the same order. The same
+ * work as `revalidatePreparing` (left unchanged; the claim no longer uses it), with a different choice of the 25. The
+ * accepted residual risks (owner, G5C): R1, 25 or more apparently issuable records the snapshot blocks fill the window;
+ * R2, a record whose stored readiness is stale stays behind 25 apparently issuable ones (docs/certificate-lifecycle.md).
+ */
+async function claimWindow(tx: Queryable, now: Date): Promise<{ id: string; applicationId: string }[]> {
+  const { rows } = await tx.query<{ id: string; application_id: string }>(
+    `SELECT c.id, c.application_id FROM certificates c WHERE c.status = 'Preparing'
+      ORDER BY ${CLAIM_ORDER} LIMIT $1 FOR UPDATE SKIP LOCKED`,
+    [CANDIDATES],
+  );
+  if (rows.length === 0) return [];
+  for (const row of rows) await refreshCertificate(tx, row.application_id, now);
+  const { rows: ready } = await tx.query<{ id: string; application_id: string }>(
+    `SELECT c.id, c.application_id FROM certificates c
+      WHERE c.id = ANY($1::uuid[]) AND c.status = 'Preparing' AND c.eligible AND cardinality(c.missing_items) = 0
+      ORDER BY ${CLAIM_ORDER}`,
+    [rows.map((row) => row.id)],
+  );
+  return ready.map((row) => ({ id: row.id, applicationId: row.application_id }));
+}
+
 async function claim(tx: Queryable, now: Date): Promise<ClaimResult> {
   const slot = await reserveRenderingSlot(tx, now);
   if (slot) return slot;
 
-  const { ready } = await revalidatePreparing(tx, now, CANDIDATES);
   const blocked: Partial<Record<SnapshotBlock, number>> = {};
-  for (const record of ready) {
+  for (const record of await claimWindow(tx, now)) {
     const { rows } = await tx.query<{ verification_code: string | null }>(
       'SELECT verification_code FROM certificates WHERE id = $1',
       [record.id],

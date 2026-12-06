@@ -91,7 +91,7 @@ const PENDING_CORRECTIONS = `
          c.signatory_hr_id, c.signature_id
     FROM certificates c
     JOIN training_applications a ON a.id = c.application_id
-    JOIN LATERAL (SELECT e.kind, e.hr_id FROM certificate_lifecycle_events e WHERE e.certificate_id = c.id
+    JOIN LATERAL (SELECT e.kind, e.hr_id, e.occurred_at FROM certificate_lifecycle_events e WHERE e.certificate_id = c.id
                    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1) le ON le.kind = 'CorrectionRequested'
     JOIN employees hr ON hr.id = ${CURRENT_RESPONSIBLE_HR_ID} AND hr.role = 'HR' AND hr.id = le.hr_id
    WHERE c.status = 'Invalid' AND a.status = 'Accepted'`;
@@ -183,8 +183,17 @@ async function claim(
 > {
   const slot = await reserveRenderingSlot(tx, now);
   if (slot) return slot;
+  // Phase 5.3-G7 / WP3 (fair correction selection, F-08): the correction never attempted in its current cycle first,
+  // then the least recently attempted in it, then the existing order (updated_at, id). The current cycle starts at the
+  // latest CorrectionRequested event (`le`): the attempt guard allows a correction attempt only while that event is the
+  // latest, so the original issuance's attempt and those of an earlier correction cycle are older and never count.
+  // Nothing is excluded: a correction that keeps failing only waits behind the others (no backoff, no ceiling).
   const { rows } = await tx.query<Row>(
-    `${PENDING_CORRECTIONS} ORDER BY c.updated_at, c.id LIMIT $1 FOR UPDATE OF c SKIP LOCKED`,
+    `${PENDING_CORRECTIONS}
+     ORDER BY (SELECT max(t.created_at) FROM certificate_pdf_attempts t
+                WHERE t.certificate_id = c.id AND t.created_at >= le.occurred_at) ASC NULLS FIRST,
+              c.updated_at, c.id
+     LIMIT $1 FOR UPDATE OF c SKIP LOCKED`,
     [CANDIDATES],
   );
   const blocked: Partial<Record<SnapshotBlock, number>> = {};

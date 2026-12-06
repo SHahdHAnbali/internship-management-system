@@ -723,6 +723,40 @@ describe('failures leave the certificate Preparing and every object known', () =
     expect(await objectsOf(record.id)).toHaveLength(2);
   });
 
+  it('WP4-D1: the stored PDF missing at the final verification: Unreferenced, never issued; a later run retries and issues', async () => {
+    const { t, record } = await ready();
+    let heads = 0;
+    const vanished = {
+      put: bucket.put.bind(bucket),
+      head: async (key: string) => (++heads === 2 ? null : bucket.head(key)), // gone at the second check
+    } as unknown as R2Bucket;
+    expect(await run({ bucket: vanished })).toMatchObject({ outcome: 'not_issued', reason: 'storage.missing' });
+    const [missing] = await attempts(record.id);
+    expect(missing).toMatchObject({ status: 'Unreferenced', reason: 'storage.missing' });
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    // Owner decision WP4-D1: retried automatically (no exclusion); the retry is checked again in full.
+    expect((await run()).outcome).toBe('issued');
+    expect(await objectsOf(record.id)).toHaveLength(2); // the first object stays, unreferenced (accepted)
+  });
+
+  it('WP4-D1 accepted limitation (characterization): after the daily Browser Run quota is exhausted, a later run the same day renders again', async () => {
+    const { t, record } = await ready();
+    const exhausted = browser(
+      () => new Response('Browser time limit exceeded for today', { status: 429, headers: { 'retry-after': '60' } }),
+    );
+    const first = await run({ browser: exhausted });
+    expect(first).toMatchObject({ outcome: 'not_issued', reason: 'browser.quota_exhausted', retryable: true });
+    if (first.outcome === 'not_issued') expect(first.retryAfterSeconds).toBeGreaterThan(0); // reported (next UTC day)
+    expect((await attempts(record.id)).map((a) => [a.status, a.reason])).toEqual([
+      ['Failed', 'browser.quota_exhausted'],
+    ]);
+    // Not enforced: the next run, 11 s later on the same day, renders again (no stored wait; accepted by the owner).
+    const later = browser();
+    expect((await run({ browser: later })).outcome).toBe('issued');
+    expect(later.calls).toHaveLength(1);
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+
   it('the issuance transaction fails after the PDF is stored: rolled back, the orphan is recorded, a retry issues', async () => {
     const { t, record } = await ready();
     const real = new Database(isolated.issuerUrl);

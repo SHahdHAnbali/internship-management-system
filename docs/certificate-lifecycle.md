@@ -219,8 +219,9 @@ owner (`CREATE ROLE ims_issuer LOGIN …`, see the grants file); neither role is
 1. *Claim* (short transaction, System actor, serialized by an advisory lock): Pending attempts older than the 15-minute
    lease become `Unreferenced` / `lease.expired`; refused (`throttled`) while another rendering is in progress or the
    last attempt ended less than 10 s ago (the Quick Action limit, counted from the end of the previous request);
-   `revalidatePreparing` re-checks up to 25 ready records from their sources (row locks, SKIP LOCKED); the first one
-   whose snapshot is not blocked gets its verification code if it has none and a Pending attempt with its reserved key.
+   a window of 25 Preparing records is re-checked from their sources (row locks, SKIP LOCKED), chosen and ordered as in
+   *Issuance candidate selection* below (Phase 5.3-G, WP1/WP2); the first ready one whose snapshot is not blocked gets
+   its verification code if it has none and a Pending attempt with its reserved key.
    The Pending attempt is the claim: at most one per certificate (partial unique index).
 2. *Generate and store*: the snapshot (below) → the shared renderer with bundled fonts, used weights only and the
    per-isolate asset cache → one Browser Run Quick Action → PDF check → private R2 under the reserved key → verify.
@@ -239,20 +240,34 @@ a mentor transfer: Deferred 6), `comment.over_limit` (a stored comment over 300 
 
 **Failures** (the record stays Preparing; results carry ids and codes only; nothing is logged; no e-mail):
 
-| Case | Attempt | Object | Retry |
-|---|---|---|---|
-| Browser Run 429 / 5xx, render or PDF check failure, snapshot invalid | `Failed` (reason = error code) | none written | 429 and 5xx: after `retryAfterSeconds` |
-| R2 write failure / key occupied | `Unreferenced` (`storage.failed` / `storage.key_exists`) | may exist | yes, new key |
-| Verification failure (after upload or just before issuing) | `Unreferenced` (`storage.integrity_failed` / `storage.missing`) | kept | no automatic |
-| Source record or template changed while rendering | `Unreferenced` (`source.stale`) | kept | yes: the next run renders the new values |
-| Eligibility or data lost while rendering | `Unreferenced` (`source.not_ready`) | kept | not while not eligible |
-| Issuance transaction failed (rolled back) | `Unreferenced` (`issuance.failed`) | kept | yes |
-| Run stopped before recording anything | stays `Pending` → `lease.expired` at the next claim after 15 min | may exist | yes |
-| Certificate already Valid with another PDF | `Unreferenced` (`certificate.already_issued`) | kept | no |
+The retry column is what the code does (owner decision WP4-D1, Phase 5.3-G8: keep the current automatic retries). A
+retry is never a separate step: the record is simply chosen again by a later claim (*Issuance candidate selection*
+below), then rendered, checked, stored under a new key and verified again in full, like any first attempt.
 
-An `Unreferenced` object is never deleted or published, and no cleanup runs (owner decision pending). Every object the
-issuance writes is known to the database before it is written (the Pending attempt), so orphans can always be listed by
-key without reading their content.
+| Case | Attempt | Object | Retry (current behaviour) |
+|---|---|---|---|
+| Browser Run: rate limit (`browser.rate_limited`), 5xx or failed call (`browser.unavailable`), daily quota (`browser.quota_exhausted`) | `Failed` (reason = error code) | none written | yes, at a later run. The reported `retryAfterSeconds` (Retry-After, or the next UTC day for the quota) is **not stored or enforced**; only the 10 s rendering spacing applies |
+| Render or PDF check failure, invalid snapshot, missing asset (`render.failed`, `pdf.invalid`, `snapshot.invalid`, `assets.*`) | `Failed` | none written | yes, at a later run (a reported `retryable: false` does not exclude) |
+| R2 write failure / key occupied (`storage.failed` / `storage.key_exists`) | `Unreferenced` | may exist | yes, under a new key |
+| Verification failure, after upload or just before issuing (`storage.integrity_failed` / `storage.missing`) | `Unreferenced` | kept | **yes, automatically (WP4-D1)**; never issued from the failed object |
+| Source record or template changed while rendering (`source.stale`) | `Unreferenced` | kept | yes: the next attempt renders the new values |
+| Eligibility or data lost, or a snapshot block found while issuing (`source.not_ready` / `source.blocked`) | `Unreferenced` | kept | when ready again: until then the record is not ready, or skipped by its snapshot block (no attempt) |
+| Record or claim changed under the run, or a refusal by the function (`issuance.refused`; a correction whose requesting HR is no longer responsible) | `Unreferenced` | kept | yes while still a candidate (a correction: once the current responsible HR requests it) |
+| Issuance transaction failed (rolled back) (`issuance.failed`) | `Unreferenced` | kept | yes |
+| Run stopped before recording anything | stays `Pending` → `lease.expired` at the next claim after 15 min | may exist | yes |
+| Certificate already Valid with another PDF (`certificate.already_issued`) | `Unreferenced` | kept | no: a Valid certificate is never chosen again |
+
+The correction with a new PDF (`correct.ts`, Phase 2H) records its failures the same way and is retried the same way.
+There is **no backoff, no retry ceiling and no exclusion** because attempts failed: a failing record keeps being
+attempted, behind the others (issuance: WP1, least recently attempted first; correction: WP3, within its current
+correction cycle), always under every eligibility, snapshot, PDF, R2 and database check. This is fairness within the
+claimed window, not a guarantee for any workload (residual risks R1 and R2 below). Tests: certificate-issuance.test.ts
+(*failures leave the certificate Preparing*, including the two WP4-D1 tests) and certificate-issuer-liveness.test.ts.
+
+**Unreferenced objects (accepted by the owner, WP4-D1).** A failed attempt can leave an `Unreferenced` object in R2, and
+repeated failures can leave several. They are never deleted, published or served, and no cleanup runs (none is
+authorized). Every object the issuance writes is known to the database before it is written (the Pending attempt), so
+orphans can always be listed by key without reading their content.
 
 **Disabled in the deployed application.** No route, Cron entry, script or Browser Run binding reaches the issuance
 (a test checks that no module outside `issuance/` imports it, and the production build contains no PDF code). It also
@@ -676,8 +691,9 @@ New:
 - **`issuance/operations.ts` (`runCertificateOperations`)**: the operational entry point.
   - When refused, it returns the missing prerequisite names before any database connection, R2 access or Browser Run
     request.
-  - When every gate holds, it runs at most one issuance then at most one correction per run, with `ims_app` for the
-    claim and `ims_issuer` for the transition.
+  - When every gate holds, it runs at most one correction then at most one issuance per run (correction first since
+    Phase 5.3-G7 / WP3; see *Issuance candidate selection*), with `ims_app` for the claim and `ims_issuer` for the
+    transition.
 - **The HR reactivation without a correction** (`POST /api/hr/certificates/:id/reactivate`, in `ims-api`) reads the
   shared gates when no test activation is injected: C8, e-mail delivery (C20) and `CERTIFICATE_OPERATIONS`. It needs
   no issuer credential or Browser Run, because it runs through the `ims_app` lifecycle function. It stays refused (503)
@@ -1131,6 +1147,100 @@ then accepted an **opaque** signature's same-size substitute, a blank white imag
   converting colours would make the check refuse (fail closed), not accept.
 - A visually blank but opaque signature (for example white on white) is not refused: an open policy question.
 - A change of browser or PDF output (an xref stream, an object stream) would make the check refuse (fail closed).
+
+## Issuance candidate selection (Phase 5.3-G, WP1 and WP2; local, not deployed)
+
+Owner decisions G4-D1 and G4-D10 (WP1, defect F-01) and G5C option B (WP2, defect F-02), for ProGineer's expected scale
+(fewer than 25 certificates waiting at a time). Implemented in `claimWindow` (`issuance/issue.ts`); tests in
+`backend-workers/test/certificate-issuer-liveness.test.ts`.
+
+- **The window stays 25** Preparing records per claim (`CANDIDATES`), locked with `FOR UPDATE SKIP LOCKED` and refreshed
+  from their sources, as before. It is chosen and ordered by:
+  1. **apparently issuable first** (`APPARENTLY_ISSUABLE`): stored readiness (eligible, nothing missing), a current
+     responsible HR who still holds the HR role and has a signature, and no recorded mentor transfer;
+  2. **then WP1**: a record never attempted before one already attempted, and the least recently attempted first
+     (from `certificate_pdf_attempts`; no new state);
+  3. then the oldest record, then its id.
+- **A hint, never an authorization.** The snapshot and the PDF checks stay mandatory: an apparently issuable record the
+  snapshot blocks is skipped as before. Nothing is excluded, marked failed or deleted: the other records fill the rest
+  of the window and wait. No retry ceiling, no backoff, no quarantine, no migration.
+- **Not a universal guarantee.** The owner accepted two residual risks (G5C), characterized by tests WP2-T9 and WP2-T10:
+  - **R1:** 25 or more apparently issuable records that the snapshot blocks for a reason the SQL does not check (a stored
+    mentor comment over 300 characters, a template block) fill the window; a later issuable certificate is not reached.
+  - **R2:** a record whose stored readiness is stale (a source change that does not refresh the certificate, such as a
+    mentor's or a field's name) stays behind 25 apparently issuable records and is not re-checked.
+  - The small-scale expectation is not a database guarantee: blocked records can accumulate over time (records kept not
+    eligible, Deferred 6 and 11, missing official information, an HR without a signature).
+
+### Corrections: correction first, fair selection (Phase 5.3-G7, WP3; local, not deployed)
+
+Owner decisions WP3-D9 and fair correction selection (defects F-03, F-08). `runCertificateOperations` and
+`correctNextCertificate` (`issuance/operations.ts`, `issuance/correct.ts`); tests WP3-T1 to T7, T-C1 and T-C2.
+
+- **Correction first.** One scheduled run tries the correction, then the issuance, on the same rendering slot. A
+  correction that is actually ready renders first, and the issuance of that run is then `throttled` by the unchanged
+  10 s spacing (it renders at a later run). With no correction ready (none requested, or blocked: the requesting HR is
+  no longer the current responsible HR holding the HR role, a snapshot block), the correction is `idle`, renders
+  nothing, and the issuance proceeds in the same run. No new Cron, no second rendering slot, no concurrent rendering.
+- **Fair correction selection.** Among the pending corrections (the existing window of 25): never attempted in the
+  current correction cycle first, then the least recently attempted in it, then the existing order (`updated_at`, id).
+  Nothing is excluded: a correction that keeps failing only waits behind the others (no backoff, no ceiling).
+- **The correction cycle.** It starts at the certificate's latest `CorrectionRequested` lifecycle event; only the
+  attempts created at or after it count. The attempt guard allows a correction attempt only while that event is the
+  latest, so the original issuance's attempt and the attempts of an earlier cycle (before its reactivation and the new
+  revocation) never count. This relies on the routes and the issuer stamping times from the Workers' clocks
+  (`deps.now()`), as they do.
+- **Limitation (accepted by design, not decided further):** the priority is strict. An uninterrupted flow of ready
+  corrections would delay issuances; an alternating schedule would be a separate owner decision. The issuance's own
+  fairness (WP1) and window (WP2, residual risks R1 and R2) are unchanged.
+
+### Weekly Preparing check (operator procedure; manual, read-only)
+
+Once a week while issuance is active, run these SELECT statements read-only against the production database. This
+needs the owner's production-read authorization and a read-only session (`BEGIN READ ONLY`, or
+`default_transaction_read_only = on`, as the release checks in [deployment.md](deployment.md) were run; the owner's
+query tooling stays outside the repository); never as a write, never through the Worker. They return identifiers,
+dates and counts only (no names, no comment, no signature data).
+
+```sql
+-- 1. The backlog
+SELECT count(*) AS preparing,
+       min(created_at) AS oldest_created_at,
+       date_trunc('hour', now() - min(created_at)) AS oldest_age,
+       count(*) FILTER (WHERE eligible AND cardinality(missing_items) = 0) AS stored_ready,
+       count(*) FILTER (WHERE eligible AND cardinality(missing_items) > 0) AS missing_information,
+       count(*) FILTER (WHERE NOT eligible) AS not_eligible
+  FROM certificates WHERE status = 'Preparing';
+-- 2. Apparent blockers of the stored-ready records (the comment count is approximate: SQL btrim, not the app's trim)
+SELECT count(*) FILTER (WHERE hr.id IS NULL) AS no_responsible_hr,
+       count(*) FILTER (WHERE hr.id IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM hr_signatures s WHERE s.employee_id = hr.id)) AS signature_missing,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM assignment_transfers x JOIN assignments p ON p.id = x.from_assignment_id
+                                       WHERE p.application_id = c.application_id)) AS mentor_transfer,
+       count(*) FILTER (WHERE char_length(btrim(ev.comment)) > 300) AS comment_over_300_approx
+  FROM certificates c
+  JOIN training_applications a ON a.id = c.application_id
+  LEFT JOIN employees hr
+         ON hr.id = coalesce((SELECT r.hr_id FROM responsible_hr_changes r WHERE r.application_id = a.id
+                               ORDER BY r.sequence DESC LIMIT 1), a.decided_by_id)
+        AND hr.role = 'HR' AND a.status = 'Accepted'
+  LEFT JOIN evaluations ev ON ev.id = c.evaluation_id
+ WHERE c.status = 'Preparing' AND c.eligible AND cardinality(c.missing_items) = 0;
+-- 3. At escalation only: the records, oldest first
+SELECT c.id, c.created_at, c.eligible, c.missing_items,
+       (SELECT count(*) FROM certificate_pdf_attempts t WHERE t.certificate_id = c.id) AS attempts,
+       (SELECT t.reason FROM certificate_pdf_attempts t WHERE t.certificate_id = c.id
+         ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS last_attempt_reason
+  FROM certificates c WHERE c.status = 'Preparing' ORDER BY c.created_at, c.id;
+```
+
+**Escalate when `preparing` reaches 20**, or when an issuable record stays Preparing for days. Then: find the cause
+(query 2 and 3); resolve it only through the existing workflows (the HR uploads a signature, the trainee completes
+missing personal information, an Admin appoints a responsible HR, the owner decides Deferred 6 or 11); never delete,
+force-issue or mark a certificate Valid by hand; report what stays blocked to the project owner. The check finds a
+problem, it does not fix one. Ownership: the company's IMS maintainers run this check after handoff; if the backlog
+keeps growing, the bounded universal rotation designed in Phase 5.3-G5-B is the next step (a migration, an owner
+decision).
 
 ## Open points (owner decisions, not decided here)
 
