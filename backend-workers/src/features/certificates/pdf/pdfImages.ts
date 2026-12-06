@@ -402,7 +402,12 @@ function image(objects: Map<string, PdfObject>, x: PdfObject, m: Matrix, opacity
       const rgba = new Uint8Array(n * 4);
       for (let p = 0; p < n; p++) {
         if (channels === 1) rgba[p * 4] = rgba[p * 4 + 1] = rgba[p * 4 + 2] = colour[p]!;
-        else rgba.set(colour.subarray(p * 3, p * 3 + 3), p * 4);
+        else {
+          // Phase 5.3-D1: indexed copies (the same bytes as a per-pixel subarray + set, without a view per pixel).
+          rgba[p * 4] = colour[p * 3]!;
+          rgba[p * 4 + 1] = colour[p * 3 + 1]!;
+          rgba[p * 4 + 2] = colour[p * 3 + 2]!;
+        }
         rgba[p * 4 + 3] = alpha ? alpha[p]! : 255;
       }
       return rgba;

@@ -137,28 +137,35 @@ export async function decodePng(b: Uint8Array): Promise<DecodedImage> {
     return fail(`image data: ${(error as Error).message}`);
   }
 
-  // Undo the scanline filters in place (the filter byte is kept at the start of each row).
+  // Undo the scanline filters in place (the filter byte is kept at the start of each row). Phase 5.3-D2: one loop per
+  // filter type, chosen once per row, with the same arithmetic as the single loop before (a = left, up = above, c = above
+  // left, each 0 outside the image); None (0) leaves the row as it is, as adding a predictor of 0 did.
   for (let y = 0; y < height; y++) {
     const row = y * (rowBytes + 1);
     const prior = row - (rowBytes + 1);
     const filter = raw[row]!;
     if (filter > 4) fail('scanline filter');
-    for (let i = 1; i <= rowBytes; i++) {
-      const a = i > bpp ? raw[row + i - bpp]! : 0;
-      const up = y > 0 ? raw[prior + i]! : 0;
-      const c = y > 0 && i > bpp ? raw[prior + i - bpp]! : 0;
-      let predictor = 0;
-      if (filter === 1) predictor = a;
-      else if (filter === 2) predictor = up;
-      else if (filter === 3) predictor = (a + up) >> 1;
-      else if (filter === 4) {
+    if (filter === 1) {
+      for (let i = bpp + 1; i <= rowBytes; i++) raw[row + i] = (raw[row + i]! + raw[row + i - bpp]!) & 255;
+    } else if (filter === 2) {
+      if (y > 0) for (let i = 1; i <= rowBytes; i++) raw[row + i] = (raw[row + i]! + raw[prior + i]!) & 255;
+    } else if (filter === 3) {
+      for (let i = 1; i <= rowBytes; i++) {
+        const a = i > bpp ? raw[row + i - bpp]! : 0;
+        const up = y > 0 ? raw[prior + i]! : 0;
+        raw[row + i] = (raw[row + i]! + ((a + up) >> 1)) & 255;
+      }
+    } else if (filter === 4) {
+      for (let i = 1; i <= rowBytes; i++) {
+        const a = i > bpp ? raw[row + i - bpp]! : 0;
+        const up = y > 0 ? raw[prior + i]! : 0;
+        const c = y > 0 && i > bpp ? raw[prior + i - bpp]! : 0;
         const p = a + up - c;
         const pa = Math.abs(p - a);
         const pb = Math.abs(p - up);
         const pc = Math.abs(p - c);
-        predictor = pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
+        raw[row + i] = (raw[row + i]! + (pa <= pb && pa <= pc ? a : pb <= pc ? up : c)) & 255;
       }
-      raw[row + i] = (raw[row + i]! + predictor) & 255;
     }
   }
 

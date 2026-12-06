@@ -167,3 +167,84 @@ describe('an image whose display cannot be read exactly is not trusted (Phase 5.
     expect(await (await read(inverted)).drawn[0]!.pixels()).toBeNull();
   });
 });
+
+/**
+ * Phase 5.3-D1: the RGBA assembly of pixels() uses indexed copies instead of a per-pixel subarray + set. `original` is
+ * the assembly loop as it was at commit 1744f30, kept verbatim as the reference: for every supported layout (RGB or
+ * grey, with or without an SMask) and size, pixels() must return exactly its bytes, compared in full.
+ */
+describe('RGBA assembly of the drawn pixels is unchanged (Phase 5.3-D1)', () => {
+  function original(colour: Uint8Array, alpha: Uint8Array | null, n: number): Uint8Array | null {
+    const channels = colour.length / n;
+    if (channels !== 1 && channels !== 3) return null;
+    const rgba = new Uint8Array(n * 4);
+    for (let p = 0; p < n; p++) {
+      if (channels === 1) rgba[p * 4] = rgba[p * 4 + 1] = rgba[p * 4 + 2] = colour[p]!;
+      else rgba.set(colour.subarray(p * 3, p * 3 + 3), p * 4);
+      rgba[p * 4 + 3] = alpha ? alpha[p]! : 255;
+    }
+    return rgba;
+  }
+  /** Every byte different from its neighbours (position-dependent), so a shifted or swapped channel cannot match. */
+  function varied(width: number, height: number, translucent: boolean): Uint8Array {
+    const out = new Uint8Array(width * height * 4);
+    for (let p = 0; p < width * height; p++) {
+      out[p * 4] = (p * 7 + 1) & 255;
+      out[p * 4 + 1] = (p * 13 + 101) & 255;
+      out[p * 4 + 2] = (p * 29 + 211) & 255;
+      out[p * 4 + 3] = translucent ? (p * 31 + 5) & 255 : 255;
+    }
+    if (translucent) out[3] = 0; // an SMask is written only when some alpha is below 255
+    return out;
+  }
+  /** The colour and SMask bytes buildPdf writes for these pixels (as pixels() inflates them). */
+  function streams(rgba: Uint8Array, grey: boolean): { colour: Uint8Array; alpha: Uint8Array | null } {
+    const n = rgba.length / 4;
+    const colour = new Uint8Array(n * (grey ? 1 : 3));
+    const alpha = new Uint8Array(n);
+    for (let p = 0; p < n; p++) {
+      if (grey) colour[p] = rgba[p * 4]!;
+      else colour.set(rgba.subarray(p * 4, p * 4 + 3), p * 3);
+      alpha[p] = rgba[p * 4 + 3]!;
+    }
+    return { colour, alpha: alpha.some((a) => a < 255) ? alpha : null };
+  }
+
+  const cases: [string, number, number, boolean, boolean][] = [
+    ['RGB opaque 1×1', 1, 1, false, false],
+    ['RGB with SMask 1×1', 1, 1, true, false],
+    ['grey opaque 1×1', 1, 1, false, true],
+    ['RGB opaque, non-square 7×3', 7, 3, false, false],
+    ['RGB with SMask, non-square 3×7', 3, 7, true, false],
+    ['grey opaque 5×2', 5, 2, false, true],
+    ['grey with SMask 5×2', 5, 2, true, true],
+    ['RGB opaque 300×100', 300, 100, false, false],
+    ['RGB with SMask 300×100', 300, 100, true, false],
+    ['RGB opaque 2000×600 (the largest signature)', 2000, 600, false, false],
+    ['RGB with SMask 2000×600', 2000, 600, true, false],
+  ];
+  it.each(cases)('%s: byte for byte the original assembly', async (_name, width, height, translucent, grey) => {
+    const rgba = varied(width, height, translucent);
+    const { drawn } = await read(await buildPdf({ images: [{ width, height, rgba, grey }] }));
+    expect(drawn[0]!.hasMask).toBe(translucent);
+    const actual = await drawn[0]!.pixels();
+    const { colour, alpha } = streams(rgba, grey);
+    const expected = original(colour, alpha, width * height)!;
+    expect(actual).not.toBeNull();
+    expect(actual!.length).toBe(width * height * 4);
+    expect(Buffer.compare(Buffer.from(actual!), Buffer.from(expected))).toBe(0);
+    // first and last pixel explicitly (the boundaries)
+    expect(Array.from(actual!.subarray(0, 4))).toEqual(Array.from(expected.subarray(0, 4)));
+    expect(Array.from(actual!.subarray(-4))).toEqual(Array.from(expected.subarray(-4)));
+  });
+
+  it('decoded data of another layout (2 bytes per pixel, a byte short of RGB): no pixels, as before', async () => {
+    const n = 6 * 4;
+    for (const length of [n * 2, n * 3 - 1]) {
+      const raw = new Uint8Array(length).map((_, i) => (i * 11) & 255);
+      expect(original(raw, null, n)).toBeNull(); // the reference refuses these layouts too
+      const { drawn } = await read(await buildPdf({ images: [{ width: 6, height: 4, data: await deflate(raw) }] }));
+      expect(await drawn[0]!.pixels()).toBeNull();
+    }
+  });
+});
