@@ -25,11 +25,13 @@ import {
   resetCertificateAssetCache,
   warmUpCertificateRenderer,
 } from '../src/features/certificates/pdf/html';
-import { checkPdf } from '../src/features/certificates/pdf/pdfCheck';
+import { checkPdf, type RequiredImages } from '../src/features/certificates/pdf/pdfCheck';
 import { GRADE_LABELS, validateSnapshot, type CertificateSnapshot } from '../src/features/certificates/pdf/snapshot';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex, storeCertificatePdf } from '../src/features/certificates/pdf/storage';
 import { createTestApi } from './helpers';
-import { signaturePng } from './signature-fixtures';
+import { buildPdf, solid, type PdfImage } from './pdf-fixtures';
+import { buildPng, signaturePng } from './signature-fixtures';
+import { decodePng } from '../src/features/certificates/pdf/pngPixels';
 
 /**
  * Certificates Phase 2D: PDF generation and private storage, with synthetic data only. Browser Run and the font files
@@ -109,22 +111,25 @@ function snapshot(overrides: Partial<CertificateSnapshot> = {}, data: Partial<Ce
   } satisfies CertificateSnapshot as CertificateSnapshot;
 }
 
-/** A small, structurally valid one-page PDF like Chrome's (synthetic): A4 in the given orientation, one embedded font. */
-function pdf(orientation: 'landscape' | 'portrait' = 'landscape', pages = 1): Uint8Array {
-  const box = orientation === 'landscape' ? '0 0 841.92 595.92' : '0 0 595.92 841.92';
-  const page = `<< /Type /Page /Parent 2 0 R /MediaBox [${box}] /Resources << /Font << /F1 4 0 R >> >> >>`;
-  const text = [
-    '%PDF-1.4',
-    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-    `2 0 obj << /Type /Pages /Count ${pages} >> endobj`,
-    ...Array.from({ length: pages }, (_, i) => `${3 + i * 10} 0 obj ${page} endobj`),
-    '4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+NotoSerif-Bold /FontDescriptor 5 0 R >> endobj',
-    '5 0 obj << /Type /FontDescriptor /FontFile2 6 0 R >> endobj',
-    `6 0 obj << /Length 900 >> stream\n${'x'.repeat(900)}\nendstream endobj`,
-    'trailer << /Root 1 0 R >>',
-    '%%EOF',
-  ].join('\n');
-  return new TextEncoder().encode(text);
+/** The HR signature of `snapshot()` and what the PDF check is given for it (Phase 5.1.1-B: the image itself). */
+const SIGNATURE = signaturePng(160, 50);
+const REQUIRED = { signature: { contentType: 'image/png' as const, bytes: SIGNATURE } };
+const signaturePixels = decodePng(SIGNATURE).then((d) => d.rgba);
+
+/** An RGBA PNG of these exact pixels (filter None rows), for a signature version built from known pixels. */
+function pngOf(width: number, height: number, rgba: Uint8Array): Promise<Uint8Array> {
+  const raw = new Uint8Array((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) raw.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1);
+  return buildPng({ width, height, colorType: 6, raw });
+}
+
+/** A Chrome-like PDF (pdf-fixtures.ts) drawing the HR signature of `snapshot()` with its real pixels, plus `extra`. */
+async function signed(
+  orientation: 'landscape' | 'portrait' = 'landscape',
+  pages = 1,
+  extra: PdfImage[] = [],
+): Promise<Uint8Array> {
+  return buildPdf({ orientation, pages, images: [{ width: 160, height: 50, rgba: await signaturePixels }, ...extra] });
 }
 
 /** A Browser Run binding double answering `respond` and recording the options it received. */
@@ -139,8 +144,10 @@ function browser(respond: () => Response | Promise<Response>): BrowserRunBinding
     },
   };
 }
-const pdfResponse = (orientation: 'landscape' | 'portrait' = 'landscape') =>
-  new Response(pdf(orientation), { headers: { 'content-type': 'application/pdf', 'x-browser-ms-used': '1234' } });
+const pdfResponse = async (orientation: 'landscape' | 'portrait' = 'landscape') =>
+  new Response(await signed(orientation), {
+    headers: { 'content-type': 'application/pdf', 'x-browser-ms-used': '1234' },
+  });
 
 const objectsOf = async (certificateId: string) =>
   (await bucket.list({ prefix: `${CERTIFICATE_PDF_PREFIX}${certificateId}/` })).objects;
@@ -353,27 +360,273 @@ describe('the certificate page (shared renderer)', () => {
 });
 
 describe('the PDF check', () => {
-  it('accepts one A4 page in the right orientation with embedded fonts', () => {
-    expect(checkPdf(pdf('landscape'), 'landscape')).toMatchObject({ pages: 1, fonts: ['NotoSerif-Bold'] });
-    expect(checkPdf(pdf('portrait'), 'portrait').pages).toBe(1);
+  it('accepts one A4 page in the right orientation with embedded fonts', async () => {
+    expect(await checkPdf(await signed('landscape'), 'landscape', REQUIRED)).toMatchObject({
+      pages: 1,
+      fonts: ['NotoSerif-Bold'],
+    });
+    expect((await checkPdf(await signed('portrait'), 'portrait', REQUIRED)).pages).toBe(1);
   });
 
-  it('refuses anything else', () => {
-    const refused = (bytes: Uint8Array, orientation: 'landscape' | 'portrait' = 'landscape') => {
+  it('refuses anything else', async () => {
+    const refused = async (bytes: Uint8Array, orientation: 'landscape' | 'portrait' = 'landscape') => {
       try {
-        checkPdf(bytes, orientation);
+        await checkPdf(bytes, orientation, REQUIRED);
         return 'accepted';
       } catch (error) {
         return (error as CertificatePdfError).detail;
       }
     };
-    expect(refused(pdf('portrait'), 'landscape')).toBe('not A4 in the orientation');
-    expect(refused(pdf('landscape', 2))).toBe('2 pages');
-    expect(refused(new TextEncoder().encode(`<html>${'x'.repeat(2000)}</html>`))).toBe('not a PDF');
-    expect(refused(pdf().subarray(0, pdf().length - 5))).toBe('truncated');
-    expect(refused(new TextEncoder().encode('%PDF-1.4'))).toBe('too small');
-    const noFont = new TextDecoder().decode(pdf()).replace('/FontFile2 6 0 R', '');
-    expect(refused(new TextEncoder().encode(noFont))).toBe('no embedded font');
+    expect(await refused(await signed('portrait'), 'landscape')).toBe('not A4 in the orientation');
+    expect(await refused(await signed('landscape', 2))).toBe('2 pages');
+    expect(await refused(new TextEncoder().encode(`<html>${'x'.repeat(2000)}</html>`))).toBe('not a PDF');
+    const good = await signed();
+    expect(await refused(good.subarray(0, good.length - 5))).toBe('truncated');
+    expect(await refused(new TextEncoder().encode('%PDF-1.4'))).toBe('too small');
+    const noFont = await buildPdf({ font: false, images: [{ width: 160, height: 50, rgba: await signaturePixels }] });
+    expect(await refused(noFont)).toBe('no embedded font');
+  });
+});
+
+describe('the PDF check: the HR signature, by identity (Phase 5.1.1 M1, 5.1.1-B)', () => {
+  const detail = async (bytes: Uint8Array, required: RequiredImages = REQUIRED) => {
+    try {
+      await checkPdf(bytes, 'landscape', required);
+      return 'accepted';
+    } catch (error) {
+      return (error as CertificatePdfError).code + ': ' + (error as CertificatePdfError).detail;
+    }
+  };
+  const signature = async (overrides: Partial<PdfImage> = {}): Promise<PdfImage> => ({
+    width: 160,
+    height: 50,
+    rgba: await signaturePixels,
+    ...overrides,
+  });
+  /** A same-size image with other pixels (another picture, or a logo of the same size). */
+  const other = (seed: number) => {
+    const rgba = new Uint8Array(160 * 50 * 4);
+    for (let i = 0; i < rgba.length; i++) rgba[i] = (i * 7919 * seed + seed) & 255;
+    return rgba;
+  };
+
+  it('F2: object-like bytes inside a stream (a fake page, a fake image) change nothing: one page, the true signature', async () => {
+    const pdf = await buildPdf({ spoofInStream: true, images: [await signature()] });
+    expect(new TextDecoder('latin1').decode(pdf)).toContain('<< /Type /Page /MediaBox [0 0 10 10]');
+    expect(await detail(pdf)).toBe('accepted');
+  });
+
+  it('the right signature, drawn with its pixels (scaled, beside a logo, or inside a Form): accepted', async () => {
+    expect(await detail(await buildPdf({ images: [await signature()] }))).toBe('accepted');
+    expect(await detail(await buildPdf({ images: [await signature({ at: { x: 400, y: 600, w: 96, h: 30 } })] }))).toBe(
+      'accepted',
+    );
+    const logo = { width: 420, height: 160, rgba: solid(420, 160, [200, 40, 40, 255]) };
+    expect(await detail(await buildPdf({ images: [logo, await signature()] }))).toBe('accepted');
+    expect(await detail(await buildPdf({ images: [await signature({ inForm: true })] }))).toBe('accepted');
+  });
+
+  it('a same-size unrelated image in place of the signature: refused (identity, not size)', async () => {
+    expect(await detail(await buildPdf({ images: [await signature({ rgba: other(3) })] }))).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+  });
+
+  it('a logo of the same size as the signature does not stand in for it', async () => {
+    const logo = await signature({ rgba: other(5), at: { x: 40, y: 40, w: 160, h: 50 } });
+    expect(await detail(await buildPdf({ images: [logo] }))).toBe('pdf.invalid: HR signature image does not match');
+    expect(await detail(await buildPdf({ images: [logo, await signature()] }))).toBe('accepted');
+  });
+
+  it('no signature at all, or only a differently sized logo: refused (the M1 reproduction)', async () => {
+    expect(await detail(await buildPdf({ images: [] }))).toBe('pdf.invalid: no HR signature image');
+    expect(await detail(await buildPdf({ images: [{ width: 420, height: 160 }] }))).toBe(
+      'pdf.invalid: no HR signature image',
+    );
+  });
+
+  it('the signature in the file but never drawn: refused', async () => {
+    expect(await detail(await buildPdf({ images: [await signature({ at: null })] }))).toBe(
+      'pdf.invalid: no HR signature image',
+    );
+  });
+
+  it('drawn outside the printable page, or fully transparent (opacity 0): refused', async () => {
+    expect(
+      await detail(await buildPdf({ images: [await signature({ at: { x: 1200, y: 300, w: 160, h: 50 } })] })),
+    ).toBe('pdf.invalid: HR signature not visible');
+    expect(await detail(await buildPdf({ images: [await signature({ opacity: 0 })] }))).toBe(
+      'pdf.invalid: HR signature not visible',
+    );
+  });
+
+  it('a signature with no visible pixel at all (alpha 0 everywhere): refused, even when drawn', async () => {
+    const clear = solid(160, 50, [0, 0, 0, 0]);
+    const required = { signature: { contentType: 'image/png' as const, bytes: await pngOf(160, 50, clear) } };
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: clear }] }), required)).toBe(
+      'pdf.invalid: HR signature has no visible pixel',
+    );
+  });
+
+  it('a transparent-background signature with visible strokes: accepted; its alpha dropped: refused', async () => {
+    const strokes = solid(160, 50, [0, 0, 0, 0]);
+    for (let x = 10; x < 150; x++)
+      strokes.set([20, 30, 120, 255], ((25 + Math.round(10 * Math.sin(x / 9))) * 160 + x) * 4);
+    const required = { signature: { contentType: 'image/png' as const, bytes: await pngOf(160, 50, strokes) } };
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: strokes }] }), required)).toBe(
+      'accepted',
+    );
+    const flattened = Uint8Array.from(strokes, (v, i) => (i % 4 === 3 ? 255 : v));
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: flattened }] }), required)).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+  });
+
+  it('colours changed after rendering (another picture with the same alpha) are refused: Chrome never converts them', async () => {
+    const pixels = await signaturePixels;
+    const gamma = Uint8Array.from(pixels, (v, i) => (i % 4 === 3 ? v : Math.round(255 * (v / 255) ** (1 / 2.2))));
+    expect(await detail(await buildPdf({ images: [await signature({ rgba: gamma })] }))).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+  });
+
+  /** An opaque signature as the HR page makes from a JPEG: a white background, dark strokes (Phase 5.1.2-Fix, F1). */
+  const opaque = (wave: (x: number) => number) => {
+    const rgba = solid(160, 50, [255, 255, 255, 255]);
+    for (let x = 8; x < 152; x++)
+      for (let t = -2; t <= 2; t++) rgba.set([20, 30, 90, 255], ((wave(x) + t) * 160 + x) * 4);
+    return rgba;
+  };
+  const opaqueSignature = opaque((x) => 25 + Math.round(12 * Math.sin(x / 11)));
+  const opaqueRequired = async () => ({
+    signature: { contentType: 'image/png' as const, bytes: await pngOf(160, 50, opaqueSignature) },
+  });
+
+  it('F1: an opaque signature (white background) is accepted as itself', async () => {
+    expect(
+      await detail(
+        await buildPdf({ images: [{ width: 160, height: 50, rgba: opaqueSignature }] }),
+        await opaqueRequired(),
+      ),
+    ).toBe('accepted');
+  });
+
+  it('F1: a blank white image of the same size in place of an opaque signature is refused', async () => {
+    const blank = solid(160, 50, [255, 255, 255, 255]);
+    expect(
+      await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: blank }] }), await opaqueRequired()),
+    ).toBe('pdf.invalid: HR signature image does not match');
+  });
+
+  it('F1: a different opaque signature of the same size is refused', async () => {
+    const other = opaque((x) => 10 + Math.round(x / 5));
+    expect(
+      await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: other }] }), await opaqueRequired()),
+    ).toBe('pdf.invalid: HR signature image does not match');
+  });
+
+  it('F1: a different transparent signature of the same size (same ink colour) is refused', async () => {
+    const strokes = (wave: (x: number) => number) => {
+      const rgba = solid(160, 50, [0, 0, 0, 0]);
+      for (let x = 8; x < 152; x++) rgba.set([20, 30, 90, 255], (wave(x) * 160 + x) * 4);
+      return rgba;
+    };
+    const mine = strokes((x) => 25 + Math.round(10 * Math.sin(x / 9)));
+    const required = { signature: { contentType: 'image/png' as const, bytes: await pngOf(160, 50, mine) } };
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: mine }] }), required)).toBe(
+      'accepted',
+    );
+    const theirs = strokes((x) => 25 + Math.round(10 * Math.cos(x / 9)));
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: theirs }] }), required)).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+  });
+
+  it('F1: a colour-managed PNG (gAMA, iCCP) is drawn with its own pixels and accepted (measured: Chrome keeps them)', async () => {
+    const raw = new Uint8Array((160 * 4 + 1) * 50);
+    for (let y = 0; y < 50; y++) raw.set(opaqueSignature.subarray(y * 640, (y + 1) * 640), y * 641 + 1);
+    const managed = await buildPng({
+      width: 160,
+      height: 50,
+      colorType: 6,
+      raw,
+      before: [{ type: 'gAMA', data: [0, 1, 134, 160] }],
+    });
+    const required = { signature: { contentType: 'image/png' as const, bytes: managed } };
+    expect(
+      await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: opaqueSignature }] }), required),
+    ).toBe('accepted');
+  });
+
+  it('F1: grey and palette signatures are accepted as themselves', async () => {
+    const greyRaw = new Uint8Array(161 * 50);
+    for (let y = 0; y < 50; y++)
+      for (let x = 0; x < 160; x++)
+        greyRaw[y * 161 + 1 + x] = Math.abs(y - 25 - Math.round(8 * Math.sin(x / 7))) < 3 ? 30 : 255;
+    const grey = await buildPng({ width: 160, height: 50, colorType: 0, raw: greyRaw });
+    const greyPixels = (await decodePng(grey)).rgba;
+    expect(
+      await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: greyPixels, grey: true }] }), {
+        signature: { contentType: 'image/png', bytes: grey },
+      }),
+    ).toBe('accepted');
+    const paletteRaw = new Uint8Array(161 * 50);
+    for (let y = 0; y < 50; y++)
+      for (let x = 0; x < 160; x++)
+        paletteRaw[y * 161 + 1 + x] = Math.abs(y - 25 - Math.round(8 * Math.sin(x / 7))) < 3 ? 1 : 0;
+    const palette = await buildPng({
+      width: 160,
+      height: 50,
+      colorType: 3,
+      bitDepth: 8,
+      palette: false,
+      raw: paletteRaw,
+      before: [
+        { type: 'PLTE', data: [255, 255, 255, 20, 30, 90] },
+        { type: 'tRNS', data: [0] },
+      ],
+    });
+    const palettePixels = (await decodePng(palette)).rgba;
+    expect(
+      await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: palettePixels }] }), {
+        signature: { contentType: 'image/png', bytes: palette },
+      }),
+    ).toBe('accepted');
+  });
+
+  it('F1: the colour of a faint pixel may differ only by premultiplied-alpha rounding (measured bound), no more', async () => {
+    const faint = solid(160, 50, [0, 0, 0, 0]);
+    for (let x = 0; x < 160; x++) faint.set([200, 100, 50, 10], (25 * 160 + x) * 4);
+    for (let x = 0; x < 160; x++) faint.set([20, 30, 90, 255], (30 * 160 + x) * 4);
+    const required = { signature: { contentType: 'image/png' as const, bytes: await pngOf(160, 50, faint) } };
+    // alpha 10: the bound is ceil(127.5 / 10) + 1 = 14
+    const within = Uint8Array.from(faint, (v, i) =>
+      Math.floor(i / 4) < 160 * 26 && Math.floor(i / 4) >= 160 * 25 && i % 4 === 0 ? v + 14 : v,
+    );
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: within }] }), required)).toBe(
+      'accepted',
+    );
+    const beyond = Uint8Array.from(faint, (v, i) =>
+      Math.floor(i / 4) < 160 * 26 && Math.floor(i / 4) >= 160 * 25 && i % 4 === 0 ? v + 15 : v,
+    );
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: beyond }] }), required)).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+    const opaqueOff = Uint8Array.from(faint, (v, i) => (Math.floor(i / 4) === 30 * 160 + 5 && i % 4 === 0 ? v + 3 : v));
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, rgba: opaqueOff }] }), required)).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
+  });
+
+  it('a historical JPEG version: its exact bytes must be drawn; another JPEG of the same size is refused', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 50, 0, 160, 1, 1, 0x11, 0, 0xff, 0xd9]);
+    const required = { signature: { contentType: 'image/jpeg' as const, bytes: jpeg } };
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, jpeg }] }), required)).toBe('accepted');
+    const another = jpeg.slice();
+    another[another.length - 3] = 0x12;
+    expect(await detail(await buildPdf({ images: [{ width: 160, height: 50, jpeg: another }] }), required)).toBe(
+      'pdf.invalid: HR signature image does not match',
+    );
   });
 });
 
@@ -382,19 +635,21 @@ describe('Browser Run', () => {
 
   it('asks for an A4 PDF of the page, waiting for it to fit, with network resources refused', async () => {
     const b = browser(() => pdfResponse());
-    const result = await renderPdf(b, '<html></html>', 'landscape', now);
+    const result = await renderPdf(b, '<html></html>', 'landscape', now, REQUIRED);
     expect(result).toMatchObject({ pages: 1, browserMs: 1234 });
     expect(b.calls[0]).toEqual(pdfOptions('<html></html>', 'landscape'));
     expect(b.calls[0]).toMatchObject({
       pdfOptions: { format: 'a4', landscape: true, printBackground: true, preferCSSPageSize: true },
-      waitForSelector: { selector: 'body[data-ready]' },
+      waitForSelector: { selector: 'body[data-ready], body[data-render-failed]' },
       cacheTTL: 0, // a private PDF is never kept in Browser Run's response cache
     });
   });
 
   it('accepts only a PDF response, as the binding contract states (200, application/pdf)', async () => {
-    const asText = browser(() => new Response(pdf(), { headers: { 'content-type': 'text/plain' } }));
-    await expect(renderPdf(asText, '<html></html>', 'landscape', now)).rejects.toMatchObject({ code: 'pdf.invalid' });
+    const asText = browser(async () => new Response(await signed(), { headers: { 'content-type': 'text/plain' } }));
+    await expect(renderPdf(asText, '<html></html>', 'landscape', now, REQUIRED)).rejects.toMatchObject({
+      code: 'pdf.invalid',
+    });
     // The documented error body of the binding (BrowserRunErrorResponse) with a 422 is a rendering refusal.
     const refused = browser(
       () =>
@@ -403,7 +658,7 @@ describe('Browser Run', () => {
           headers: { 'content-type': 'application/json' },
         }),
     );
-    await expect(renderPdf(refused, '<html></html>', 'landscape', now)).rejects.toMatchObject({
+    await expect(renderPdf(refused, '<html></html>', 'landscape', now, REQUIRED)).rejects.toMatchObject({
       code: 'render.failed',
       retryable: false,
     });
@@ -418,7 +673,7 @@ describe('Browser Run', () => {
   it('maps the daily quota, the rate limit, outages and refusals to structured, retry-aware failures', async () => {
     const failure = async (respond: () => Response | Promise<Response>) => {
       try {
-        await renderPdf(browser(respond), '<html></html>', 'landscape', now);
+        await renderPdf(browser(respond), '<html></html>', 'landscape', now, REQUIRED);
         return null;
       } catch (error) {
         const e = error as CertificatePdfError;
@@ -464,7 +719,7 @@ describe('Browser Run', () => {
 describe('private storage', () => {
   it('stores under a new key every time, with its type and SHA-256, verified, never public', async () => {
     const id = crypto.randomUUID();
-    const bytes = pdf();
+    const bytes = await signed();
     const first = await storeCertificatePdf(bucket, id, bytes, new Date());
     const second = await storeCertificatePdf(bucket, id, bytes, new Date());
     expect(first.key).toMatch(new RegExp(`^certificates/${id}/[0-9a-f-]{36}\\.pdf$`));
@@ -479,7 +734,7 @@ describe('private storage', () => {
 
   it('never overwrites an existing object (conditional write)', async () => {
     const id = crypto.randomUUID();
-    const stored = await storeCertificatePdf(bucket, id, pdf(), new Date());
+    const stored = await storeCertificatePdf(bucket, id, await signed(), new Date());
     const again = await bucket.put(stored.key, new TextEncoder().encode('replacement'), {
       onlyIf: new Headers({ 'If-None-Match': '*' }),
     });
@@ -489,7 +744,7 @@ describe('private storage', () => {
 
   it('reports a failed write, an occupied key and an object that does not match', async () => {
     const id = crypto.randomUUID();
-    const bytes = pdf();
+    const bytes = await signed();
     const fake = (overrides: Partial<R2Bucket>) =>
       ({ ...bucket, put: bucket.put.bind(bucket), head: bucket.head.bind(bucket), ...overrides }) as R2Bucket;
     await expect(
@@ -532,12 +787,45 @@ describe('generating a certificate PDF', () => {
     const s = snapshot();
     const b = browser(() => pdfResponse());
     const result = await generateCertificatePdf(deps(b), s);
-    expect(result).toMatchObject({ ok: true, browserMs: 1234, pdf: { size: pdf().length } });
+    expect(result).toMatchObject({ ok: true, browserMs: 1234, pdf: { size: (await signed()).length } });
     if (!result.ok) throw new Error('expected success');
     expect(await objectsOf(s.certificateId)).toHaveLength(1);
     expect(result.pdf.key.startsWith(`certificates/${s.certificateId}/`)).toBe(true);
     expect(b.calls).toHaveLength(1);
     expect(b.calls[0]!.html).toContain(s.data.finalMentorName);
+  });
+
+  it('M1: a rendered PDF without the HR signature image is refused and nothing is stored (not retried)', async () => {
+    const s = snapshot();
+    const unsigned = browser(
+      async () =>
+        new Response(await buildPdf({ images: [{ width: 420, height: 120 }] }), {
+          headers: { 'content-type': 'application/pdf' },
+        }),
+    );
+    expect(await generateCertificatePdf(deps(unsigned), s)).toEqual({
+      ok: false,
+      error: { code: 'pdf.invalid', retryable: false, retryAfterSeconds: null },
+    });
+    expect(await objectsOf(s.certificateId)).toHaveLength(0);
+  });
+
+  it('M1: the page script waits for the images and the signature after the fonts, within the Browser Run limit', async () => {
+    const s = snapshot();
+    const b = browser(() => pdfResponse());
+    await generateCertificatePdf(deps(b), s);
+    const sent = b.calls[0]!;
+    const script = /<script>([\s\S]*?)<\/script>/.exec(sent.html)![1]!;
+    expect(script).toContain('data-certificate-signature');
+    expect(script).toContain('data-render-failed');
+    expect(script).toContain('.decode()');
+    expect(script).toMatch(/document\.fonts\.ready\.then/);
+    expect(sent.html).toMatch(/<img[^>]*data-certificate-signature=""/);
+    expect(sent.waitForSelector.selector).toBe('body[data-ready], body[data-render-failed]');
+    const hash = btoa(
+      String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script)))),
+    );
+    expect(sent.html).toContain(`script-src 'sha256-${hash}'`);
   });
 
   it('a failure stores nothing, never retries by itself, and says whether the caller may retry', async () => {

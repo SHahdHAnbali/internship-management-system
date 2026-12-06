@@ -13,6 +13,9 @@
 - **Outstanding:** HR signature collection, the `ims_issuer` role and grants and the issuer credentials, the issuer
   deployment, the owner's final C8 authorization, the certificate e-mail authorization, a live CPU measurement of the
   complete issuance in production, the first live issuance, and the open points at the end of this file.
+- **Local only, not deployed (2026-12-06):** the hardening of the HR signature's rendering and of the PDF check
+  (Phases 5.1.1 to 5.1.2), see [C8 hardening](#c8-hardening-signature-rendering-and-pdf-identity-phases-511-to-512-local-only-not-deployed).
+  Production still runs `ims-api` `f40434fc` without it; it matters only once the issuance is activated.
 
 The phase sections below keep their original status lines as history (written before release C).
 
@@ -1047,6 +1050,87 @@ policy for unreferenced objects are unchanged.
 - Every responsible HR uploads a signature before their trainings can be issued.
 - The owner's review of this implementation, then `HR_SIGNATURE_IMPLEMENTED = true` in reviewed code.
 - The rest of the activation checklist above.
+
+## C8 hardening: signature rendering and PDF identity (Phases 5.1.1 to 5.1.2; local only, not deployed)
+
+**Status.** Implemented and tested locally (2026-12-05/06), not deployed: production `ims-api` (`f40434fc`) does not
+contain it, and nothing here changes a lifecycle rule, a status, a permission, the schema, the grants, eligibility, the
+template design or the notifications. `HR_SIGNATURE_IMPLEMENTED = false`, `CERTIFICATE_OPERATIONS` and
+`CERTIFICATE_EMAILS` absent, the issuer Worker not deployed, `ims_issuer` not created: C8 and the issuance stay
+disabled until separately authorized.
+
+**Why.** A review (Phase 5.1) found that a PNG with an unknown critical chunk passed the upload check, Chrome could not
+decode it, the page was still marked ready, and the PDF (logo only) passed the PDF check: a certificate could have been
+issued **without a visible signature** (M1). An animated PNG was also accepted (L1). The first identity check (5.1.1-B)
+then accepted an **opaque** signature's same-size substitute, a blank white image included (F1, found in review).
+
+**Protections, in layers.**
+
+1. **The signature's bytes.** The issuance reads the exact version bound to the certificate through
+   `ims_certificate_signature_image` and checks it against the version's SHA-256 (`withSignatureImage`, unchanged).
+2. **The upload (server-side, authoritative; `domain/signatureImage.ts`).** On top of D2: an unknown critical chunk and
+   the APNG chunks (`acTL`, `fcTL`, `fdAT`) are refused (`signature.unsupported_image`); a chunk type must be four letters;
+   IHDR once and first; at most one PLTE, never in a grey image (`signature.invalid_image`). A direct `PUT` bypassing the
+   HR page is refused the same way. Ordinary ancillary chunks are still accepted. The frontend conversion is unchanged.
+3. **The page (`frontend/src/features/admin/certificate/ready.ts`, serialized into the PDF page script).** After the
+   fonts, every image must decode (`HTMLImageElement.decode()`, already decoded images included) with a natural size
+   above zero, and exactly one HR signature (`img[data-certificate-signature]`) must be laid out visibly inside the
+   certificate. Otherwise the page removes the certificate and sets `data-render-failed` (`signature-missing`,
+   `image-decode-failed`, `image-timeout` after 20 s, `signature-not-rendered`); Browser Run waits for
+   `body[data-ready], body[data-render-failed]`, so a failure is fast and its blank PDF is refused below. The function has
+   no named inner function (a bundler's `__name` helper would not exist in the page); `scripts/check-issuer-bundle.mjs`
+   checks the built script for bundler helpers.
+4. **The PDF (`pdf/pdfCheck.ts`, `pdf/pdfImages.ts`, `pdf/pngPixels.ts`, `pdf/imageSize.ts`).**
+   - **Structure (F2):** objects are read only at the offsets of the classic cross-reference table (never by searching
+     the text, so bytes inside a stream are never taken for an object); each stream's direct `/Length` must end at an
+     end-of-line and `endstream`. Page count, page size and fonts come from the parsed objects. An xref stream, an
+     object stream, an incremental update (`/Prev`) or an indirect length is refused as unsupported.
+   - **Drawn and visible:** only images actually drawn (`Do`, Form XObjects included) count, placed by their transforms
+     (`q`, `Q`, `cm`), inside the page, at least 1 pt wide and high, with a fill opacity above 0.
+   - **Identity (F1):** for a PNG, the drawn image's pixels must equal the signature's: the alpha exactly, and each
+     visible pixel's colour within `ceil(127.5 / alpha) + 1` (the rounding of premultiplied alpha; an opaque pixel within
+     2); no proportion of pixels may differ. Measured with Chrome 158 and on Browser Run's PDFs: Chrome writes a PNG's
+     pixels unchanged (no colour management even with gAMA, sRGB or an ICC profile) and its alpha unchanged. A JPEG
+     (historical version) must be drawn with its exact bytes (SHA-256). A signature with no visible pixel (alpha 0
+     everywhere) is refused. A drawn image whose display cannot be read exactly (a `/Decode` array, or a referenced SMask
+     that is missing, not Flate-compressed or unreadable) is not trusted. A historical WebP version (none can exist in
+     production) is checked structurally only (drawn, visible, its size).
+   - **Bounded decompression (F3):** every inflation stops as soon as its limit would be passed (no larger buffer is
+     ever held): a content stream 1 MiB (a real certificate page measured about 20 KB), all of a page's content
+     streams 4 MiB together, an image's colour exactly width × height × 3 at most and its SMask exactly width × height,
+     an image decoded only within 2,000,000 pixels (checked before inflating), at most 100,000 objects.
+5. **The lifecycle.** Any of these failures is `pdf.invalid` (not retryable): the certificate stays Preparing (or
+   Invalid for a correction), no PDF is kept as issued, no CertificateReady notice is recorded, the bound signature
+   version is unchanged; the next run renders again under the normal claim rules. No new status or rule.
+
+**Evidence.**
+
+- *Local (2026-12-06):* Worker tests (Vitest in the Workers runtime, disposable PostgreSQL, `--maxWorkers=2`), including
+  issuance and correction integration tests for an unsigned PDF, a same-size substitute and an opaque signature's
+  blank or different substitute; frontend tests (jsdom: the readiness logic with stubbed decoding); the issuer build and
+  its bundle check; a local real-Chrome regression through the built issuer bundle (valid opaque, transparent, grey,
+  palette, colour-managed, large and historical JPEG signatures accepted; substitutes, missing or broken signatures,
+  the M1 payload, a malformed object, a wrong stream length refused; object-like bytes inside a real font stream
+  ignored). Controlled mutations confirmed the tests catch the old faulty comparisons.
+- *Real Cloudflare Browser Run, REST Quick Action (`/browser-rendering/pdf`), 2026-12-06, six synthetic requests, after
+  the F1–F3 fixes:* a valid opaque signature accepted; a valid transparent signature accepted; a different opaque
+  signature of the same size refused; an all-white image of the same size refused; the M1 payload refused (blank page);
+  a valid 2000 × 600 signature accepted. The returned PDFs had a classic cross-reference table, direct lengths, no object
+  or xref streams, content streams of about 20 KB. Re-checked offline with the final code: consistent. These are results
+  of that authorized phase, not of a later rerun.
+
+**Limits (not verified, or not guaranteed).**
+
+- The issuer's actual Browser Run **binding** path (`env.BROWSER.quickAction`) has **not** been retested; the REST call
+  takes `cacheTTL` as a query parameter, the binding's typed options include it.
+- The issuer Worker's real **CPU** on Workers Free has **not** been measured; the local check takes about 10–25 ms (wall,
+  workerd) for an ordinary signature and about 90–100 ms for a 2000 × 600 one.
+- This is not a visual verification of the whole printed page: an element drawn over the signature, or clipping other
+  than the page's edge, is not detected.
+- Displayed colour is guaranteed only as Chrome writes it today (no colour management); a browser that started
+  converting colours would make the check refuse (fail closed), not accept.
+- A visually blank but opaque signature (for example white on white) is not refused: an open policy question.
+- A change of browser or PDF output (an xref stream, an object stream) would make the check refuse (fail closed).
 
 ## Open points (owner decisions, not decided here)
 

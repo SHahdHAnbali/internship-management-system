@@ -575,7 +575,13 @@ function Signature({
     <div style={{ textAlign: 'center', minWidth: 200 }}>
       <div style={{ height, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
         {image ? (
-          <img src={image} alt="" style={{ maxHeight: height, maxWidth: 240 }} />
+          // data-certificate-signature: the PDF page waits for this image to render (Phase 5.1.1, M1; ready.ts).
+          <img
+            src={image}
+            alt=""
+            style={{ maxHeight: height, maxWidth: 240 }}
+            data-certificate-signature=""
+          />
         ) : (
           <span
             data-signature-placeholder=""

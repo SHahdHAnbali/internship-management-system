@@ -140,6 +140,20 @@ describe('HR signature upload (own account only)', () => {
       [badData, 'image/png', 400, 'signature.invalid_image'],
       [await buildPng({ width: 64, height: 32, raw: badFilter }), 'image/png', 400, 'signature.invalid_image'],
       [await buildPng({ width: 40, height: 20, interlace: 1 }), 'image/png', 400, 'signature.unsupported_image'],
+      // Phase 5.1.1 (M1, L1): a direct PUT bypassing the page: an unknown critical chunk (Chrome cannot decode it) or an
+      // APNG chunk (another frame could print) is refused by the server itself.
+      [
+        await buildPng({ width: 64, height: 32, before: [{ type: 'ZZZZ', data: [1] }] }),
+        'image/png',
+        400,
+        'signature.unsupported_image',
+      ],
+      [
+        await buildPng({ width: 64, height: 32, before: [{ type: 'acTL', data: [0, 0, 0, 2, 0, 0, 0, 0] }] }),
+        'image/png',
+        400,
+        'signature.unsupported_image',
+      ],
       [signaturePng(8, 8), 'image/png', 400, 'signature.invalid_dimensions'],
       [await buildPng({ width: 4096, height: 4096, colorType: 0 }), 'image/png', 400, 'signature.too_many_pixels'],
       [new Uint8Array(512 * 1024 + 1), 'image/png', 400, 'signature.too_large'],

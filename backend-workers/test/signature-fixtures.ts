@@ -136,6 +136,9 @@ export interface PngOptions {
   raw?: Uint8Array;
   /** Changes the compressed stream before the (correctly recomputed) chunk CRC: valid structure, bad data. */
   tamper?: (zlib: Uint8Array) => Uint8Array;
+  /** Extra chunks (correct CRCs) after IHDR/PLTE and before IDAT, and after IDAT before IEND (M1/L1 tests). */
+  before?: { type: string; data?: number[] }[];
+  after?: { type: string; data?: number[] }[];
 }
 
 /** A PNG compressed with the runtime's real deflate (so large dimensions stay small), chunk CRCs always correct. */
@@ -160,7 +163,9 @@ export async function buildPng(o: PngOptions): Promise<Uint8Array> {
     0x0a,
     ...chunk('IHDR', [...u32(o.width), ...u32(o.height), bitDepth, colorType, 0, 0, o.interlace ?? 0]),
     ...(palette ? chunk('PLTE', [0, 0, 0, 255, 255, 255]) : []),
+    ...(o.before ?? []).flatMap((c) => chunk(c.type, c.data ?? [])),
     ...chunk('IDAT', zlib),
+    ...(o.after ?? []).flatMap((c) => chunk(c.type, c.data ?? [])),
     ...chunk('IEND', []),
   ]);
 }

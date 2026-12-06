@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CertificateView, type CertificateImages } from './CertificateView';
 import { fitToPage } from './fit';
+import { markCertificateReady } from './ready';
 import { FONTS, type ArabicFontId, type EnglishFontId } from './fonts';
 import {
   CERTIFICATE_PAGE,
@@ -49,3 +50,6 @@ export { CERTIFICATE_PAGE };
 
 /** The source of the preview's fit-to-page function, for the PDF page script (self-contained, see fit.ts). */
 export const FIT_TO_PAGE_SOURCE: string = fitToPage.toString();
+
+/** Phase 5.1.1 (M1): the source of the PDF page's readiness check (self-contained, see ready.ts). */
+export const CERTIFICATE_READY_SOURCE: string = markCertificateReady.toString();

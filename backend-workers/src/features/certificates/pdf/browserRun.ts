@@ -1,5 +1,5 @@
 import { CertificatePdfError } from './errors';
-import { checkPdf, type PdfFacts } from './pdfCheck';
+import { checkPdf, type PdfFacts, type RequiredImages } from './pdfCheck';
 
 /**
  * Certificates Phase 2D: PDF rendering with Cloudflare Browser Run (Free plan, C53) through the Workers `browser`
@@ -52,8 +52,10 @@ export function pdfOptions(html: string, orientation: 'landscape' | 'portrait'):
       margin: { top: '0', right: '0', bottom: '0', left: '0' },
     },
     gotoOptions: { waitUntil: 'load', timeout: RENDER_TIMEOUT_MS },
-    // The page marks itself ready once its embedded fonts are loaded and the content fits the page.
-    waitForSelector: { selector: 'body[data-ready]', timeout: RENDER_TIMEOUT_MS },
+    // The page marks itself ready once its embedded fonts are loaded, every image has decoded and the HR signature is
+    // laid out (Phase 5.1.1, M1: ready.ts), or failed at once (no waiting out the timeout); a failed page has no
+    // certificate left on it, so its PDF is refused by checkPdf (pdf.invalid), never stored as a certificate.
+    waitForSelector: { selector: 'body[data-ready], body[data-render-failed]', timeout: RENDER_TIMEOUT_MS },
     // Defence in depth with the page's content security policy: no network resource is ever needed.
     rejectResourceTypes: ['media', 'websocket', 'eventsource', 'xhr', 'fetch', 'manifest', 'texttrack'],
     // A certificate PDF is private: never kept in Browser Run's response cache (the default keeps it 5 s).
@@ -66,6 +68,7 @@ export async function renderPdf(
   html: string,
   orientation: 'landscape' | 'portrait',
   now: Date,
+  images: RequiredImages,
 ): Promise<RenderedPdf> {
   let response: unknown;
   try {
@@ -98,5 +101,5 @@ export async function renderPdf(
     throw new CertificatePdfError('pdf.invalid', 'not a PDF response');
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
-  return { bytes, browserMs, ...checkPdf(bytes, orientation) };
+  return { bytes, browserMs, ...(await checkPdf(bytes, orientation, images)) };
 }

@@ -31,4 +31,6 @@ declare module '@ims/certificate-renderer' {
     portrait: { width: number; height: number };
   };
   export const FIT_TO_PAGE_SOURCE: string;
+  /** Phase 5.1.1 (M1): the PDF page readiness check (frontend ready.ts), serialized. */
+  export const CERTIFICATE_READY_SOURCE: string;
 }

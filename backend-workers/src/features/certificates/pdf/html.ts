@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import {
+  CERTIFICATE_READY_SOURCE,
   certificateFonts,
   FIT_TO_PAGE_SOURCE,
   renderCertificateMarkup,
@@ -19,12 +20,18 @@ import { GRADE_LABELS, type CertificateImage, type CertificateSnapshot } from '.
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 const dataUri = (image: CertificateImage) => `data:${image.contentType};base64,${base64(image.bytes)}`;
 
-/** The page script: fit the content to the page once the embedded fonts are ready, then mark the page ready. */
+/** How long the page waits for its images to decode before failing (below Browser Run's 30 s render timeout). */
+const IMAGE_READY_TIMEOUT_MS = 20_000;
+
+/**
+ * The page script: once the embedded fonts are ready, wait for every image to decode and the HR signature to be laid
+ * out, fit the content to the page and mark it ready; or fail the page (Phase 5.1.1, M1: see the shared ready.ts).
+ */
 const FIT_SCRIPT = `(function () {
   var fit = ${FIT_TO_PAGE_SOURCE};
+  var ready = ${CERTIFICATE_READY_SOURCE};
   var done = function () {
-    fit(document.querySelector('[data-certificate-content]'));
-    document.body.setAttribute('data-ready', '1');
+    ready(document, fit, ${IMAGE_READY_TIMEOUT_MS});
   };
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(done, done);
   else done();

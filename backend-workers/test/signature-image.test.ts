@@ -124,3 +124,95 @@ describe('signature image validation: PNG only (C8, D2)', () => {
     expect(await code(overlong, 'image/png')).toBe('signature.invalid_image'); // cut off at the expected size
   });
 });
+
+/**
+ * Phase 5.1.1 (M1, L1): a PNG that Chrome cannot decode, or an animated PNG, must never become a signature version. The
+ * server decides alone (a direct PUT bypasses the HR page): only the chunks a static PNG of the supported subset uses.
+ */
+describe('signature image validation: only a static PNG Chrome renders (M1, L1)', () => {
+  const u32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const fcTL = (sequence: number) => [...u32(sequence), ...u32(32), ...u32(32), ...u32(0), ...u32(0), 0, 1, 0, 1, 0, 0];
+
+  it('M1: an unknown critical chunk is refused, before or after the image data', async () => {
+    expect(
+      await code(await buildPng({ width: 32, height: 32, before: [{ type: 'ZZZZ', data: [1] }] }), 'image/png'),
+    ).toBe('signature.unsupported_image');
+    expect(
+      await code(await buildPng({ width: 32, height: 32, after: [{ type: 'QQQQ', data: [] }] }), 'image/png'),
+    ).toBe('signature.unsupported_image');
+  });
+
+  it('unknown or ordinary ancillary chunks are still accepted (text, gamma, physical size)', async () => {
+    const png = await buildPng({
+      width: 32,
+      height: 32,
+      before: [
+        { type: 'gAMA', data: u32(45455) },
+        { type: 'pHYs', data: [...u32(2835), ...u32(2835), 1] },
+        { type: 'zzZz', data: [7] },
+      ],
+      after: [{ type: 'tEXt', data: [...new TextEncoder().encode('Comment'), 0, 0x41] }],
+    });
+    expect(await code(png, 'image/png')).toBe('accepted');
+  });
+
+  it('L1: APNG chunks are refused: acTL, fcTL and fdAT each, and a complete animation', async () => {
+    const acTL = { type: 'acTL', data: [...u32(2), ...u32(0)] };
+    expect(await code(await buildPng({ width: 32, height: 32, before: [acTL] }), 'image/png')).toBe(
+      'signature.unsupported_image',
+    );
+    expect(
+      await code(await buildPng({ width: 32, height: 32, before: [{ type: 'fcTL', data: fcTL(0) }] }), 'image/png'),
+    ).toBe('signature.unsupported_image');
+    expect(
+      await code(
+        await buildPng({ width: 32, height: 32, after: [{ type: 'fdAT', data: [...u32(1), 0x78, 0x01] }] }),
+        'image/png',
+      ),
+    ).toBe('signature.unsupported_image');
+    const animation = await buildPng({
+      width: 32,
+      height: 32,
+      before: [acTL, { type: 'fcTL', data: fcTL(0) }],
+      after: [
+        { type: 'fcTL', data: fcTL(1) },
+        { type: 'fdAT', data: [...u32(2), 0x78, 0x01] },
+      ],
+    });
+    expect(await code(animation, 'image/png')).toBe('signature.unsupported_image');
+  });
+
+  it('malformed chunk order or combinations are refused: a second IHDR or PLTE, a palette in a grey image', async () => {
+    const ihdr = [...u32(32), ...u32(32), 8, 6, 0, 0, 0];
+    expect(
+      await code(await buildPng({ width: 32, height: 32, before: [{ type: 'IHDR', data: ihdr }] }), 'image/png'),
+    ).toBe('signature.invalid_image');
+    expect(
+      await code(
+        await buildPng({ width: 16, height: 16, colorType: 3, before: [{ type: 'PLTE', data: [9, 9, 9] }] }),
+        'image/png',
+      ),
+    ).toBe('signature.invalid_image');
+    expect(await code(await buildPng({ width: 16, height: 16, colorType: 0, palette: true }), 'image/png')).toBe(
+      'signature.invalid_image',
+    );
+    expect(await code(await buildPng({ width: 16, height: 16, colorType: 4, palette: true }), 'image/png')).toBe(
+      'signature.invalid_image',
+    );
+  });
+
+  it('the existing refusals still hold next to the new rules: MIME spoofing, a bad CRC, over 512 KB', async () => {
+    const good = await buildPng({ width: 32, height: 32, after: [{ type: 'tEXt', data: [0x41, 0, 0x42] }] });
+    expect(await code(good, 'image/png')).toBe('accepted');
+    expect(await code(good, 'image/jpeg')).toBe('signature.invalid_image');
+    const flipped = good.slice();
+    flipped[30] = flipped[30]! ^ 0xff;
+    expect(await code(flipped, 'image/png')).toBe('signature.invalid_image');
+    const large = await buildPng({
+      width: 32,
+      height: 32,
+      after: [{ type: 'tEXt', data: Array(SIGNATURE_MAX_BYTES).fill(0x41) }],
+    });
+    expect(await code(large, 'image/png')).toBe('signature.too_large');
+  });
+});

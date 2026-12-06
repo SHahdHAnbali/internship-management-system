@@ -22,12 +22,22 @@ import {
 } from '../src/features/certificates/issuance/verification';
 import type { CertificateAssetSource } from '../src/features/certificates/pdf/assets';
 import type { BrowserRunBinding, CertificatePdfRequest } from '../src/features/certificates/pdf/browserRun';
+import { imageSize } from '../src/features/certificates/pdf/imageSize';
+import { decodePng } from '../src/features/certificates/pdf/pngPixels';
+import { buildPdf, type PdfImage } from './pdf-fixtures';
 import { CORRECTION_OPEN_DECISIONS, correctNextCertificate } from '../src/features/certificates/issuance/correct';
 import { resetCertificateAssetCache } from '../src/features/certificates/pdf/html';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
 import { prepareCertificate } from '../src/features/certificates/preparation';
 import { signInStaff, signInTrainee, type TestApi, type TestClient, withDb } from './helpers';
-import { latestSignatureId, putSignature, signatoryFor, signaturePng, uploadSignature } from './signature-fixtures';
+import {
+  buildPng,
+  latestSignatureId,
+  putSignature,
+  signatoryFor,
+  signaturePng,
+  uploadSignature,
+} from './signature-fixtures';
 import { HR_SIGNATURE_IMPLEMENTED } from '../src/features/certificates/activation';
 import { createIsolatedDatabase, type IsolatedDatabase } from './isolated-database';
 import { newField, seedAssignment, submitApplication } from './seed';
@@ -262,22 +272,30 @@ const attempts = (certificateId: string) =>
 const objectsOf = async (certificateId: string) =>
   (await bucket.list({ prefix: `${CERTIFICATE_PDF_PREFIX}${certificateId}/` })).objects;
 
-/** A small, structurally valid one-page PDF like Chrome's (synthetic): A4 in the given orientation, one embedded font. */
-function pdf(orientation: 'landscape' | 'portrait'): Uint8Array {
-  const box = orientation === 'landscape' ? '0 0 841.92 595.92' : '0 0 595.92 841.92';
-  return new TextEncoder().encode(
-    [
-      '%PDF-1.4',
-      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-      '2 0 obj << /Type /Pages /Count 1 >> endobj',
-      `3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [${box}] /Resources << /Font << /F1 4 0 R >> >> >> endobj`,
-      '4 0 obj << /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+NotoSerif-Bold /FontDescriptor 5 0 R >> endobj',
-      '5 0 obj << /Type /FontDescriptor /FontFile2 6 0 R >> endobj',
-      `6 0 obj << /Length 900 >> stream\n${'x'.repeat(900)}\nendstream endobj`,
-      'trailer << /Root 1 0 R >>',
-      '%%EOF',
-    ].join('\n'),
-  );
+/**
+ * A Chrome-like PDF (pdf-fixtures.ts) of the page it was asked to print: A4 in its orientation, one embedded font, and,
+ * as Chrome does (Phase 5.1.1, 5.1.1-B), every image of the page drawn with its real pixels (a PNG decoded, a JPEG passed
+ * through as it is); an image the browser could not decode (the test's placeholder logo) is not drawn.
+ */
+async function pdf(request: CertificatePdfRequest): Promise<Uint8Array> {
+  const images: PdfImage[] = [];
+  for (const m of request.html.matchAll(/<img[^>]*src="data:(image\/(?:png|jpeg|webp));base64,([^"]+)"/g)) {
+    const bytes = Uint8Array.from(atob(m[2]!), (c) => c.charCodeAt(0));
+    if (m[1] === 'image/png') {
+      const decoded = await decodePng(bytes).catch(() => null);
+      if (decoded)
+        images.push({
+          width: decoded.width,
+          height: decoded.height,
+          rgba: decoded.rgba,
+          at: { x: 100 + images.length * 260, y: 500, w: 240, h: 48 },
+        });
+    } else if (m[1] === 'image/jpeg') {
+      const size = imageSize({ contentType: 'image/jpeg', bytes });
+      if (size) images.push({ ...size, jpeg: bytes, at: { x: 100 + images.length * 260, y: 500, w: 240, h: 48 } });
+    }
+  }
+  return buildPdf({ orientation: request.pdfOptions.landscape ? 'landscape' : 'portrait', images });
 }
 
 /** A Browser Run double: a PDF in the page's orientation, or `respond`'s answer; records the pages it was given. */
@@ -291,7 +309,7 @@ function browser(
       expect(action).toBe('pdf');
       calls.push(options);
       if (respond) return respond(options);
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     },
@@ -601,7 +619,7 @@ describe('repeated and concurrent processing', () => {
     const record = await certificate(t.applicationId);
     const b = browser(async (options) => {
       await new Promise((r) => setTimeout(r, 300)); // still rendering while the second run claims
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -768,6 +786,125 @@ describe('failures leave the certificate Preparing and every object known', () =
   });
 });
 
+describe('Phase 5.1.1 (M1): a certificate is never issued without its HR signature painted', () => {
+  it('a printed PDF without the signature image is not issued: Preparing kept, nothing stored, no Ready notice; nothing else changes', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const [, signatureId] = await signatoryFor(t.applicationId, isolated.ownerUrl);
+    // As Chrome prints a page whose signature failed to decode: no image painted at all.
+    const unsigned = browser(
+      async (options) =>
+        new Response(await pdf({ ...options, html: '' }), { headers: { 'content-type': 'application/pdf' } }),
+    );
+    expect(await run({ browser: unsigned })).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'pdf.invalid',
+      retryable: false,
+    });
+    expect(unsigned.calls).toHaveLength(1);
+    expect(unsigned.calls[0]!.html).toMatch(/<img[^>]*data-certificate-signature=""/); // the page did ask for it
+    const after = await certificate(t.applicationId);
+    expect(after.status).toBe('Preparing');
+    expect(await objectsOf(record.id)).toHaveLength(0);
+    expect((await attempts(record.id)).map((a) => a.status)).not.toContain('Issued');
+    const notices = await owner((c) =>
+      c.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM certificate_notifications WHERE certificate_id = $1 AND kind = 'CertificateReady'",
+        [record.id],
+      ),
+    );
+    expect(notices.rows[0]!.n).toBe(0);
+    // The HR signature selection is untouched: the same latest version is still the one a later issuance would print.
+    expect(
+      await latestSignatureId((await signatoryFor(t.applicationId, isolated.ownerUrl))[0], isolated.ownerUrl),
+    ).toBe(signatureId);
+    // The normal claim and retry handling still applies: the next run renders again and issues, signed.
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+    expect((await attempts(record.id)).at(-1)!.status).toBe('Issued');
+  });
+});
+
+describe('Phase 5.1.2-Fix (F1): an opaque HR signature is checked pixel for pixel', () => {
+  /** An opaque RGB signature as the HR page makes from a JPEG (white background, dark strokes). */
+  async function opaquePng(width: number, height: number, ink: (x: number) => number): Promise<Uint8Array> {
+    const raw = new Uint8Array((width * 3 + 1) * height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++)
+        raw.set(Math.abs(y - ink(x)) < 3 ? [20, 30, 90] : [255, 255, 255], y * (width * 3 + 1) + 1 + x * 3);
+    return buildPng({ width, height, colorType: 2, raw });
+  }
+
+  it('a blank white image, or another opaque signature, of the same size: not issued; the true one then is', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const [hr] = await signatoryFor(t.applicationId, isolated.ownerUrl);
+    const mine = await opaquePng(200, 60, (x) => 30 + Math.round(12 * Math.sin(x / 13)));
+    await withDb(async (db) => {
+      await db.query('BEGIN');
+      await db.query("SELECT set_config('ims.actor_type', 'Staff', true), set_config('ims.actor_id', $1, true)", [hr]);
+      await db.query(
+        `INSERT INTO hr_signatures (id, employee_id, image, content_type, sha256, size_bytes, width, height, uploaded_at)
+         VALUES ($1, $2, $3, 'image/png', encode(sha256($3), 'hex'), $4, 200, 60, clock_timestamp())`,
+        [crypto.randomUUID(), hr, Buffer.from(mine), mine.length],
+      );
+      await db.query('COMMIT');
+    }, isolated.ownerUrl);
+    const substitute = (fake: Uint8Array) =>
+      browser(async (options) => {
+        const src =
+          /<img[^>]*data-certificate-signature=""[^>]*src="data:image\/png;base64,([^"]+)"|<img[^>]*src="data:image\/png;base64,([^"]+)"[^>]*data-certificate-signature=""/.exec(
+            options.html,
+          )!;
+        const html = options.html.replace((src[1] ?? src[2])!, btoa(String.fromCharCode(...fake)));
+        return new Response(await pdf({ ...options, html }), { headers: { 'content-type': 'application/pdf' } });
+      });
+    const blank = await opaquePng(200, 60, () => -100);
+    const other = await opaquePng(200, 60, (x) => 10 + Math.round(x / 5));
+    for (const fake of [blank, other]) {
+      expect(await run({ browser: substitute(fake) })).toMatchObject({
+        outcome: 'not_issued',
+        reason: 'pdf.invalid',
+        retryable: false,
+      });
+      expect((await certificate(t.applicationId)).status).toBe('Preparing');
+      expect(await objectsOf(record.id)).toHaveLength(0);
+    }
+    const b = browser();
+    expect((await run({ browser: b })).outcome).toBe('issued');
+    expect(b.calls[0]!.html).toContain(btoa(String.fromCharCode(...mine)).slice(0, 40));
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+});
+
+describe('Phase 5.1.1-B: the HR signature is checked by identity, not by size', () => {
+  it("a PDF that draws another picture of exactly the signature's size is not issued; the true signature then is", async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const record = await certificate(t.applicationId);
+    const substituted = browser(async (options) => {
+      const sig = /<img[^>]*data-certificate-signature=""[^>]*>/.exec(options.html)![0];
+      const src = /src="data:image\/png;base64,([^"]+)"/.exec(sig)![1]!;
+      const real = await decodePng(Uint8Array.from(atob(src), (c) => c.charCodeAt(0)));
+      const fake = signaturePng(real.width, real.height, 97); // same size, other pixels
+      const html = options.html.replace(src, btoa(String.fromCharCode(...fake)));
+      return new Response(await pdf({ ...options, html }), { headers: { 'content-type': 'application/pdf' } });
+    });
+    expect(await run({ browser: substituted })).toMatchObject({
+      outcome: 'not_issued',
+      reason: 'pdf.invalid',
+      retryable: false,
+    });
+    expect((await certificate(t.applicationId)).status).toBe('Preparing');
+    expect(await objectsOf(record.id)).toHaveLength(0);
+    expect((await run({ browser: browser() })).outcome).toBe('issued');
+    expect((await certificate(t.applicationId)).status).toBe('Valid');
+  });
+});
+
 describe('stale data: a PDF is issued only for the records and template it was rendered from', () => {
   async function changingDuringRender(change: (t: Training) => Promise<void>) {
     const t = await training();
@@ -775,7 +912,7 @@ describe('stale data: a PDF is issued only for the records and template it was r
     const record = await certificate(t.applicationId);
     const b = browser(async (options) => {
       await change(t);
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -853,7 +990,7 @@ describe('stale data: a PDF is issued only for the records and template it was r
     const record = await certificate(t.applicationId);
     const b = browser(async (options) => {
       await ownerWrite("UPDATE assignments SET status = 'Active' WHERE id = $1", [assignmentId]);
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -1565,7 +1702,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
           })
         ).status,
       ).toBeLessThan(300);
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -1596,7 +1733,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect((await certificate(t.applicationId)).status).toBe('Invalid');
     const stale = browser(async (options) => {
       await ownerWrite('UPDATE trainees SET full_name = $2 WHERE id = $1', [t.traineeId, 'Changed While Rendering']);
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -1609,6 +1746,27 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
       ['Unreferenced', 'source.stale'],
       ['Issued', null],
     ]);
+  });
+
+  it('Phase 5.1.1 (M1): a corrected PDF without the historical signature painted is refused: Invalid kept; a later run completes', async () => {
+    const { t, before } = await revokedForCorrection();
+    const unsigned = browser(
+      async (options) =>
+        new Response(await pdf({ ...options, html: '' }), { headers: { 'content-type': 'application/pdf' } }),
+    );
+    expect(await correct({ browser: unsigned })).toMatchObject({
+      outcome: 'not_reactivated',
+      reason: 'pdf.invalid',
+      retryable: false,
+    });
+    expect((await certificate(t.applicationId)).status).toBe('Invalid');
+    const b = browser();
+    expect((await correct({ browser: b })).outcome).toBe('reactivated');
+    expect(b.calls[0]!.html).toMatch(/<img[^>]*data-certificate-signature=""/);
+    const statuses = (await attempts(before.id)).map((a) => [a.status, a.reason]);
+    expect(statuses[0]).toEqual(['Issued', null]); // the original issuance
+    expect(statuses.at(-1)).toEqual(['Issued', null]); // the completed correction
+    expect(statuses.slice(1, -1).map(([status]) => status)).not.toContain('Issued'); // the refused PDF never counted
   });
 
   const saveCorrection = (
@@ -1692,7 +1850,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect(await saveCorrection(hr, before.id, { hours: 111 })).toBe('saved');
     const changing = browser(async (options) => {
       expect(await saveCorrection(hr, before.id, { hours: 222 })).toBe('saved');
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -1740,7 +1898,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect(await saveCorrection(hr, before.id, { name: 'Temporary Name (synthetic)' })).toBe('saved');
     const removing = browser(async (options) => {
       expect(await resetCorrection(hr, before.id, 'traineeName')).toBe('reset');
-      return new Response(pdf(options.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+      return new Response(await pdf(options), {
         headers: { 'content-type': 'application/pdf' },
       });
     });
@@ -1851,7 +2009,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     const stale = await run({
       browser: browser(async (request) => {
         await sign(t.hr.client, replaced); // a new version committed while rendering
-        return new Response(pdf(request.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        return new Response(await pdf(request), {
           headers: { 'content-type': 'application/pdf' },
         });
       }),
@@ -1872,7 +2030,7 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
           hrId: next.user.id,
         });
         expect(r.status).toBeLessThan(300);
-        return new Response(pdf(request.pdfOptions.landscape ? 'landscape' : 'portrait'), {
+        return new Response(await pdf(request), {
           headers: { 'content-type': 'application/pdf' },
         });
       }),

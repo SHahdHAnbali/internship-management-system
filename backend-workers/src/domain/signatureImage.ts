@@ -9,7 +9,8 @@ import { DomainError } from './errors';
  * pixels; and the image data are **fully decoded**: inflated (zlib, Adler-32 checked) by the runtime's own
  * DecompressionStream, the output bounded by the dimensions, exactly the expected scanlines with valid filter bytes.
  * Supported PNGs: not interlaced, 8 bits per sample (grey, RGB, grey + alpha, RGBA) or a palette (1, 2, 4 or 8 bits
- * with its PLTE). The bytes are stored unchanged (never re-encoded on the server).
+ * with its PLTE); static only: an APNG chunk or an unknown critical chunk is refused (Phase 5.1.1, M1/L1). The bytes
+ * are stored unchanged (never re-encoded on the server).
  *
  * This is for new uploads only. A historical version stored earlier as JPEG or WebP (the database still accepts those
  * types for existing rows) is never re-validated here: the certificate pipeline reads it as stored, by its id and hash.
@@ -36,6 +37,9 @@ export async function checkSignatureImage(bytes: Uint8Array, declared: string): 
   }
   if (declared !== 'image/png') throw invalid();
   const parsed = png(bytes);
+  if (parsed === UNSUPPORTED) {
+    throw new DomainError('signature.unsupported_image', 'This kind of PNG image is not supported.');
+  }
   if (!parsed) throw invalid();
   const { width, height } = parsed;
   if (
@@ -96,11 +100,20 @@ interface PngInfo {
   data: Uint8Array;
 }
 
+/** The critical chunks of a static PNG; any other critical chunk is one a decoder must refuse (Chrome does). */
+const KNOWN_CRITICAL = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND']);
+/** APNG (animation) chunks: an animated signature could print another frame than the one validated (L1). */
+const ANIMATION = new Set(['acTL', 'fcTL', 'fdAT']);
+const UNSUPPORTED = 'unsupported' as const;
+
 /**
- * PNG: the signature, IHDR first, every chunk within bounds with a correct CRC, a PLTE before the image data, the IDAT
- * chunks consecutive, IEND last with nothing after it.
+ * PNG: the signature, IHDR first and once, every chunk within bounds with a correct CRC and a type of four letters, at
+ * most one PLTE, before the image data and never in a grey image, the IDAT chunks consecutive, IEND last with nothing
+ * after it. A static PNG only (Phase 5.1.1, M1 and L1): an unknown critical chunk (its first letter is upper case; a
+ * browser refuses to decode the image, so the certificate would print no signature) or an APNG chunk is unsupported.
+ * Unknown ancillary chunks (text, gamma, …) are still accepted: decoders ignore them.
  */
-function png(b: Uint8Array): PngInfo | null {
+function png(b: Uint8Array): PngInfo | typeof UNSUPPORTED | null {
   const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   if (b.length < 8 + 25 + 12 || !magic.every((v, i) => b[i] === v)) return null;
   let at = 8;
@@ -113,6 +126,10 @@ function png(b: Uint8Array): PngInfo | null {
     const end = at + 12 + length;
     if (length > 0x7fffffff || end > b.length) return null;
     if (u32be(b, end - 4) !== crc32(b, at + 4, end - 4)) return null;
+    if (!/^[A-Za-z]{4}$/.test(type)) return null;
+    if (index > 0 && type === 'IHDR') return null; // IHDR once, first
+    if (ANIMATION.has(type)) return UNSUPPORTED;
+    if (type[0]! <= 'Z' && !KNOWN_CRITICAL.has(type)) return UNSUPPORTED; // an unknown critical chunk
     if (index === 0) {
       if (type !== 'IHDR' || length !== 13) return null;
       info = {
@@ -126,7 +143,8 @@ function png(b: Uint8Array): PngInfo | null {
         palette: false,
       };
     } else if (type === 'PLTE') {
-      if (parts.length > 0) return null;
+      // Once, before the image data, and never in a grey image (colour types 0 and 4 have no palette).
+      if (parts.length > 0 || info!.palette || info!.colorType === 0 || info!.colorType === 4) return null;
       info!.palette = true;
     } else if (type === 'IDAT') {
       if (idatEnded) return null; // the image data must be one consecutive run

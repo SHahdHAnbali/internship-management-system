@@ -181,6 +181,11 @@ export default {
           'HR signature image': html.includes('data:image/png;base64,'),
           'embedded fonts': (html.match(/@font-face/g) ?? []).length >= 2,
           'readiness marker script': html.includes('data-ready'),
+          // Phase 5.1.1 (M1): the page script is serialized source (fitToPage, markCertificateReady). A bundler helper in
+          // it (esbuild keepNames wraps named inner functions in __name(...)) does not exist in the page: the script would
+          // throw and the page would never be ready or failed (every PDF a 30 s timeout). The built script must use none.
+          'page script uses no bundler helper': !/\\b__[A-Za-z]+\\(/.test((/<script>([\\s\\S]*?)<\\/script>/.exec(html) ?? [])[1] ?? '__missing('),
+          'HR signature marked for the readiness check': /<img[^>]*data-certificate-signature=""/.test(html),
         },
       });
     } catch (error) {

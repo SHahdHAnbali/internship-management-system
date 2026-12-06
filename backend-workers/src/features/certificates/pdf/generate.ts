@@ -32,7 +32,10 @@ export async function generateCertificatePdf(
   try {
     const settings = validateSnapshot(snapshot);
     const html = await buildCertificateHtml(snapshot, settings, deps.assets);
-    const rendered = await renderPdf(deps.browser, html, settings.layout.orientation, deps.now());
+    // Phase 5.1.1 (M1, 5.1.1-B): the PDF must show this HR signature version drawn visibly (checkPdf), by identity.
+    const rendered = await renderPdf(deps.browser, html, settings.layout.orientation, deps.now(), {
+      signature: snapshot.signature!,
+    });
     const pdf = await storeCertificatePdf(deps.bucket, snapshot.certificateId, rendered.bytes, deps.now(), options.key);
     return { ok: true, pdf, browserMs: rendered.browserMs };
   } catch (error) {
