@@ -4,55 +4,95 @@ import { useI18n } from '../i18n/context';
 import { ExportButtons } from './export/ExportButtons';
 import { fileDate } from './export/files';
 import type { ExportDocument } from './export/model';
-import { fieldsReportApi, type FieldsReport as Report } from './fieldsReportApi';
+import {
+  fieldsReportApi,
+  type FieldsReportFilters,
+  type FieldsReport as Report,
+} from './fieldsReportApi';
 import type { ReportArea } from './monthlyReportApi';
 
+const MONTH = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/;
+
+/** The current year in Asia/Hebron (the official IMS day, AD-62), the year first offered when a month is chosen. */
+const currentYear = () =>
+  new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Hebron', year: 'numeric' }).format(new Date());
+
 /**
- * The fields report (PDF §6 «تقرير المجالات», for HR and the Admin), as far as it is defined: for every field, the number
- * of applications and of accepted applications. The "completed" count is not shown, because when a training counts as
- * completed has not been decided; the page says so instead of showing a number. Filterable by field; the choice is kept
- * in the address.
+ * The fields report (PDF §6 «تقرير المجالات», for HR and the Admin): for every field, the number of applications, of
+ * accepted applications and of completed trainings (NEW-39: the training's final assignment is Completed or Ended
+ * early). Filtered by submission month (NEW-12: in Asia/Hebron, on the server; no month means all time), by field and by
+ * mentor (NEW-12: the mentor of the training's final assignment). The choices are kept in the address.
  */
 export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: string }) {
   const { t, language } = useI18n();
   const id = useId();
   const [params, setParams] = useSearchParams();
   const fieldId = params.get('field') ?? '';
+  const month = MONTH.test(params.get('month') ?? '') ? params.get('month')! : '';
+  const employeeId = params.get('employee') ?? '';
+  const [year, monthNumber] = month ? (month.split('-') as [string, string]) : ['', ''];
+  const filtered = Boolean(fieldId || month || employeeId);
+  const key = `${fieldId}|${month}|${employeeId}`;
 
-  // Every field (also the filter's choices), then the chosen field's row when one is chosen.
+  // Every field without filters (also the field filter's choices), then the filtered report when a filter is chosen.
   const [all, setAll] = useState<{ data: Report | null; failed: boolean }>();
-  const [one, setOne] = useState<{ fieldId: string; data: Report | null; failed: boolean }>();
+  const [one, setOne] = useState<{ key: string; data: Report | null; failed: boolean }>();
+  const [mentors, setMentors] = useState<FieldsReportFilters | null>(null);
+  const [mentorsFailed, setMentorsFailed] = useState(false);
+  // What is typed in the year box while it is not (yet) a valid year; replaced once the chosen month changes.
+  const [yearDraft, setYearDraft] = useState<{ base: string; text: string } | null>(null);
+  const yearText = yearDraft?.base === year ? yearDraft.text : year;
+  const yearValid = /^[1-9]\d{3}$/.test(yearText);
 
   useEffect(() => {
     fieldsReportApi.report(area).then(
       (data) => setAll({ data, failed: false }),
       () => setAll({ data: null, failed: true }),
     );
+    fieldsReportApi.filters(area).then(setMentors, () => setMentorsFailed(true));
   }, [area]);
 
   useEffect(() => {
-    if (!fieldId) return;
+    if (!filtered) return;
     let current = true;
-    fieldsReportApi.report(area, fieldId).then(
-      (data) => current && setOne({ fieldId, data, failed: false }),
-      () => current && setOne({ fieldId, data: null, failed: true }),
+    fieldsReportApi.report(area, { fieldId, month, employeeId }).then(
+      (data) => current && setOne({ key, data, failed: false }),
+      () => current && setOne({ key, data: null, failed: true }),
     );
     return () => {
       current = false;
     };
-  }, [area, fieldId]);
+  }, [area, filtered, key, fieldId, month, employeeId]);
 
-  const shown = fieldId ? (one?.fieldId === fieldId ? one : undefined) : all;
+  const shown = filtered ? (one?.key === key ? one : undefined) : all;
 
-  /** Exactly what the table shows, with the field filter and the note on the completed count. */
+  const update = (changes: { field?: string; month?: string; employee?: string }) => {
+    const next = { field: fieldId, month, employee: employeeId, ...changes };
+    setParams(Object.fromEntries(Object.entries(next).filter(([, value]) => value)), {
+      replace: true,
+    });
+  };
+  const monthName = (m: number) =>
+    new Intl.DateTimeFormat(language, { month: 'long', timeZone: 'UTC' }).format(
+      Date.UTC(2000, m - 1, 1),
+    );
+  const monthLabel = month
+    ? new Intl.DateTimeFormat(language, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
+        Date.UTC(Number(year), Number(monthNumber) - 1, 1),
+      )
+    : t('reports.fields.allMonths');
+
+  /** Exactly what the table shows, with the filters in use. */
   const exportDocument = (): ExportDocument | null => {
     if (!shown?.data) return null;
     const fieldName = all?.data?.rows.find((r) => r.field.id === fieldId)?.field.name;
+    const mentorName = mentors?.employees.find((e) => e.id === employeeId)?.fullName;
     return {
       title: t('reports.fields.title'),
       details: [
+        `${t('reports.fields.month')}: ${monthLabel}`,
         `${t('reports.fields.field')}: ${fieldName ?? t('reports.fields.allFields')}`,
-        t('reports.fields.completedNotShown'),
+        `${t('reports.fields.mentor')}: ${mentorName ?? t('reports.fields.allMentors')}`,
       ],
       generated: t('reports.export.generated', { date: new Date().toLocaleString(language) }),
       direction: language === 'ar' ? 'rtl' : 'ltr',
@@ -64,8 +104,14 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
             { label: t('reports.fields.field'), width: 3 },
             { label: t('reports.fields.applications'), numeric: true },
             { label: t('reports.fields.accepted'), numeric: true },
+            { label: t('reports.fields.completed'), numeric: true },
           ],
-          rows: shown.data.rows.map((row) => [row.field.name, row.applications, row.accepted]),
+          rows: shown.data.rows.map((row) => [
+            row.field.name,
+            row.applications,
+            row.accepted,
+            row.completed,
+          ]),
           empty: t(fieldId ? 'reports.fields.noMatch' : 'reports.fields.empty'),
         },
       ],
@@ -87,6 +133,57 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
         onSubmit={(event) => event.preventDefault()}
       >
         <div className="flex flex-col gap-1">
+          <label className="ims-label" htmlFor={`${id}-month`}>
+            {t('reports.fields.month')}
+          </label>
+          <select
+            id={`${id}-month`}
+            className="ims-input"
+            value={monthNumber}
+            onChange={(e) =>
+              update({ month: e.target.value ? `${year || currentYear()}-${e.target.value}` : '' })
+            }
+          >
+            <option value="">{t('reports.fields.allMonths')}</option>
+            {Array.from({ length: 12 }, (_, i) => {
+              const value = String(i + 1).padStart(2, '0');
+              return (
+                <option key={value} value={value}>
+                  {monthName(i + 1)}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        {month && (
+          <div className="flex flex-col gap-1">
+            <label className="ims-label" htmlFor={`${id}-year`}>
+              {t('reports.fields.year')}
+            </label>
+            <input
+              id={`${id}-year`}
+              className="ims-input"
+              inputMode="numeric"
+              maxLength={4}
+              value={yearText}
+              aria-invalid={!yearValid}
+              aria-describedby={yearValid ? undefined : `${id}-year-error`}
+              onChange={(e) => {
+                const value = e.target.value.trim();
+                setYearDraft({ base: year, text: value });
+                if (/^[1-9]\d{3}$/.test(value)) update({ month: `${value}-${monthNumber}` });
+              }}
+            />
+            {!yearValid && (
+              <p id={`${id}-year-error`} className="ims-error">
+                {t('reports.fields.yearInvalid')}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1">
           <label className="ims-label" htmlFor={`${id}-field`}>
             {t('reports.fields.field')}
           </label>
@@ -94,9 +191,7 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
             id={`${id}-field`}
             className="ims-input"
             value={fieldId}
-            onChange={(e) =>
-              setParams(e.target.value ? { field: e.target.value } : {}, { replace: true })
-            }
+            onChange={(e) => update({ field: e.target.value })}
           >
             <option value="">{t('reports.fields.allFields')}</option>
             {all?.data?.rows.map((row) => (
@@ -106,7 +201,32 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
             ))}
           </select>
         </div>
+
+        <div className="flex flex-col gap-1">
+          <label className="ims-label" htmlFor={`${id}-mentor`}>
+            {t('reports.fields.mentor')}
+          </label>
+          <select
+            id={`${id}-mentor`}
+            className="ims-input"
+            value={employeeId}
+            onChange={(e) => update({ employee: e.target.value })}
+          >
+            <option value="">{t('reports.fields.allMentors')}</option>
+            {mentors?.employees.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.fullName}
+              </option>
+            ))}
+          </select>
+        </div>
       </form>
+
+      {mentorsFailed && (
+        <p role="alert" className="ims-error mb-4">
+          {t('reports.fields.filtersFailed')}
+        </p>
+      )}
 
       <div className="mb-4 flex justify-end">
         <ExportButtons build={exportDocument} disabled={!shown?.data} />
@@ -133,6 +253,7 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
                 <th scope="col">{t('reports.fields.field')}</th>
                 <th scope="col">{t('reports.fields.applications')}</th>
                 <th scope="col">{t('reports.fields.accepted')}</th>
+                <th scope="col">{t('reports.fields.completed')}</th>
               </tr>
             </thead>
             <tbody>
@@ -143,14 +264,13 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
                   </th>
                   <td>{row.applications}</td>
                   <td>{row.accepted}</td>
+                  <td>{row.completed}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-
-      <p className="mt-4 text-small text-muted">{t('reports.fields.completedNotShown')}</p>
     </>
   );
 }

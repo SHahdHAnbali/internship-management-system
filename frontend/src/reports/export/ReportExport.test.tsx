@@ -162,14 +162,24 @@ describe('monthly report export (HR and Admin)', () => {
 
 describe('fields report export (HR and Admin)', () => {
   const rows = [
-    { field: { id: 'f-be', name: 'Backend' }, applications: 5, accepted: 2 },
-    { field: { id: 'f-qa', name: 'QA' }, applications: 1, accepted: 0 },
+    { field: { id: 'f-be', name: 'Backend' }, applications: 5, accepted: 2, completed: 1 },
+    { field: { id: 'f-qa', name: 'QA' }, applications: 1, accepted: 1, completed: 1 },
   ];
+  const mentors = { employees: [{ id: 'm-1', fullName: 'Mentor One' }] };
 
-  it.each(['hr', 'admin'] as const)(
-    '%s: exports the counts as numbers, the field filter and the note on completion',
-    async (area) => {
-      mockFetch((_m, url) => [200, { rows: url.includes('fieldId=f-qa') ? [rows[1]] : rows }]);
+  it.each([
+    ['hr', 'xlsx'],
+    ['admin', 'pdf'],
+    ['hr', 'pdf'],
+    ['admin', 'xlsx'],
+  ] as const)(
+    '%s (%s): exports the three counts as numbers, as shown, with the month, field and mentor in use',
+    async (area, format) => {
+      mockFetch((_m, url) =>
+        url.includes('/filters')
+          ? [200, mentors]
+          : [200, { rows: url.includes('fieldId=f-qa') ? [rows[1]] : rows }],
+      );
       renderRoutes(
         [
           {
@@ -177,18 +187,58 @@ describe('fields report export (HR and Admin)', () => {
             element: <FieldsReport area={area} backTo={`/${area}/reports`} />,
           },
         ],
-        { url: `/${area}/reports/fields?field=f-qa`, i18n: en() },
+        { url: `/${area}/reports/fields?field=f-qa&month=2031-02&employee=m-1`, i18n: en() },
       );
       await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
-      await exportAs('xlsx');
+      await waitFor(() =>
+        expect(screen.getByLabelText('reports.fields.mentor')).toHaveValue('m-1'),
+      );
+      await exportAs(format);
+      expect(lastFormat()).toBe(format);
       const doc = lastDocument();
-      expect(doc.sections[0]!.rows).toEqual([['QA', 1, 0]]);
-      expect(doc.sections[0]!.columns.map((c) => Boolean(c.numeric))).toEqual([false, true, true]);
-      expect(doc.details).toEqual(['reports.fields.field: QA', 'reports.fields.completedNotShown']);
-      expect(savedName()).toMatch(/^ims-fields-report-\d{4}-\d{2}-\d{2}\.xlsx$/);
-      expect(JSON.stringify(doc)).not.toMatch(/complet(ed)?":\s*\d/); // no invented completed count
+      expect(doc.sections[0]!.columns.map((c) => c.label)).toEqual([
+        'reports.fields.field',
+        'reports.fields.applications',
+        'reports.fields.accepted',
+        'reports.fields.completed',
+      ]);
+      expect(doc.sections[0]!.rows).toEqual([['QA', 1, 1, 1]]); // exactly the table's row
+      expect(doc.sections[0]!.columns.map((c) => Boolean(c.numeric))).toEqual([
+        false,
+        true,
+        true,
+        true,
+      ]);
+      expect(doc.details).toEqual([
+        'reports.fields.month: February 2031',
+        'reports.fields.field: QA',
+        'reports.fields.mentor: Mentor One',
+      ]);
+      expect(savedName()).toMatch(
+        new RegExp(`^ims-fields-report-\\d{4}-\\d{2}-\\d{2}\\.${format}$`),
+      );
     },
   );
+
+  it('without filters: all months, fields and mentors', async () => {
+    mockFetch((_m, url) => (url.includes('/filters') ? [200, mentors] : [200, { rows }]));
+    renderRoutes(
+      [{ path: '/hr/reports/fields', element: <FieldsReport area="hr" backTo="/hr/reports" /> }],
+      { url: '/hr/reports/fields', i18n: en() },
+    );
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(3));
+    await exportAs('xlsx');
+    const doc = lastDocument();
+    expect(doc.details).toEqual([
+      'reports.fields.month: reports.fields.allMonths',
+      'reports.fields.field: reports.fields.allFields',
+      'reports.fields.mentor: reports.fields.allMentors',
+    ]);
+    expect(doc.sections[0]!.rows).toEqual([
+      ['Backend', 5, 2, 1],
+      ['QA', 1, 1, 1],
+    ]);
+  });
 });
 
 describe('mentor profile export', () => {

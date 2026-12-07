@@ -1172,7 +1172,7 @@
     },
     "fields": {
       "title": "Fields report",
-      "description": "For each field: the number of applications and of accepted applications.",
+      "description": "For each field: the number of applications, accepted applications and completed trainings.",
       "filters": "Report filters",
       "field": "Field",
       "allFields": "All fields",
@@ -1181,7 +1181,14 @@
       "empty": "No fields yet.",
       "noMatch": "This field is not in the report.",
       "loadFailed": "Unable to load the report. Please try again.",
-      "completedNotShown": "The number of completed trainings is not shown yet: when a training counts as completed has not been decided."
+      "completed": "Completed",
+      "month": "Submission month",
+      "allMonths": "All months",
+      "year": "Year",
+      "yearInvalid": "Enter a four-digit year.",
+      "mentor": "Mentor",
+      "allMentors": "All mentors",
+      "filtersFailed": "Unable to load the list of mentors. The rest of the report is available."
     },
     "mentorProfile": {
       "title": "Mentor profile",
