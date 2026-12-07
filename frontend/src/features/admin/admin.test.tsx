@@ -6,6 +6,7 @@ import { ApiError } from '../../lib/api';
 import { fakeAuth, mockFetch, renderPage, testI18n } from '../../test/render';
 import { adminErrorKey } from './feedback';
 import { FieldsPage } from './FieldsPage';
+import { AdminPreviewStore } from './preview/adminPreviewStore';
 import { isValidDays } from './settingsValidation';
 import { SettingsPage } from './SettingsPage';
 import { UsersPage } from './UsersPage';
@@ -97,7 +98,7 @@ describe('UsersPage', () => {
   it('shows each role as text and opens a dialog with the user read-only and only the staff roles', async () => {
     const { dialog, select, fetchMock } = await openEdit('Sara');
     expect(screen.getAllByText('roles.Employee').length).toBeGreaterThan(0);
-    expect(screen.queryByRole('combobox', { name: /admin.users.role/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('table')).queryByRole('combobox')).not.toBeInTheDocument();
     expect(within(dialog).getByText('admin.users.editTitle')).toBeInTheDocument();
     expect(within(dialog).getByText('u3@company.example')).toBeInTheDocument();
     expect(
@@ -219,7 +220,9 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
     const own = await editButton('Me');
     expect(own).not.toHaveAttribute('aria-disabled', 'true');
-    expect(own).toHaveAccessibleDescription('admin.users.ownRole');
+    // The rule is explained in the dialog, not in the row: the row only marks the account as "You".
+    expect(own).not.toHaveAttribute('aria-describedby');
+    expect(own.closest('tr')).toHaveTextContent('(admin.users.you)');
     await user.click(own);
     const dialog = await screen.findByRole('dialog');
     const role = within(dialog).getByLabelText('admin.users.newRole');
@@ -239,8 +242,8 @@ describe('UsersPage', () => {
     expect(within(screen.getByRole('table')).getByText('Board')).toBeInTheDocument();
 
     const other = await editButton('Other Admin');
-    expect(other).not.toHaveAttribute('aria-describedby');
-    expect(screen.getAllByText('admin.users.ownRole')).toHaveLength(1);
+    expect(other.closest('tr')).not.toHaveTextContent('admin.users.you');
+    expect(screen.queryByText('admin.users.ownRole')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -271,8 +274,8 @@ describe('UsersPage', () => {
   );
 
   it.each([
-    ['en', enMessages, "You can't change your own role", 'no Admin', 'Grant Admin access?'],
-    ['ar', arMessages, 'لا يمكنك تغيير دورك بنفسك', 'بلا مدير', 'منح صلاحيات المدير؟'],
+    ['en', enMessages, '(You)', 'no Admin', 'Grant Admin access?'],
+    ['ar', arMessages, '(أنت)', 'بلا مدير', 'منح صلاحيات المدير؟'],
   ] as const)('reads in %s', async (language, raw, own, last, confirm) => {
     mockFetch((method) =>
       method === 'GET'
@@ -281,7 +284,7 @@ describe('UsersPage', () => {
     );
     const messages = JSON.parse(raw);
     renderPage(<UsersPage />, { auth: signedInAs('me'), i18n: testI18n(messages, language) });
-    expect(await screen.findByText(new RegExp(own))).toBeInTheDocument();
+    expect(await screen.findByText(own)).toBeInTheDocument();
     const user = userEvent.setup();
     const edit = `${messages.admin.actions.edit}: `;
     await user.click(await screen.findByRole('button', { name: `${edit}Sara` }));
@@ -572,6 +575,297 @@ describe('UsersPage: department (Phase 2B)', () => {
     await user.selectOptions(within(dialog).getByLabelText(messages.admin.users.newRole), 'HR');
     await user.click(within(dialog).getByRole('button', { name: messages.admin.actions.save }));
     expect(await within(dialog).findByRole('status')).toHaveTextContent(partial);
+  });
+});
+
+describe('UsersPage: search, role filter and states', () => {
+  const en = JSON.parse(enMessages);
+  const ar = JSON.parse(arMessages);
+  const person = (
+    id: string,
+    fullName: string,
+    role: string,
+    email = `${id}@company.example`,
+    department: string | null = null,
+  ) => ({ id, fullName, email, department, role });
+  const everyone = [
+    person('me', 'Me', 'Admin'),
+    person('u2', 'Other Admin', 'Admin', 'other.admin@company.example', 'IT'),
+    person('u3', 'Sara Ahmad', 'Employee', 'sara.ahmad@company.example', 'Sales'),
+    person('u4', 'سارة أحمد', 'HR', 'hr.lead@company.example', 'الموارد البشرية'),
+    person('u5', 'Omar Khaled', 'HR', 'omar@company.example', '  '),
+  ];
+  const signedInAs = (id: string) =>
+    fakeAuth({ user: { id, role: 'Admin', email: `${id}@company.example`, name: 'Me' } });
+  /** The names in the table, in order (none when the table is not shown). */
+  const names = () =>
+    screen.queryByRole('table')
+      ? within(screen.getByRole('table'))
+          .getAllByRole('row')
+          .slice(1)
+          .map((row) => within(row).getAllByRole('cell')[0].firstChild?.textContent)
+      : [];
+  const count = () => screen.getByText(/^Showing \d+ of \d+ users$/);
+  function show(
+    handler: Parameters<typeof mockFetch>[0] = () => [200, everyone],
+    language: 'en' | 'ar' = 'en',
+  ) {
+    const fetchMock = mockFetch(handler);
+    renderPage(<UsersPage />, {
+      auth: signedInAs('me'),
+      i18n: testI18n(language === 'en' ? en : ar, language),
+    });
+    return { fetchMock, user: userEvent.setup() };
+  }
+
+  it('says it is loading until the users arrive, then shows them all with the count', async () => {
+    let answer: (users: unknown) => void = () => undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = (users) =>
+              resolve(
+                new Response(JSON.stringify(users), {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                }),
+              );
+          }),
+      ),
+    );
+    renderPage(<UsersPage />, { auth: signedInAs('me'), i18n: testI18n(en, 'en') });
+    expect(await screen.findByRole('status')).toHaveTextContent('Loading');
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByText('No users yet')).not.toBeInTheDocument();
+    act(() => answer(everyone));
+    expect(await screen.findByRole('table', { name: 'Users and roles' })).toBeInTheDocument();
+    expect(names()).toEqual(['Me', 'Other Admin', 'Sara Ahmad', 'سارة أحمد', 'Omar Khaled']);
+    expect(count()).toHaveTextContent('Showing 5 of 5 users');
+    expect(count()).toHaveAttribute('role', 'status');
+  });
+
+  it('with no users at all, says so (no filters, no "no results")', async () => {
+    show(() => [200, []]);
+    expect(await screen.findByText('No users yet')).toBeInTheDocument();
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(screen.queryByText(en.admin.users.noResults)).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+
+  it('searches names and e-mails, ignoring case and surrounding spaces, in English and Arabic', async () => {
+    const { user } = show();
+    const search = await screen.findByRole('searchbox', { name: 'Search by name or email' });
+    await user.type(search, '  SARA ');
+    expect(names()).toEqual(['Sara Ahmad']);
+    expect(count()).toHaveTextContent('Showing 1 of 5 users');
+
+    await user.clear(search);
+    await user.type(search, 'سارة');
+    expect(names()).toEqual(['سارة أحمد']);
+
+    await user.clear(search);
+    await user.type(search, 'HR.Lead@');
+    expect(names()).toEqual(['سارة أحمد']);
+
+    await user.clear(search);
+    await user.type(search, '@COMPANY.example');
+    expect(names()).toHaveLength(5);
+  });
+
+  it('filters by role (All, Admin, HR, Employee) and combines it with the search', async () => {
+    const { user } = show();
+    const role = await screen.findByRole('combobox', { name: 'Role' });
+    expect(
+      within(role)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['All roles', 'Admin', 'HR', 'Employee']);
+    await user.selectOptions(role, 'HR');
+    expect(names()).toEqual(['سارة أحمد', 'Omar Khaled']);
+    expect(count()).toHaveTextContent('Showing 2 of 5 users');
+    await user.selectOptions(role, 'Admin');
+    expect(names()).toEqual(['Me', 'Other Admin']);
+    await user.selectOptions(role, 'Employee');
+    expect(names()).toEqual(['Sara Ahmad']);
+
+    await user.selectOptions(role, 'HR');
+    await user.type(screen.getByRole('searchbox'), 'omar');
+    expect(names()).toEqual(['Omar Khaled']);
+    expect(count()).toHaveTextContent('Showing 1 of 5 users');
+    await user.selectOptions(role, '');
+    expect(names()).toEqual(['Omar Khaled']);
+  });
+
+  it('with nothing matching, says so; Clear filters shows everyone and puts the focus back in the search', async () => {
+    const { user } = show();
+    const search = await screen.findByRole('searchbox');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'Employee');
+    await user.type(search, 'zzz');
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByText(en.admin.users.noResults)).toBeInTheDocument();
+    expect(screen.queryByText('No users yet')).not.toBeInTheDocument();
+    expect(count()).toHaveTextContent('Showing 0 of 5 users');
+
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Role' })).toHaveValue('');
+    expect(names()).toHaveLength(5);
+    expect(screen.queryByText(en.admin.users.noResults)).not.toBeInTheDocument();
+  });
+
+  it('shows roles as badges with their text, "Not set" for no department, and marks only the signed-in user', async () => {
+    show();
+    const table = await screen.findByRole('table', { name: 'Users and roles' });
+    const row = (name: string) => within(table).getByText(name).closest('tr')!;
+    expect(within(row('Sara Ahmad')).getByText('Employee')).toHaveClass('ims-badge');
+    expect(within(row('Sara Ahmad')).getByText('Sales')).toBeInTheDocument();
+    expect(within(row('Me')).getByText('Not set')).toBeInTheDocument();
+    expect(within(row('Omar Khaled')).getByText('Not set')).toBeInTheDocument(); // only spaces
+    expect(row('Me')).toHaveTextContent('Me(You)');
+    expect(within(table).getAllByText('(You)')).toHaveLength(1);
+    expect(screen.queryByText(en.admin.users.ownRole)).not.toBeInTheDocument();
+    const email = within(row('Sara Ahmad')).getByText('sara.ahmad@company.example');
+    expect(email).toHaveAttribute('title', 'sara.ahmad@company.example');
+    expect(email).toHaveClass('truncate');
+    expect(email.closest('td')).toHaveAttribute('dir', 'ltr');
+  });
+
+  it('reads in Arabic: labels, count, marker and states', async () => {
+    const { user } = show(undefined, 'ar');
+    const table = await screen.findByRole('table', { name: ar.admin.users.title });
+    expect(within(table).getByText('(أنت)')).toBeInTheDocument();
+    expect(within(table).getAllByText('غير محدد')).toHaveLength(2);
+    expect(screen.getByText('عدد المستخدمين المعروضين: 5 من 5')).toBeInTheDocument();
+    await user.type(screen.getByRole('searchbox', { name: 'ابحث بالاسم أو الإيميل' }), 'لا أحد');
+    expect(screen.getByText(ar.admin.users.noResults)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'مسح التصفية' }));
+    expect(screen.getByText('عدد المستخدمين المعروضين: 5 من 5')).toBeInTheDocument();
+  });
+
+  it('a user whose role was changed leaves a filter that no longer matches at once; the filters stay and the focus goes to the count', async () => {
+    const { user } = show((method) =>
+      method === 'GET'
+        ? [200, everyone]
+        : [200, person('u5', 'Omar Khaled', 'Employee', 'omar@company.example')],
+    );
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Role' }), 'HR');
+    await user.type(screen.getByRole('searchbox'), 'a');
+    expect(names()).toEqual(['سارة أحمد', 'Omar Khaled']);
+
+    await user.click(screen.getByRole('button', { name: 'Edit: Omar Khaled' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog).getByLabelText('New role'), 'Employee');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(names()).toEqual(['سارة أحمد']);
+    expect(count()).toHaveTextContent('Showing 1 of 5 users');
+    expect(count()).toHaveFocus();
+    expect(screen.getByRole('combobox', { name: 'Role' })).toHaveValue('HR');
+    expect(screen.getByRole('searchbox')).toHaveValue('a');
+    expect(await screen.findByText(en.admin.messages.saved)).toBeInTheDocument();
+
+    // Under "Employee" the saved role shows: the list follows the saved data.
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'Employee');
+    expect(names()).toEqual(['Sara Ahmad', 'Omar Khaled']);
+  });
+
+  it('when the last shown user leaves the filter, "no results" is shown', async () => {
+    const { user } = show((method) =>
+      method === 'GET'
+        ? [200, everyone]
+        : [200, person('u3', 'Sara Ahmad', 'HR', 'sara.ahmad@company.example', 'Sales')],
+    );
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Role' }), 'Employee');
+    await user.click(screen.getByRole('button', { name: 'Edit: Sara Ahmad' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog).getByLabelText('New role'), 'HR');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(en.admin.users.noResults)).toBeInTheDocument();
+    expect(count()).toHaveTextContent('Showing 0 of 5 users');
+    expect(count()).toHaveFocus();
+  });
+
+  it('a saved user who still matches stays, and the focus returns to their Edit button (also on Cancel)', async () => {
+    const { user } = show((method, _url, body) =>
+      method === 'GET'
+        ? [200, everyone]
+        : [200, { ...everyone[2], department: (body as { department: string }).department }],
+    );
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Role' }), 'Employee');
+    const edit = screen.getByRole('button', { name: 'Edit: Sara Ahmad' });
+    await user.click(edit);
+    let dialog = await screen.findByRole('dialog');
+    const department = within(dialog).getByLabelText('Department');
+    await user.clear(department);
+    await user.type(department, 'Marketing');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(names()).toEqual(['Sara Ahmad']);
+    expect(within(screen.getByRole('table')).getByText('Marketing')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit: Sara Ahmad' })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Edit: Sara Ahmad' }));
+    dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Edit: Sara Ahmad' })).toHaveFocus();
+  });
+
+  it('after a partial save (department saved, role refused) the row stays under its filter with the new department', async () => {
+    const { user, fetchMock } = show((method, url, body) =>
+      method === 'GET'
+        ? [200, everyone]
+        : url.endsWith('/department')
+          ? [200, { ...everyone[2], department: (body as { department: string }).department }]
+          : [409, { status: 409, code: 'employee.last_admin' }],
+    );
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Role' }), 'Employee');
+    await user.click(screen.getByRole('button', { name: 'Edit: Sara Ahmad' }));
+    const dialog = await screen.findByRole('dialog');
+    const department = within(dialog).getByLabelText('Department');
+    await user.clear(department);
+    await user.type(department, 'Engineering');
+    await user.selectOptions(within(dialog).getByLabelText('New role'), 'HR');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByRole('status')).toHaveTextContent(
+      en.admin.users.partialSaved,
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(names()).toEqual(['Sara Ahmad']);
+    expect(within(screen.getByRole('table')).getByText('Engineering')).toBeInTheDocument();
+    expect(count()).toHaveTextContent('Showing 1 of 5 users');
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(2);
+  });
+
+  it('works on the Admin Preview Mode sample data (no signed-in user, so no "You" marker)', async () => {
+    const store = new AdminPreviewStore();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const reply = await store.handle(
+          init?.method ?? 'GET',
+          url,
+          init?.body ? JSON.parse(String(init.body)) : null,
+        )!;
+        return new Response(JSON.stringify(reply.body), {
+          status: reply.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    renderPage(<UsersPage />, { i18n: testI18n(en, 'en') });
+    const table = await screen.findByRole('table', { name: 'Users and roles' });
+    expect(within(table).queryByText('(You)')).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole('searchbox'), 'لينا');
+    expect(names()).toEqual(['لينا حداد']);
+    await user.clear(screen.getByRole('searchbox'));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Role' }), 'Admin');
+    expect(names().length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('table')).queryByText('HR')).not.toBeInTheDocument();
   });
 });
 

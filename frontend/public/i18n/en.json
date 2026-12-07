@@ -84,7 +84,13 @@
       "departmentTooLong": "The department can be at most {{max}} characters.",
       "departmentInvalid": "The department is not valid. Check it and try again.",
       "partialSaved": "The department was saved, but the role was not changed.",
-      "ownRoleLocked": "You cannot change your own role. You can change your department."
+      "ownRoleLocked": "You cannot change your own role. You can change your department.",
+      "search": "Search by name or email",
+      "allRoles": "All roles",
+      "count": "Showing {{shown}} of {{total}} users",
+      "noResults": "No users match the search or the chosen role. Try another word or clear the filters.",
+      "clearFilters": "Clear filters",
+      "you": "You"
     },
     "acceptedTrainees": {
       "title": "Accepted trainees",
