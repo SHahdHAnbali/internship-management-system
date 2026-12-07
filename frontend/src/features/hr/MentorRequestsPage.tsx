@@ -3,6 +3,7 @@ import { Dialog } from '../../components/Dialog';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { hrApi } from './hrApi';
 import type { HrMentorRequest } from './models';
 
@@ -42,7 +43,7 @@ export function MentorRequestsPage() {
       toast(
         error instanceof ApiError && error.status === 409
           ? 'training.errors.conflict'
-          : 'training.errors.generic',
+          : errorMessageKey(error),
       );
     }
 

@@ -3,6 +3,7 @@ import { useBlocker } from 'react-router';
 import { Dialog } from '../../components/Dialog';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { COMMENT_MAX_LENGTH, commentLength } from './comment';
 import { evaluationApi } from './evaluationApi';
 import type { EvaluationDetail, HiringRecommendation } from './models';
@@ -58,6 +59,8 @@ export function DraftForm({
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
+  /** The message of a 'failed' save: the shared one when it says more (network, session, permission…). */
+  const [failedKey, setFailedKey] = useState('evaluation.draft.saveFailed');
   const [commentTooLong, setCommentTooLong] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -128,6 +131,8 @@ export function DraftForm({
       onSaved(result);
     } catch (error) {
       const code = error instanceof ApiError && error.status === 409 ? error.code : undefined;
+      const shared = errorMessageKey(error);
+      setFailedKey(shared === 'errors.generic' ? 'evaluation.draft.saveFailed' : shared);
       setProblem(
         code === 'conflict.concurrent_update'
           ? 'conflict'
@@ -301,7 +306,7 @@ export function DraftForm({
                 conflict: 'evaluation.draft.conflict',
                 criteriaChanged: 'evaluation.draft.criteriaChanged',
                 alreadySubmitted: 'evaluation.draft.alreadySubmitted',
-                failed: 'evaluation.draft.saveFailed',
+                failed: failedKey,
               }[problem],
             )}
           </p>

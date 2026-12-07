@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { hrApi, type HrSignatureStatus } from './hrApi';
 import { prepareSignaturePng, SignatureFileError } from './signatureFile';
 import { useHrSignatureStatus } from './signatureStatus';
@@ -9,7 +10,7 @@ import { useHrSignatureStatus } from './signatureStatus';
 /** Maps the API's answer to the message shown above the form. */
 function errorKey(error: unknown): string {
   if (error instanceof SignatureFileError) return `hr.signature.errors.${error.problem}`;
-  if (!(error instanceof ApiError)) return 'training.errors.generic';
+  if (!(error instanceof ApiError)) return errorMessageKey(error);
   if (error.status === 415) return 'hr.signature.errors.invalidImage';
   if (error.status === 429) return 'training.errors.tooManyRequests';
   switch (error.code) {
@@ -24,7 +25,7 @@ function errorKey(error: unknown): string {
     case 'signature.too_many_pixels':
       return 'hr.signature.errors.tooManyPixels';
     default:
-      return 'training.errors.generic';
+      return errorMessageKey(error);
   }
 }
 

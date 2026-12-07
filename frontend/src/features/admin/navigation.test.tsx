@@ -70,7 +70,7 @@ describe('loading Admin pages', () => {
     mockFetch(() => [503, { status: 503 }]);
     renderPage(<FieldsPage />, { auth: fakeAuth({ user: admin }) });
 
-    expect(await screen.findByText('admin.errors.generic')).toBeInTheDocument(); // the error toast
+    expect(await screen.findByText('errors.unavailable')).toBeInTheDocument(); // the error toast (a 503)
     expect(screen.getByText('Backend')).toBeInTheDocument();
     expect(screen.queryByText('admin.errors.loadFailed')).not.toBeInTheDocument();
   });

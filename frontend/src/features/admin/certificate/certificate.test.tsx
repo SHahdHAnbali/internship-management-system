@@ -690,7 +690,7 @@ describe('CertificateTemplatePage', () => {
 
     await user.click(button('admin.certificate.save'));
     await waitFor(() => expect(puts(fetchMock)).toHaveLength(1));
-    expect(await screen.findByText('admin.errors.generic')).toBeInTheDocument();
+    expect(await screen.findByText('errors.generic')).toBeInTheDocument();
     expect(screen.getByText('admin.certificate.unsaved')).toBeInTheDocument();
     expect(editable('Title (Arabic)')).toHaveTextContent('عنوان');
     expect(
@@ -903,7 +903,7 @@ describe('CertificateTemplatePage', () => {
 
     // A failed save keeps the staged image for a retry; the saved logo is untouched.
     await user.click(button('admin.certificate.save'));
-    expect(await screen.findByText('admin.errors.generic')).toBeInTheDocument();
+    expect(await screen.findByText('errors.generic')).toBeInTheDocument();
     expect(state.template.logo).toEqual({ contentType: 'image/jpeg' });
     expect(screen.getByText('admin.certificate.unsaved')).toBeInTheDocument();
     const logo = () => within(certificate()).getAllByRole('presentation')[0] as HTMLImageElement;

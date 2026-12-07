@@ -435,6 +435,21 @@ describe('HR ends a training (AD-63 Phase 1)', () => {
     expect(await within(dialog).findByText('hr.trainings.errors.dateInFuture')).toBeInTheDocument();
   });
 
+  it('any other failure is explained in the dialog with the shared message, never the server text', async () => {
+    api(active('2020-01-01', '2020-03-31'), () => [
+      403,
+      { status: 403, title: 'Forbidden', detail: 'internal policy text' },
+    ]);
+    renderPage(<TrainingsPage />);
+    const { user, dialog } = await openDialog();
+    await user.click(within(dialog).getByLabelText('hr.trainings.kind.completion'));
+    setDate(dialog, '2020-04-01');
+    await user.click(within(dialog).getByRole('button', { name: 'hr.trainings.review' }));
+    await user.click(within(dialog).getByRole('button', { name: 'hr.trainings.confirm' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('errors.forbidden');
+    expect(screen.queryByText('internal policy text')).not.toBeInTheDocument();
+  });
+
   it('shows the recorded reason of previous trainings (HR page), as plain text', async () => {
     mockFetch(() => [
       200,

@@ -4,6 +4,7 @@ import { Dialog } from '../../components/Dialog';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { openFileLink } from '../../lib/fileLinks';
 import { hrApi } from './hrApi';
 import type { ContactLogEntry, ContactMethod, HrApplication, HrMentor } from './models';
@@ -42,7 +43,7 @@ export function ApplicationDetailPage() {
       toast(
         error instanceof ApiError && error.status === 409
           ? 'training.errors.conflict'
-          : 'training.errors.generic',
+          : errorMessageKey(error),
       );
       await load();
     } finally {
@@ -223,7 +224,7 @@ function DirectAssignDialog({
   const [problems, setProblems] = useState<DirectAssignProblem[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const submitting = useRef(false);
   const date = (value: string) => new Date(value).toLocaleDateString(language);
   const has = (problem: DirectAssignProblem) => problems.includes(problem);
@@ -249,7 +250,7 @@ function DirectAssignDialog({
     if (!startDate || !endDate) found.push('date');
     else if (endDate < startDate) found.push('period');
     setProblems(found);
-    setFailed(false);
+    setFailed(null);
     if (found.length === 0) setReviewing(true);
   };
 
@@ -270,7 +271,7 @@ function DirectAssignDialog({
         return onDone('hr.directAssign.errors.notAccepted');
       if (code === 'direct_assignment.mentor_not_employee') setProblems(['mentorNotEmployee']);
       else if (code === 'assignment.invalid_period') setProblems(['period']);
-      else setFailed(true);
+      else setFailed(errorMessageKey(error));
       setReviewing(false);
     } finally {
       submitting.current = false;
@@ -405,7 +406,7 @@ function DirectAssignDialog({
           )}
           {failed && (
             <p role="alert" className="ims-error">
-              {t('training.errors.generic')}
+              {t(failed)}
             </p>
           )}
           <div className="flex justify-end gap-2">
@@ -463,8 +464,8 @@ function ContactLog({ applicationId }: { applicationId: string }) {
       setError(false);
       toast('hr.contactLog.saved');
       await load();
-    } catch {
-      toast('training.errors.generic');
+    } catch (error) {
+      toast(errorMessageKey(error));
     } finally {
       setSaving(false);
     }

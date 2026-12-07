@@ -1,16 +1,18 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { useAuth } from '../../auth/context';
 import { useI18n } from '../../i18n/context';
 import { PageHeader } from './AdminLayout';
 import { adminApi } from './adminApi';
+import { EditUserDialog } from './EditUserDialog';
 import { useAdminFeedback } from './feedback';
-import { STAFF_ROLES, type User, type UserRole } from './models';
+import type { User } from './models';
 import { useLoad } from './useLoad';
 
 /**
  * Admin: users and their roles (PDF §2, §4). Staff accounts are created as Employee on first Google sign-in;
- * the Admin grants higher roles here. An Admin cannot change their own role, and a change that would leave no Admin is
- * refused (owner decisions AUD-01, AUD-02, AUD-03). The API enforces both; this page only explains them.
+ * the Admin grants higher roles here, in a dialog that saves only on Save (EditUserDialog). An Admin cannot change their
+ * own role, and a change that would leave no Admin is refused (owner decisions AUD-01, AUD-02, AUD-03). The API
+ * enforces both; this page only explains them.
  */
 export function UsersPage() {
   const { t } = useI18n();
@@ -22,18 +24,13 @@ export function UsersPage() {
     setData,
     loading,
     failed,
-    reload,
   } = useLoad('users', adminApi.listUsers, feedback.error);
+  const [editing, setEditing] = useState<User | null>(null);
 
-  const changeRole = async (user: User, role: UserRole) => {
-    try {
-      const updated = await adminApi.changeUserRole(user.id, role);
-      setData((current) => current?.map((u) => (u.id === updated.id ? updated : u)) ?? null);
-      feedback.saved();
-    } catch (error) {
-      feedback.error(error);
-      await reload();
-    }
+  const saved = (updated: User) => {
+    setData((current) => current?.map((u) => (u.id === updated.id ? updated : u)) ?? null);
+    setEditing(null);
+    feedback.saved();
   };
 
   return (
@@ -54,6 +51,9 @@ export function UsersPage() {
                   <th scope="col">{t('admin.users.email')}</th>
                   <th scope="col">{t('admin.users.department')}</th>
                   <th scope="col">{t('admin.users.role')}</th>
+                  <th scope="col">
+                    <span className="sr-only">{t('admin.actions.edit')}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -66,21 +66,20 @@ export function UsersPage() {
                         {user.email}
                       </td>
                       <td className="text-muted!">{user.department}</td>
-                      <td>
-                        <select
-                          className="ims-input h-10 w-44 py-0 disabled:bg-surface-subtle disabled:text-muted"
-                          aria-label={`${t('admin.users.role')}: ${user.fullName}`}
+                      <td>{t(`roles.${user.role}`)}</td>
+                      <td className="text-end">
+                        <button
+                          type="button"
+                          className="ims-btn-text"
+                          aria-label={`${t('admin.actions.edit')}: ${user.fullName}`}
+                          aria-disabled={own}
                           aria-describedby={own ? ownRoleHint : undefined}
-                          disabled={own}
-                          value={user.role}
-                          onChange={(e) => void changeRole(user, e.target.value as UserRole)}
+                          onClick={() => {
+                            if (!own) setEditing(user);
+                          }}
                         >
-                          {STAFF_ROLES.map((role) => (
-                            <option key={role} value={role}>
-                              {t(`roles.${role}`)}
-                            </option>
-                          ))}
-                        </select>
+                          {t('admin.actions.edit')}
+                        </button>
                         {own && (
                           <p id={ownRoleHint} className="mt-1 text-small text-muted">
                             {t('admin.users.ownRole')}
@@ -94,6 +93,10 @@ export function UsersPage() {
             </table>
           </div>
         )
+      )}
+
+      {editing && (
+        <EditUserDialog user={editing} onSaved={saved} onClose={() => setEditing(null)} />
       )}
     </>
   );

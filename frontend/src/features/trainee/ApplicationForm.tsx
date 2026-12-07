@@ -1,6 +1,7 @@
 import { Fragment, useId, useRef, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import type { FieldOption, MyApplication, Profile } from './models';
 
 const PROFILE = ['fullName', 'phone', 'university', 'major', 'studyYear'] as const;
@@ -10,7 +11,7 @@ const EDITABLE_STATUSES: readonly MyApplication['status'][] = ['Submitted', 'Und
 
 /** Maps the API's answer to the message shown above the form. */
 function errorKey(error: unknown): string {
-  if (!(error instanceof ApiError)) return 'training.errors.generic';
+  if (!(error instanceof ApiError)) return errorMessageKey(error);
   if (error.status === 429) return 'training.errors.tooManyRequests';
   switch (error.code) {
     case 'application.cv_required':
@@ -26,7 +27,7 @@ function errorKey(error: unknown): string {
     case 'application.profile_locked':
       return 'trainee.edit.errors.profileLocked';
     default:
-      return error.status === 400 ? 'trainee.apply.errors.invalid' : 'training.errors.generic';
+      return error.status === 400 ? 'trainee.apply.errors.invalid' : errorMessageKey(error);
   }
 }
 

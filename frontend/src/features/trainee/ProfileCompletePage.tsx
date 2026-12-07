@@ -3,16 +3,17 @@ import { Link } from 'react-router';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { missingPersonalFields, type Profile } from './models';
 import { traineeApi } from './traineeApi';
 
 /** Maps the API's answer to the message shown above the form. */
 function errorKey(error: unknown): string {
-  if (!(error instanceof ApiError)) return 'training.errors.generic';
+  if (!(error instanceof ApiError)) return errorMessageKey(error);
   if (error.status === 429) return 'training.errors.tooManyRequests';
   if (error.code === 'profile.field_already_set') return 'trainee.complete.errors.alreadySet';
   if (error.code === 'profile.not_recorded') return 'trainee.complete.errors.notRecorded';
-  return error.status === 400 ? 'trainee.complete.errors.invalid' : 'training.errors.generic';
+  return error.status === 400 ? 'trainee.complete.errors.invalid' : errorMessageKey(error);
 }
 
 /**

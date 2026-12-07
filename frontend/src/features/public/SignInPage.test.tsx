@@ -96,6 +96,9 @@ describe('SignInPage', () => {
     [400, { code: 'auth.invalid_code' }, 'auth.errors.invalidCode'],
     [429, null, 'auth.errors.tooManyRequests'],
     [503, { code: 'email.not_configured' }, 'auth.errors.unavailable'],
+    [0, { code: 'network_error' }, 'errors.network'],
+    [403, null, 'errors.forbidden'],
+    [500, { detail: 'stack trace' }, 'errors.generic'],
   ])('maps HTTP %i to a clear message', (status, body, key) => {
     expect(signInErrorKey(new ApiError(status, body))).toBe(key);
   });

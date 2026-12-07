@@ -36,7 +36,7 @@
       "unauthorized": "Please sign in",
       "forbidden": "This page is for Admins only",
       "notFound": "The record was not found",
-      "conflict": "A record with the same name already exists",
+      "conflict": "This record was changed in the meantime, or it conflicts with an existing one (for example the same name). Refresh the page and check it.",
       "generic": "Something went wrong, please try again",
       "loadFailed": "Could not load the data"
     },
@@ -71,7 +71,15 @@
       "role": "Role",
       "empty": "No users yet",
       "ownRole": "You can't change your own role. Another Admin can change it.",
-      "lastAdmin": "This change was not made because it would leave the system with no Admin."
+      "lastAdmin": "This change was not made because it would leave the system with no Admin.",
+      "editTitle": "Edit user: {{name}}",
+      "currentRole": "Current role",
+      "newRole": "New role",
+      "unchanged": "Choose a different role to save a change.",
+      "confirmAdminTitle": "Grant Admin access?",
+      "confirmAdminText": "{{name}} will get full access to the Admin pages: users and their roles (including other Admins), fields, evaluation criteria, settings, the certificate template, reports and the audit log. Grant Admin only to someone who needs it.",
+      "confirmAdmin": "Grant Admin",
+      "back": "Back"
     },
     "acceptedTrainees": {
       "title": "Accepted trainees",
@@ -1334,5 +1342,18 @@
       "title": "Verification could not be completed",
       "description": "The certificate could not be checked right now. Please try again."
     }
+  },
+  "errors": {
+    "network": "Could not reach IMS. Check your internet connection, then try again.",
+    "unavailable": "IMS is temporarily unavailable. Please try again in a few minutes.",
+    "invalid": "Some of the information entered is not valid. Please check it and try again.",
+    "unauthorized": "Your session has ended. Please sign in again.",
+    "forbidden": "You do not have permission to do this.",
+    "notFound": "This item was not found. It may have been removed or changed; refresh the page.",
+    "conflict": "This information was changed in the meantime. Refresh the page and try again.",
+    "tooLarge": "The file is too large.",
+    "unsupportedFile": "This file type is not supported.",
+    "tooManyRequests": "Too many attempts. Please wait a moment, then try again.",
+    "generic": "Something went wrong. Please try again; if it keeps happening, contact the IMS administrator."
   }
 }

@@ -4,6 +4,7 @@ import { Dialog } from '../../components/Dialog';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
+import { errorMessageKey } from '../../lib/errorMessage';
 import { hrApi } from './hrApi';
 import type {
   AssignmentStatus,
@@ -383,7 +384,7 @@ function EndTrainingDialog({
   const [problems, setProblems] = useState<Problem[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const submitting = useRef(false);
 
   const status = kind && endDate ? outcome(kind, endDate, a.endDate) : null;
@@ -401,7 +402,7 @@ function EndTrainingDialog({
     else if (endDate > today) found.push('dateInFuture');
     if (needsReason && reason.trim() === '') found.push('reason');
     setProblems(found);
-    setFailed(false);
+    setFailed(null);
     if (found.length === 0) setReviewing(true);
   };
 
@@ -418,7 +419,7 @@ function EndTrainingDialog({
         return onConflict(conflictMessage(error));
       const problem = error instanceof ApiError ? SERVER_PROBLEMS[error.code ?? ''] : undefined;
       if (problem) setProblems([problem]);
-      else setFailed(true);
+      else setFailed(errorMessageKey(error));
       setReviewing(false);
     } finally {
       submitting.current = false;
@@ -569,7 +570,7 @@ function EndTrainingDialog({
 
           {failed && (
             <p role="alert" className="ims-error">
-              {t('training.errors.generic')}
+              {t(failed)}
             </p>
           )}
 
@@ -620,7 +621,7 @@ function ExtendTrainingDialog({
   const [problems, setProblems] = useState<ExtensionProblem[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const submitting = useRef(false);
   const date = (value: string) => new Date(value).toLocaleDateString(language);
   const has = (problem: ExtensionProblem) => problems.includes(problem);
@@ -633,7 +634,7 @@ function ExtendTrainingDialog({
     else if (endDate <= a.endDate) found.push('notLater');
     if (reason.trim() === '') found.push('reason');
     setProblems(found);
-    setFailed(false);
+    setFailed(null);
     if (found.length === 0) setReviewing(true);
   };
 
@@ -649,7 +650,7 @@ function ExtendTrainingDialog({
         return onConflict(conflictMessage(error));
       if (error instanceof ApiError && error.code === 'assignment.extension_not_later')
         setProblems(['notLater']);
-      else setFailed(true);
+      else setFailed(errorMessageKey(error));
       setReviewing(false);
     } finally {
       submitting.current = false;
@@ -745,7 +746,7 @@ function ExtendTrainingDialog({
           </div>
           {failed && (
             <p role="alert" className="ims-error">
-              {t('training.errors.generic')}
+              {t(failed)}
             </p>
           )}
           <div className="flex justify-end gap-2">
@@ -818,7 +819,7 @@ function TransferTrainingDialog({
   const [problems, setProblems] = useState<TransferProblem[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const submitting = useRef(false);
   const date = (value: string) => new Date(value).toLocaleDateString(language);
   const has = (problem: TransferProblem) => problems.includes(problem);
@@ -857,7 +858,7 @@ function TransferTrainingDialog({
     else if (transferDate > a.endDate) found.push('afterEnd');
     if (reason.trim() === '') found.push('reason');
     setProblems(found);
-    setFailed(false);
+    setFailed(null);
     if (found.length === 0) setReviewing(true);
   };
 
@@ -880,7 +881,7 @@ function TransferTrainingDialog({
       const problem =
         error instanceof ApiError && error.code ? TRANSFER_PROBLEMS[error.code] : undefined;
       if (problem) setProblems([problem]);
-      else setFailed(true);
+      else setFailed(errorMessageKey(error));
       setReviewing(false);
     } finally {
       submitting.current = false;
@@ -1044,7 +1045,7 @@ function TransferTrainingDialog({
           </div>
           {failed && (
             <p role="alert" className="ims-error">
-              {t('training.errors.generic')}
+              {t(failed)}
             </p>
           )}
           <div className="flex justify-end gap-2">
@@ -1081,7 +1082,7 @@ function CancelTransferDialog({
   const [reason, setReason] = useState('');
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const submitting = useRef(false);
   const date = (value: string) => new Date(value).toLocaleDateString(language);
 
@@ -1094,7 +1095,7 @@ function CancelTransferDialog({
     if (!decision || submitting.current) return; // one submission at a time
     submitting.current = true;
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     try {
       await hrApi.cancelTransfer(decision.id, reason.trim());
       onDone('hr.trainings.transferCancelled');
@@ -1104,7 +1105,7 @@ function CancelTransferDialog({
       if (error instanceof ApiError && error.code === 'transfer_decision.invalid_status')
         return onDone('hr.trainings.errors.transferNotPending');
       if (error instanceof ApiError && error.status === 409) return onDone(conflictMessage(error));
-      setFailed(true);
+      setFailed(errorMessageKey(error));
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -1149,7 +1150,7 @@ function CancelTransferDialog({
         <p className="text-small text-muted">{t('hr.trainings.cancelTransferNote')}</p>
         {failed && (
           <p role="alert" className="ims-error">
-            {t('training.errors.generic')}
+            {t(failed)}
           </p>
         )}
         <div className="flex justify-end gap-2">
