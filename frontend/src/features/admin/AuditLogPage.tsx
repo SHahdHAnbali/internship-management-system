@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { ResultCount } from '../../components/TableStates';
 import { useI18n } from '../../i18n/context';
 import { PageHeader } from './AdminLayout';
 import { adminApi } from './adminApi';
@@ -259,8 +260,11 @@ export function AuditLogPage() {
         <p className="ims-state">{t('admin.auditLog.empty')}</p>
       ) : (
         <>
+          {/* Only what is loaded is counted: the total of the log is not known here (cursor pages). */}
+          <ResultCount>{t('table.shownCount', { count: shown.entries.length })}</ResultCount>
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('admin.auditLog.title')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('admin.auditLog.time')}</th>
@@ -298,6 +302,11 @@ export function AuditLogPage() {
               </tbody>
             </table>
           </div>
+          {loadingMore && (
+            <p role="status" className="mt-4 text-center text-small text-muted">
+              {t('table.loadingMore')}
+            </p>
+          )}
           {moreFailed && (
             <p role="alert" className="ims-error mt-4">
               {t('admin.auditLog.loadFailed')}

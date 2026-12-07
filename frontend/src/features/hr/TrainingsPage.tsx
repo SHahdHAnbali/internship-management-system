@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
 import { Link } from 'react-router';
 import { Dialog } from '../../components/Dialog';
+import {
+  LoadFailedState,
+  LoadingState,
+  NoResults,
+  ResultCount,
+} from '../../components/TableStates';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
 import { errorMessageKey } from '../../lib/errorMessage';
+import { matchesSearch, searchKey } from '../../lib/textSearch';
+import { useFocusFallback } from '../../lib/useFocusFallback';
 import { hrApi } from './hrApi';
 import type {
   AssignmentStatus,
@@ -24,9 +32,14 @@ import type {
  * training to another mentor (AD-65), with a reason: today (at once) or from a later date (scheduled; the current mentor
  * stays responsible until then), and may cancel a scheduled transfer with a reason. Both assignments of an executed
  * transfer stay listed with the link between them, and every transfer decision is kept. Reopening is not built.
+ *
+ * One search (trainee, mentor, field) and a field filter apply to both tables, in the browser (the API returns every
+ * training); each table keeps the server's order and shows its own count. After an action the list is reloaded; if the
+ * focused row left the current trainings, the focus moves to their count.
  */
 export function TrainingsPage() {
   const { t } = useI18n();
+  const id = useId();
   const toast = useToast();
   const [assignments, setAssignments] = useState<HrAssignment[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -36,29 +49,99 @@ export function TrainingsPage() {
   const [transferring, setTransferring] = useState<HrAssignment | null>(null);
   const [cancellingTransfer, setCancellingTransfer] = useState<HrAssignment | null>(null);
   const [showingTransfers, setShowingTransfers] = useState<HrAssignment | null>(null);
+  const [query, setQuery] = useState('');
+  const [field, setField] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const currentCount = useRef<HTMLParagraphElement>(null);
 
-  const load = useCallback(
+  const reload = useCallback(
     () => hrApi.assignments().then(setAssignments, () => setFailed(true)),
     [],
   );
   useEffect(() => {
-    void load();
-  }, [load]);
+    void reload();
+  }, [reload]);
+  const armFocus = useFocusFallback(assignments, () => currentCount.current);
+  /** Reloads after an action: the acted-on row may leave the current trainings (focus then goes to their count). */
+  const load = () => {
+    armFocus();
+    return reload();
+  };
 
-  if (failed) return <p className="ims-state">{t('training.errors.loadFailed')}</p>;
-  if (!assignments) return null;
+  if (failed)
+    return (
+      <LoadFailedState
+        message={t('training.errors.loadFailed')}
+        onRetry={() => {
+          setFailed(false);
+          void reload();
+        }}
+      />
+    );
+  if (!assignments) return <LoadingState />;
 
+  const key = searchKey(query);
+  const matches = (a: HrAssignment) =>
+    (!field || a.fieldName === field) &&
+    matchesSearch(key, [a.trainee.fullName, a.employee.fullName, a.fieldName]);
+  const fields = [...new Set(assignments.map((a) => a.fieldName))].sort((x, y) =>
+    x.localeCompare(y),
+  );
   const current = assignments.filter((a) => a.status === 'Active');
   const previous = assignments.filter((a) => a.status !== 'Active');
+  const clear = () => {
+    setQuery('');
+    setField('');
+    search.current?.focus();
+  };
 
   return (
     <>
       <h1 className="ims-page-title mb-8">{t('hr.trainings.title')}</h1>
+      {assignments.length > 0 && (
+        <div className="mb-6 flex flex-wrap items-end gap-4">
+          <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1.5">
+            <label className="ims-label" htmlFor={`${id}-search`}>
+              {t('hr.trainings.search')}
+            </label>
+            <input
+              ref={search}
+              id={`${id}-search`}
+              type="search"
+              className="ims-input"
+              autoComplete="off"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="flex w-full flex-col gap-1.5 sm:w-56">
+            <label className="ims-label" htmlFor={`${id}-field`}>
+              {t('training.fields.field')}
+            </label>
+            <select
+              id={`${id}-field`}
+              className="ims-input"
+              value={field}
+              onChange={(e) => setField(e.target.value)}
+            >
+              <option value="">{t('table.allFields')}</option>
+              {fields.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
       <TrainingTable
         id="current-trainings"
         title={t('hr.trainings.current')}
         empty={t('hr.trainings.noCurrent')}
-        rows={current}
+        rows={current.filter(matches)}
+        total={current.length}
+        countRef={currentCount}
+        onClear={clear}
         onEnd={setEnding}
         onExtend={setExtending}
         onTransfer={setTransferring}
@@ -70,7 +153,9 @@ export function TrainingsPage() {
         id="previous-trainings"
         title={t('hr.trainings.previous')}
         empty={t('hr.trainings.noPrevious')}
-        rows={previous}
+        rows={previous.filter(matches)}
+        total={previous.length}
+        onClear={clear}
         showReason
         onHistory={setShowingHistory}
         onTransfers={setShowingTransfers}
@@ -155,6 +240,9 @@ function TrainingTable({
   title,
   empty,
   rows,
+  total,
+  countRef,
+  onClear,
   onEnd,
   onExtend,
   onTransfer,
@@ -166,7 +254,12 @@ function TrainingTable({
   id: string;
   title: string;
   empty: string;
+  /** The rows that match the search and filter. */
   rows: HrAssignment[];
+  /** How many rows this table has before searching and filtering. */
+  total: number;
+  countRef?: Ref<HTMLParagraphElement>;
+  onClear: () => void;
   onEnd?: (assignment: HrAssignment) => void;
   onExtend?: (assignment: HrAssignment) => void;
   onTransfer?: (assignment: HrAssignment) => void;
@@ -191,145 +284,159 @@ function TrainingTable({
       <h2 id={id} className="mb-4 text-h3 font-semibold text-heading">
         {title}
       </h2>
-      {rows.length === 0 ? (
+      {total === 0 ? (
         <p className="ims-state">{empty}</p>
       ) : (
-        <div className="ims-table-card">
-          <table className="ims-table">
-            <thead>
-              <tr>
-                <th scope="col">{t('hr.trainings.trainee')}</th>
-                <th scope="col">{t('hr.trainings.mentor')}</th>
-                <th scope="col">{t('training.fields.field')}</th>
-                <th scope="col">{t('hr.mentorRequests.startDate')}</th>
-                <th scope="col">{t('hr.mentorRequests.endDate')}</th>
-                <th scope="col">{t('hr.trainings.status')}</th>
-                {showReason && <th scope="col">{t('hr.trainings.reason')}</th>}
-                {showActions && <th scope="col">{t('hr.trainings.actions')}</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((a) => (
-                <tr key={a.id}>
-                  <td>
-                    <Link
-                      to={`/hr/reports/trainee-history?trainee=${a.trainee.id}`}
-                      className="font-semibold"
-                    >
-                      {traineeName(a)}
-                    </Link>
-                  </td>
-                  <td>
-                    {a.employee.fullName}
-                    {a.transferredFrom && (
-                      <span className="block text-small text-muted">
-                        {t('hr.trainings.transferredFrom', {
-                          name: a.transferredFrom.employeeName,
-                        })}
-                      </span>
-                    )}
-                    {a.transferredTo && (
-                      <span className="block text-small text-muted">
-                        {t('hr.trainings.transferredTo', { name: a.transferredTo.employeeName })}
-                      </span>
-                    )}
-                    {pending(a) && (
-                      <span className="ims-badge mt-1">
-                        {t('hr.trainings.scheduledTransfer', {
-                          name: pending(a)!.incomingEmployeeName,
-                          date: date(pending(a)!.effectiveDate),
-                        })}
-                      </span>
-                    )}
-                  </td>
-                  <td>{a.fieldName}</td>
-                  <td>{date(a.startDate)}</td>
-                  <td>{date(a.endDate)}</td>
-                  <td>
-                    <span className="ims-badge">{t(`training.assignmentStatus.${a.status}`)}</span>
-                  </td>
-                  {showReason && (
-                    <td dir="auto" className="whitespace-pre-line break-words">
-                      {a.endReason ?? '—'}
-                    </td>
-                  )}
-                  {showActions && (
-                    <td>
-                      <div className="flex flex-wrap gap-2">
-                        {onExtend && (
-                          <button
-                            type="button"
-                            className="ims-btn-outline"
-                            aria-label={t('hr.trainings.extendFor', { name: traineeName(a) })}
-                            onClick={() => onExtend(a)}
-                          >
-                            {t('hr.trainings.extend')}
-                          </button>
-                        )}
-                        {onTransfer && a.canTransfer && (
-                          <button
-                            type="button"
-                            className="ims-btn-outline"
-                            aria-label={t('hr.trainings.transferFor', { name: traineeName(a) })}
-                            onClick={() => onTransfer(a)}
-                          >
-                            {t('hr.trainings.transfer')}
-                          </button>
-                        )}
-                        {onCancelTransfer && a.canCancelTransfer && (
-                          <button
-                            type="button"
-                            className="ims-btn-outline"
-                            aria-label={t('hr.trainings.cancelTransferFor', {
-                              name: traineeName(a),
+        <>
+          <ResultCount ref={countRef}>
+            {t('table.count', { shown: rows.length, total })}
+          </ResultCount>
+          {rows.length === 0 ? (
+            <NoResults onClear={onClear} />
+          ) : (
+            <div className="ims-table-card">
+              <table className="ims-table">
+                <caption className="sr-only">{title}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{t('hr.trainings.trainee')}</th>
+                    <th scope="col">{t('hr.trainings.mentor')}</th>
+                    <th scope="col">{t('training.fields.field')}</th>
+                    <th scope="col">{t('hr.mentorRequests.startDate')}</th>
+                    <th scope="col">{t('hr.mentorRequests.endDate')}</th>
+                    <th scope="col">{t('hr.trainings.status')}</th>
+                    {showReason && <th scope="col">{t('hr.trainings.reason')}</th>}
+                    {showActions && <th scope="col">{t('hr.trainings.actions')}</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((a) => (
+                    <tr key={a.id}>
+                      <td>
+                        <Link
+                          to={`/hr/reports/trainee-history?trainee=${a.trainee.id}`}
+                          className="font-semibold"
+                        >
+                          {traineeName(a)}
+                        </Link>
+                      </td>
+                      <td>
+                        {a.employee.fullName}
+                        {a.transferredFrom && (
+                          <span className="block text-small text-muted">
+                            {t('hr.trainings.transferredFrom', {
+                              name: a.transferredFrom.employeeName,
                             })}
-                            onClick={() => onCancelTransfer(a)}
-                          >
-                            {t('hr.trainings.cancelTransfer')}
-                          </button>
+                          </span>
                         )}
-                        {onEnd && (
-                          <button
-                            type="button"
-                            className="ims-btn-outline"
-                            aria-label={t('hr.trainings.endFor', { name: traineeName(a) })}
-                            onClick={() => onEnd(a)}
-                          >
-                            {t('hr.trainings.end')}
-                          </button>
-                        )}
-                        {onHistory && hasHistory(a) && (
-                          <button
-                            type="button"
-                            className="ims-btn-text"
-                            aria-label={t('hr.trainings.historyFor', { name: traineeName(a) })}
-                            onClick={() => onHistory(a)}
-                          >
-                            {t('hr.trainings.history', { count: a.extensions?.length ?? 0 })}
-                          </button>
-                        )}
-                        {onTransfers && hasTransfers(a) && (
-                          <button
-                            type="button"
-                            className="ims-btn-text"
-                            aria-label={t('hr.trainings.transferDecisionsFor', {
-                              name: traineeName(a),
+                        {a.transferredTo && (
+                          <span className="block text-small text-muted">
+                            {t('hr.trainings.transferredTo', {
+                              name: a.transferredTo.employeeName,
                             })}
-                            onClick={() => onTransfers(a)}
-                          >
-                            {t('hr.trainings.transferDecisions', {
-                              count: a.transferDecisions?.length ?? 0,
-                            })}
-                          </button>
+                          </span>
                         )}
-                      </div>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        {pending(a) && (
+                          <span className="ims-badge mt-1">
+                            {t('hr.trainings.scheduledTransfer', {
+                              name: pending(a)!.incomingEmployeeName,
+                              date: date(pending(a)!.effectiveDate),
+                            })}
+                          </span>
+                        )}
+                      </td>
+                      <td>{a.fieldName}</td>
+                      <td>{date(a.startDate)}</td>
+                      <td>{date(a.endDate)}</td>
+                      <td>
+                        <span className="ims-badge">
+                          {t(`training.assignmentStatus.${a.status}`)}
+                        </span>
+                      </td>
+                      {showReason && (
+                        <td dir="auto" className="whitespace-pre-line break-words">
+                          {a.endReason ?? '—'}
+                        </td>
+                      )}
+                      {showActions && (
+                        <td>
+                          <div className="flex flex-wrap gap-2">
+                            {onExtend && (
+                              <button
+                                type="button"
+                                className="ims-btn-outline"
+                                aria-label={t('hr.trainings.extendFor', { name: traineeName(a) })}
+                                onClick={() => onExtend(a)}
+                              >
+                                {t('hr.trainings.extend')}
+                              </button>
+                            )}
+                            {onTransfer && a.canTransfer && (
+                              <button
+                                type="button"
+                                className="ims-btn-outline"
+                                aria-label={t('hr.trainings.transferFor', { name: traineeName(a) })}
+                                onClick={() => onTransfer(a)}
+                              >
+                                {t('hr.trainings.transfer')}
+                              </button>
+                            )}
+                            {onCancelTransfer && a.canCancelTransfer && (
+                              <button
+                                type="button"
+                                className="ims-btn-outline"
+                                aria-label={t('hr.trainings.cancelTransferFor', {
+                                  name: traineeName(a),
+                                })}
+                                onClick={() => onCancelTransfer(a)}
+                              >
+                                {t('hr.trainings.cancelTransfer')}
+                              </button>
+                            )}
+                            {onEnd && (
+                              <button
+                                type="button"
+                                className="ims-btn-outline"
+                                aria-label={t('hr.trainings.endFor', { name: traineeName(a) })}
+                                onClick={() => onEnd(a)}
+                              >
+                                {t('hr.trainings.end')}
+                              </button>
+                            )}
+                            {onHistory && hasHistory(a) && (
+                              <button
+                                type="button"
+                                className="ims-btn-text"
+                                aria-label={t('hr.trainings.historyFor', { name: traineeName(a) })}
+                                onClick={() => onHistory(a)}
+                              >
+                                {t('hr.trainings.history', { count: a.extensions?.length ?? 0 })}
+                              </button>
+                            )}
+                            {onTransfers && hasTransfers(a) && (
+                              <button
+                                type="button"
+                                className="ims-btn-text"
+                                aria-label={t('hr.trainings.transferDecisionsFor', {
+                                  name: traineeName(a),
+                                })}
+                                onClick={() => onTransfers(a)}
+                              >
+                                {t('hr.trainings.transferDecisions', {
+                                  count: a.transferDecisions?.length ?? 0,
+                                })}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

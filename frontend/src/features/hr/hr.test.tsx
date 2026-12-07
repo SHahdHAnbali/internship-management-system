@@ -775,6 +775,23 @@ describe('HR report: trainee history (PDF §6, read-only)', () => {
     );
   });
 
+  it('names both tables for screen readers (captions)', async () => {
+    api();
+    report();
+    await userEvent
+      .setup()
+      .selectOptions(
+        await screen.findByLabelText('hr.reports.traineeHistory.trainee'),
+        'Lina Haddad',
+      );
+    expect(
+      await screen.findByRole('table', { name: 'hr.reports.traineeHistory.trainings' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('table', { name: 'hr.reports.traineeHistory.contactNotes' }),
+    ).toBeInTheDocument();
+  });
+
   it('shows all trainings of the selected trainee and their contact notes, nothing else', async () => {
     const fetchMock = api();
     const { router } = report();

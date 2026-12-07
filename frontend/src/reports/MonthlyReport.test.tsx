@@ -77,6 +77,12 @@ function open(
 }
 
 describe('MonthlyReport', () => {
+  it('names its table for screen readers (caption)', async () => {
+    api();
+    open();
+    expect(await screen.findByRole('table', { name: 'reports.monthly.title' })).toBeInTheDocument();
+  });
+
   it('shows the month’s trainings read-only with exactly the documented columns', async () => {
     const fetchMock = api();
     open();

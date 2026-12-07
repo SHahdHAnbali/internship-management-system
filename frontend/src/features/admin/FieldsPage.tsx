@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Switch } from '../../components/Switch';
+import { LoadFailedState, LoadingState } from '../../components/TableStates';
 import { useI18n } from '../../i18n/context';
 import { PageHeader } from './AdminLayout';
 import { adminApi } from './adminApi';
@@ -50,13 +51,16 @@ export function FieldsPage() {
       </PageHeader>
 
       {failed ? (
-        <p className="ims-state">{t('admin.errors.loadFailed')}</p>
-      ) : !loading && fields?.length === 0 ? (
+        <LoadFailedState message={t('admin.errors.loadFailed')} onRetry={() => void reload()} />
+      ) : loading && !fields ? (
+        <LoadingState />
+      ) : !fields || fields.length === 0 ? (
         <p className="ims-state">{t('admin.fields.empty')}</p>
       ) : (
         fields && (
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('admin.fields.title')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('admin.fields.name')}</th>
@@ -71,7 +75,9 @@ export function FieldsPage() {
                 {fields.map((field) => (
                   <tr key={field.id}>
                     <td>{field.name}</td>
-                    <td className="text-muted!">{field.description}</td>
+                    <td className="text-muted!">
+                      {field.description?.trim() || t('table.notRecorded')}
+                    </td>
                     <td>
                       <Switch
                         checked={field.isActive}
@@ -91,6 +97,7 @@ export function FieldsPage() {
                       <button
                         type="button"
                         className="ims-btn-text"
+                        aria-label={t('admin.fields.editFor', { name: field.name })}
                         onClick={() => setEditing(field)}
                       >
                         {t('admin.actions.edit')}

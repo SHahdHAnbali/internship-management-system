@@ -51,7 +51,8 @@
       "name": "Name",
       "description": "Description",
       "active": "Active",
-      "empty": "No fields yet"
+      "empty": "No fields yet",
+      "editFor": "Edit the field {{name}}"
     },
     "criteria": {
       "title": "Evaluation criteria",
@@ -61,7 +62,8 @@
       "nameEn": "English name",
       "active": "Active",
       "order": "Order",
-      "empty": "No criteria yet"
+      "empty": "No criteria yet",
+      "editFor": "Edit the criterion {{name}}"
     },
     "users": {
       "title": "Users and roles",
@@ -119,7 +121,9 @@
       "errors": {
         "chooseHr": "Choose the new responsible HR.",
         "notHr": "The chosen user no longer holds the HR role. Choose another HR user."
-      }
+      },
+      "search": "Search by name, university or major",
+      "notHrOnly": "Only those whose responsible person is no longer HR"
     },
     "settings": {
       "title": "Notification settings",
@@ -779,7 +783,9 @@
       "empty": "No available trainees match.",
       "actions": "Actions",
       "viewCv": "View CV",
-      "wantToTrain": "I Want to Train"
+      "wantToTrain": "I Want to Train",
+      "wantToTrainFor": "I want to train {{name}}",
+      "noMatch": "No available trainee matches these filters."
     },
     "request": {
       "title": "Request to train {{name}}",
@@ -842,7 +848,9 @@
       "accept": "Accept",
       "saved": "Saved.",
       "rejectTitle": "Reject the application",
-      "reasonRequired": "Write the reason."
+      "reasonRequired": "Write the reason.",
+      "search": "Search by name, email, university or field",
+      "emptyStatus": "No applications with the status “{{status}}”."
     },
     "mentorRequests": {
       "title": "Mentor requests",
@@ -967,7 +975,8 @@
         "training_ended": "the training ended before the transfer date",
         "mentor_not_employee": "the new mentor no longer held the Employee role",
         "dates_invalid": "the transfer dates were no longer valid"
-      }
+      },
+      "search": "Search by trainee, mentor or field"
     },
     "reports": {
       "title": "Reports",
@@ -1091,7 +1100,11 @@
       "removeCorrection": "Remove correction and use official value",
       "removeCorrectionFor": "Remove the correction of {{field}} and use the official value",
       "removeCorrectionConfirm": "Remove the correction of {{field}}? When the certificate is reactivated, it will use the official value from the IMS records again. The other corrections stay.",
-      "removeCorrectionConfirmAction": "Remove correction"
+      "removeCorrectionConfirmAction": "Remove correction",
+      "search": "Search by trainee name",
+      "revokeFor": "Revoke the certificate of {{name}}",
+      "correctFor": "Correct the certificate of {{name}}",
+      "reactivateFor": "Reactivate the certificate of {{name}}"
     },
     "signature": {
       "title": "My signature",
@@ -1321,7 +1334,8 @@
       "uncertain": "The correction could not be confirmed. Load the latest version to check it before trying again.",
       "cancelEdit": "Back to the evaluation",
       "leaveText": "Your correction has not been saved and will be lost if you leave this page."
-    }
+    },
+    "search": "Search by trainee name"
   },
   "certificateVerification": {
     "title": "Certificate verification",
@@ -1384,5 +1398,16 @@
     "department": "Department",
     "notSet": "Not set",
     "retry": "Try again"
+  },
+  "table": {
+    "retry": "Try again",
+    "clearFilters": "Clear filters",
+    "count": "Showing {{shown}} of {{total}}",
+    "shownCount": "Showing {{count}}",
+    "noResults": "Nothing matches the search or the chosen filters. Try another word or clear the filters.",
+    "allFields": "All fields",
+    "allStatuses": "All statuses",
+    "loadingMore": "Loading more",
+    "notRecorded": "Not recorded"
   }
 }

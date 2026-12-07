@@ -171,6 +171,7 @@ export function MentorProfileReport({ scope, backTo }: { scope: 'all' | 'own'; b
       ) : (
         <div className="ims-table-card">
           <table className="ims-table">
+            <caption className="sr-only">{t('reports.mentorProfile.title')}</caption>
             <thead>
               <tr>
                 <th scope="col">{t('reports.mentorProfile.employee')}</th>

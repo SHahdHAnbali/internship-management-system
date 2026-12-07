@@ -97,8 +97,10 @@
   }
 
   /* A bordered card holding a full-width table; scrolls horizontally on small screens. */
+  /* `relative`: visually hidden texts in a table (its caption, an action column's header) stay inside the scrolling
+     card, so on a narrow screen only the table scrolls, never the page. */
   .ims-table-card {
-    @apply overflow-x-auto rounded-card border border-border bg-surface shadow-card;
+    @apply relative overflow-x-auto rounded-card border border-border bg-surface shadow-card;
   }
   .ims-table {
     @apply w-full border-collapse text-start text-body;

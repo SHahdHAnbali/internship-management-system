@@ -43,14 +43,18 @@ describe('HR certificate management', () => {
     open();
     const row = (await screen.findByText('Sara Ahmad (synthetic)')).closest('tr')!;
     expect(within(row).getByText('Valid')).toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: 'Revoke' })).toBeInTheDocument();
+    expect(
+      within(row).getByRole('button', { name: /^Revoke the certificate of/ }),
+    ).toBeInTheDocument();
     const other = screen.getByText('Omar Ali (synthetic)').closest('tr')!;
     expect(within(other).getByText('Invalid')).toBeInTheDocument();
-    expect(within(other).getByRole('button', { name: 'Correct' })).not.toHaveAttribute(
-      'aria-disabled',
-    );
+    expect(
+      within(other).getByRole('button', { name: /^Correct the certificate of/ }),
+    ).not.toHaveAttribute('aria-disabled');
     // Reactivation is shown, but clearly unavailable, with the reason linked to the button.
-    const reactivate = within(other).getByRole('button', { name: 'Reactivate' });
+    const reactivate = within(other).getByRole('button', {
+      name: /^Reactivate the certificate of/,
+    });
     expect(reactivate).toHaveAttribute('aria-disabled', 'true');
     expect(reactivate).toHaveAccessibleDescription('Reactivation is not available yet.');
     expect(screen.queryByRole('link')).toBeNull();
@@ -71,7 +75,7 @@ describe('HR certificate management', () => {
     });
     open();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await user.click(await screen.findByRole('button', { name: /^Revoke the certificate of/ }));
     const dialog = screen.getByRole('dialog', { name: 'Revoke certificate' });
     await user.click(within(dialog).getByRole('button', { name: 'Revoke' }));
     const reason = within(dialog).getByLabelText('Reason for revocation');
@@ -86,7 +90,9 @@ describe('HR certificate management', () => {
       ]),
     );
     expect(await screen.findByText('The certificate was revoked.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('Invalid')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(within(screen.getByRole('table')).getByText('Invalid')).toBeInTheDocument(),
+    );
     expect(fetchMock).toHaveBeenCalledWith('/api/hr/certificates', expect.anything());
   });
 
@@ -104,9 +110,9 @@ describe('HR certificate management', () => {
     });
     open();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Reactivate' }));
+    await user.click(await screen.findByRole('button', { name: /^Reactivate the certificate of/ }));
     expect(posted).toEqual([]);
-    await user.click(screen.getByRole('button', { name: 'Correct' }));
+    await user.click(screen.getByRole('button', { name: /^Correct the certificate of/ }));
     const dialog = screen.getByRole('dialog', { name: 'Correct certificate' });
     expect(
       within(dialog).getByText(/never the training, the profile or the evaluation records/),
@@ -156,7 +162,7 @@ describe('HR certificate management', () => {
       await screen.findByText('Corrected on the certificate: University, Training end date'),
     ).toBeInTheDocument();
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Correct' }));
+    await user.click(screen.getByRole('button', { name: /^Correct the certificate of/ }));
     await user.click(screen.getByRole('button', { name: 'Save correction' }));
     await waitFor(() => expect(posted).toEqual([['/api/hr/certificates/c2/correction', null]]));
     expect(await screen.findByText('The correction was requested.')).toBeInTheDocument();
@@ -173,7 +179,7 @@ describe('HR certificate management', () => {
     });
     open();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Correct' }));
+    await user.click(await screen.findByRole('button', { name: /^Correct the certificate of/ }));
     const dialog = screen.getByRole('dialog', { name: 'Correct certificate' });
     // The action is offered only beside the corrected values.
     expect(
@@ -215,7 +221,7 @@ describe('HR certificate management', () => {
     mockFetch(() => [200, [{ ...invalid, correctedFields: ['traineeName'] }]]);
     open(ar);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'تصحيح' }));
+    await user.click(await screen.findByRole('button', { name: /^تصحيح شهادة/ }));
     expect(screen.getByText('إلغاء التصحيح والرجوع للقيمة الرسمية')).toBeInTheDocument();
     await user.click(
       screen.getByRole('button', { name: 'إلغاء تصحيح اسم المتدرب والرجوع للقيمة الرسمية' }),

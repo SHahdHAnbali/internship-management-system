@@ -243,6 +243,7 @@ export function MonthlyReport({ area, backTo }: { area: ReportArea; backTo: stri
         ) : (
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('reports.monthly.title')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('reports.monthly.trainee')}</th>

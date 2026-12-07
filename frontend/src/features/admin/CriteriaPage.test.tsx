@@ -113,7 +113,7 @@ describe('CriteriaPage (AD-66: Arabic and English names, order, active flag; no 
     renderPage(<CriteriaPage />);
     const user = userEvent.setup();
     const rows = await screen.findAllByRole('row');
-    await user.click(within(rows[2]).getByRole('button', { name: 'admin.actions.edit' }));
+    await user.click(within(rows[2]).getByRole('button', { name: 'admin.criteria.editFor' }));
 
     const english = screen.getByLabelText(/admin.criteria.nameEn/);
     await user.clear(english);
@@ -144,7 +144,7 @@ describe('CriteriaPage (AD-66: Arabic and English names, order, active flag; no 
     await user.click(screen.getByRole('button', { name: 'admin.actions.cancel' }));
 
     const rows = await screen.findAllByRole('row');
-    await user.click(within(rows[1]).getByRole('button', { name: 'admin.actions.edit' }));
+    await user.click(within(rows[1]).getByRole('button', { name: 'admin.criteria.editFor' }));
     expect(screen.queryByLabelText(/admin.criteria.order/)).not.toBeInTheDocument();
     expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
   });

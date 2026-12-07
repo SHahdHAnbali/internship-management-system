@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { Dialog } from '../../components/Dialog';
+import {
+  LoadFailedState,
+  LoadingState,
+  NoResults,
+  ResultCount,
+} from '../../components/TableStates';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
@@ -12,6 +18,10 @@ const NO_FILTERS: AvailableFilters = { fieldId: '', university: '', from: '', to
 /**
  * Available trainees (PDF §4): accepted by HR and not yet assigned, filterable by field, university and period, with
  * their CV. "I want to train them" sends a request with a short note; it then waits for HR's approval.
+ *
+ * The form filters on the server (the authoritative search): while a search runs the results are replaced by a loading
+ * state, so earlier results never look like the new ones. No match for applied filters is told apart from no available
+ * trainee at all, and Clear restores every available trainee.
  */
 export function AvailableTraineesPage() {
   const { t, language } = useI18n();
@@ -22,29 +32,45 @@ export function AvailableTraineesPage() {
   const [trainees, setTrainees] = useState<AvailableTrainee[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [requesting, setRequesting] = useState<AvailableTrainee | null>(null);
+  /** The filters of the list on screen (or being loaded), and whether it is loading. */
+  const [applied, setApplied] = useState<AvailableFilters>(NO_FILTERS);
+  const [loading, setLoading] = useState(true);
 
-  const load = useCallback(
+  const fetchList = useCallback(
     (values: AvailableFilters) =>
-      employeeApi.available(values).then(
-        (list) => {
-          setTrainees(list);
-          setFailed(false);
-        },
-        () => setFailed(true),
-      ),
+      employeeApi
+        .available(values)
+        .then(
+          (list) => {
+            setTrainees(list);
+            setFailed(false);
+          },
+          () => setFailed(true),
+        )
+        .finally(() => setLoading(false)),
     [],
   );
+  const load = (values: AvailableFilters) => {
+    setApplied(values);
+    setLoading(true);
+    return fetchList(values);
+  };
 
   useEffect(() => {
-    void load(NO_FILTERS);
+    void fetchList(NO_FILTERS);
     employeeApi.fields().then(setFields, () => undefined);
-  }, [load]);
+  }, [fetchList]);
 
   const date = (value: string) => new Date(value).toLocaleDateString(language);
   const applyFilters = (event: FormEvent) => {
     event.preventDefault();
     void load(filters);
   };
+  const clearFilters = () => {
+    setFilters(NO_FILTERS);
+    void load(NO_FILTERS);
+  };
+  const filtered = JSON.stringify(applied) !== JSON.stringify(NO_FILTERS);
 
   return (
     <>
@@ -54,6 +80,7 @@ export function AvailableTraineesPage() {
       <form
         onSubmit={applyFilters}
         aria-label={t('employee.available.filters')}
+        aria-busy={loading}
         className="ims-card mb-6 grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-5"
       >
         <div className="flex flex-col gap-1">
@@ -113,27 +140,37 @@ export function AvailableTraineesPage() {
           <button type="submit" className="ims-btn-primary">
             {t('employee.available.search')}
           </button>
-          <button
-            type="button"
-            className="ims-btn-text"
-            onClick={() => {
-              setFilters(NO_FILTERS);
-              void load(NO_FILTERS);
-            }}
-          >
+          <button type="button" className="ims-btn-text" onClick={clearFilters}>
             {t('employee.available.clear')}
           </button>
         </div>
       </form>
 
-      {failed ? (
-        <p className="ims-state">{t('training.errors.loadFailed')}</p>
-      ) : trainees?.length === 0 ? (
-        <p className="ims-state">{t('employee.available.empty')}</p>
+      {loading ? (
+        <LoadingState />
+      ) : failed || !trainees ? (
+        <LoadFailedState
+          message={t('training.errors.loadFailed')}
+          onRetry={() => void load(applied)}
+        />
+      ) : trainees.length === 0 ? (
+        filtered ? (
+          <NoResults
+            message={t('employee.available.noMatch')}
+            onClear={() => {
+              clearFilters();
+              document.getElementById(`${id}-field`)?.focus();
+            }}
+          />
+        ) : (
+          <p className="ims-state">{t('employee.available.empty')}</p>
+        )
       ) : (
-        trainees && (
+        <>
+          <ResultCount>{t('table.shownCount', { count: trainees.length })}</ResultCount>
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('employee.available.title')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('training.profile.fullName')}</th>
@@ -180,6 +217,9 @@ export function AvailableTraineesPage() {
                         <button
                           type="button"
                           className="ims-btn-outline"
+                          aria-label={t('employee.available.wantToTrainFor', {
+                            name: trainee.trainee.fullName ?? '',
+                          })}
                           onClick={() => setRequesting(trainee)}
                         >
                           {t('employee.available.wantToTrain')}
@@ -191,7 +231,7 @@ export function AvailableTraineesPage() {
               </tbody>
             </table>
           </div>
-        )
+        </>
       )}
 
       {requesting && (

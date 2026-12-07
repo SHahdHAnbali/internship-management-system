@@ -56,7 +56,9 @@ describe('available trainees', () => {
     const user = userEvent.setup();
     const row = (await screen.findByText('Lina Haddad')).closest('tr')!;
 
-    await user.click(within(row).getByRole('button', { name: 'employee.available.wantToTrain' }));
+    await user.click(
+      within(row).getByRole('button', { name: 'employee.available.wantToTrainFor' }),
+    );
     await user.click(screen.getByRole('button', { name: 'employee.request.send' }));
     expect(screen.getByRole('alert')).toHaveTextContent('employee.request.noteRequired');
     expect(screen.getByLabelText('employee.request.note')).toHaveAttribute('aria-invalid', 'true');

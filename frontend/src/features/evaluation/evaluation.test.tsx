@@ -141,8 +141,9 @@ describe('EvaluationsPage', () => {
     mockFetch(() => [200, [item({ status: 'Draft' })]]);
     renderPage(<EvaluationsPage base="/employee/evaluations" />, { i18n: ar() });
     expect(await screen.findByRole('heading', { level: 1, name: 'التقييمات' })).toBeInTheDocument();
-    expect(screen.getByText('مسودة')).toBeInTheDocument();
-    expect(screen.getByText('المرشد الأخير')).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('مسودة')).toBeInTheDocument();
+    expect(within(table).getByText('المرشد الأخير')).toBeInTheDocument();
   });
 });
 

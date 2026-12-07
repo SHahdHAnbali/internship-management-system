@@ -59,7 +59,7 @@ Tailwind's default colour scales are removed (`--color-*: initial`), so only the
 | `.ims-label`, `.ims-input`, `.ims-hint`, `.ims-error` | Label above the field; 44px bordered input (also for `<select>` and `<textarea>`); muted hint; error text. Set `aria-invalid` to show the error border |
 | `.ims-page-title` | Page `h1` |
 | `.ims-card` | Bordered white card, `rounded-card`, `p-6` |
-| `.ims-table-card` + `.ims-table` | Card holding a full-width `<table>`: subtle header row, row lines and hover, horizontal scroll on small screens |
+| `.ims-table-card` + `.ims-table` | Card holding a full-width `<table>`: subtle header row, row lines and hover, horizontal scroll on small screens. The card is `relative`, so visually hidden texts (caption, action-column header) never make the page itself scroll |
 | `.ims-tab` | Header navigation link (`NavLink`). `aria-current="page"` shows primary text with the brand underline |
 | `.ims-state` | Empty, error or loading message (dashed border, muted, centred) |
 | `.ims-badge` | Small pill label (`bg-primary-soft text-primary`) |
@@ -74,6 +74,20 @@ Tailwind's default colour scales are removed (`--color-*: initial`), so only the
 | Dialog | `<Dialog open title onClose>` with a `form.flex.flex-col.gap-4`, actions `flex justify-end gap-2` (text *Cancel* + primary *Save*) |
 | Sign-in | Centred column `max-w-[22rem]`: `h1`, the full-width Google button, an "OR" divider (`h-px bg-divider` rules, uppercase muted label), a labelled email field, then `.ims-signin-submit`. Secondary actions are a muted line with inline `text-primary` links |
 | Language switch | `<LanguageSwitch />`. Both languages show; on phones (< 640px) only the other language, so headers keep their gutters |
+
+## Data tables (reference: `features/admin/UsersPage.tsx`)
+
+Every data table follows the same order of states, with the shared pieces in `components/TableStates.tsx`:
+
+1. **Load failed:** `<LoadFailedState>` (message announced as an alert, *Try again* when the page can reload).
+2. **Loading:** `<LoadingState>` (`role="status"`). A list being replaced (another server filter) is hidden meanwhile, never shown as the new result.
+3. **No data at all:** the page's own `.ims-state` message.
+4. **Search and filters** (only where the table defines them): a labelled `type="search"` field and labelled `<select>`s in a `flex flex-wrap items-end gap-4` row. Browser-side search (`lib/textSearch.ts`) trims and ignores case and nothing else; it is used only when the API returned every row (never on a paged list such as the audit log).
+5. **Result count:** `<ResultCount>`, one complete sentence (`table.count` "Showing 3 of 5", or `table.shownCount` when the total is unknown), announced without moving the focus.
+6. **No results:** `<NoResults>` with *Clear filters*, which clears the filters and returns the focus to the search.
+7. **The table:** `<caption className="sr-only">` naming it; server order kept (no client sorting); statuses as `.ims-badge` with their text; an absent value as muted `table.notRecorded` text; row actions named after their row (`aria-label`, e.g. "Edit the field QA").
+
+Focus: `Dialog` returns the focus to what opened it when that is still on the page. When an action can remove the focused row (it leaves the filter, moves to another table, its buttons change), `lib/useFocusFallback.ts` moves a lost focus to the result count (or what remains of the row).
 
 ## Rules
 1. Style with Tailwind utilities first. Use SCSS only for tokens, base styles and things utilities can't express.

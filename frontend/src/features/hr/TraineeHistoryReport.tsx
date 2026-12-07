@@ -305,6 +305,7 @@ function Report({ traineeId }: { traineeId: string }) {
         ) : (
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('hr.reports.traineeHistory.trainings')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('training.fields.field')}</th>
@@ -345,6 +346,7 @@ function Report({ traineeId }: { traineeId: string }) {
         ) : (
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('hr.reports.traineeHistory.contactNotes')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('hr.contactLog.date')}</th>

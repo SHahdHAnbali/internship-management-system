@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import { LoadingState } from '../../components/TableStates';
 import { useToast } from '../../components/toastContext';
 import { openFileLink } from '../../lib/fileLinks';
 import { ApiError } from '../../lib/api';
@@ -29,7 +30,7 @@ export function MyTraineesPage() {
 
   const date = (value: string) => new Date(value).toLocaleDateString(language);
   if (failed) return <p className="ims-state">{t('training.errors.loadFailed')}</p>;
-  if (!requests || !trainees) return null;
+  if (!requests || !trainees) return <LoadingState />;
 
   const current = trainees.filter((a) => a.status === 'Active');
   const previous = trainees.filter((a) => a.status !== 'Active');
@@ -66,6 +67,7 @@ export function MyTraineesPage() {
         ) : (
           <div className="ims-table-card">
             <table className="ims-table">
+              <caption className="sr-only">{t('employee.trainees.requests')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('training.profile.fullName')}</th>
@@ -85,7 +87,9 @@ export function MyTraineesPage() {
                       )}
                     </td>
                     <td>{r.fieldName}</td>
-                    <td className="text-muted!">{r.note}</td>
+                    <td dir="auto" className="min-w-48 whitespace-pre-line break-words text-muted!">
+                      {r.note.trim() || t('table.notRecorded')}
+                    </td>
                     <td>{date(r.requestedAt)}</td>
                     <td>
                       <span className="ims-badge">{t(`training.requestStatus.${r.status}`)}</span>

@@ -127,6 +127,7 @@ export function FieldsReport({ area, backTo }: { area: ReportArea; backTo: strin
       ) : (
         <div className="ims-table-card">
           <table className="ims-table">
+            <caption className="sr-only">{t('reports.fields.title')}</caption>
             <thead>
               <tr>
                 <th scope="col">{t('reports.fields.field')}</th>

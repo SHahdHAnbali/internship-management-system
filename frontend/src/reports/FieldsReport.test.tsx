@@ -57,6 +57,12 @@ const tableRows = () =>
     ]);
 
 describe('FieldsReport', () => {
+  it('names its table for screen readers (caption)', async () => {
+    api();
+    open();
+    expect(await screen.findByRole('table', { name: 'reports.fields.title' })).toBeInTheDocument();
+  });
+
   it('lists every field with its applications and accepted applications, and no completed count', async () => {
     const fetchMock = api();
     open();

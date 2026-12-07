@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Switch } from '../../components/Switch';
+import { LoadFailedState, LoadingState } from '../../components/TableStates';
 import { useI18n } from '../../i18n/context';
 import { PageHeader } from './AdminLayout';
 import { adminApi } from './adminApi';
@@ -53,14 +54,17 @@ export function CriteriaPage() {
       </PageHeader>
 
       {failed ? (
-        <p className="ims-state">{t('admin.errors.loadFailed')}</p>
-      ) : !loading && criteria?.length === 0 ? (
+        <LoadFailedState message={t('admin.errors.loadFailed')} onRetry={() => void reload()} />
+      ) : loading && !criteria ? (
+        <LoadingState />
+      ) : !criteria || criteria.length === 0 ? (
         <p className="ims-state">{t('admin.criteria.empty')}</p>
       ) : (
         criteria && (
           // `relative`: on a phone this table scrolls inside its card; the card must also clip the sr-only header.
           <div className="ims-table-card relative">
             <table className="ims-table">
+              <caption className="sr-only">{t('admin.criteria.title')}</caption>
               <thead>
                 <tr>
                   <th scope="col">{t('admin.criteria.order')}</th>
@@ -102,7 +106,14 @@ export function CriteriaPage() {
                       />
                     </td>
                     <td className="text-end">
-                      <button type="button" className="ims-btn-text" onClick={() => setEditing(c)}>
+                      <button
+                        type="button"
+                        className="ims-btn-text"
+                        aria-label={t('admin.criteria.editFor', {
+                          name: language === 'ar' ? c.nameAr : c.nameEn,
+                        })}
+                        onClick={() => setEditing(c)}
+                      >
                         {t('admin.actions.edit')}
                       </button>
                     </td>

@@ -51,6 +51,18 @@ function open(scope: 'all' | 'own', i18n = testI18n(null, 'en'), query = '') {
 }
 
 describe('MentorProfileReport', () => {
+  it('HR: names its table for screen readers (caption); the own profile stays a card, not a table', async () => {
+    api();
+    const { unmount } = open('all');
+    expect(
+      await screen.findByRole('table', { name: 'reports.mentorProfile.title' }),
+    ).toBeInTheDocument();
+    unmount();
+    open('own');
+    expect(await screen.findByText('Mentor One')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
   it('HR: every employee with their trainees and assignments, read-only, nothing else', async () => {
     const fetchMock = api();
     open('all');
