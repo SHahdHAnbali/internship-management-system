@@ -11,8 +11,8 @@ import { useLoad } from './useLoad';
 /**
  * Admin: users and their roles (PDF §2, §4). Staff accounts are created as Employee on first Google sign-in;
  * the Admin grants higher roles here, in a dialog that saves only on Save (EditUserDialog). An Admin cannot change their
- * own role, and a change that would leave no Admin is refused (owner decisions AUD-01, AUD-02, AUD-03). The API
- * enforces both; this page only explains them.
+ * own role (their own department they can, Phase 2B), and a change that would leave no Admin is refused (owner
+ * decisions AUD-01, AUD-02, AUD-03). The API enforces both; this page only explains them.
  */
 export function UsersPage() {
   const { t } = useI18n();
@@ -27,8 +27,10 @@ export function UsersPage() {
   } = useLoad('users', adminApi.listUsers, feedback.error);
   const [editing, setEditing] = useState<User | null>(null);
 
-  const saved = (updated: User) => {
-    setData((current) => current?.map((u) => (u.id === updated.id ? updated : u)) ?? null);
+  const updated = (changed: User) =>
+    setData((current) => current?.map((u) => (u.id === changed.id ? changed : u)) ?? null);
+  const saved = (changed: User) => {
+    updated(changed);
     setEditing(null);
     feedback.saved();
   };
@@ -72,11 +74,8 @@ export function UsersPage() {
                           type="button"
                           className="ims-btn-text"
                           aria-label={`${t('admin.actions.edit')}: ${user.fullName}`}
-                          aria-disabled={own}
                           aria-describedby={own ? ownRoleHint : undefined}
-                          onClick={() => {
-                            if (!own) setEditing(user);
-                          }}
+                          onClick={() => setEditing(user)}
                         >
                           {t('admin.actions.edit')}
                         </button>
@@ -96,7 +95,13 @@ export function UsersPage() {
       )}
 
       {editing && (
-        <EditUserDialog user={editing} onSaved={saved} onClose={() => setEditing(null)} />
+        <EditUserDialog
+          user={editing}
+          self={editing.id === signedIn?.id}
+          onUpdated={updated}
+          onSaved={saved}
+          onClose={() => setEditing(null)}
+        />
       )}
     </>
   );

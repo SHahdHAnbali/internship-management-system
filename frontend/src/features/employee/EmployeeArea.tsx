@@ -10,6 +10,7 @@ export function EmployeeArea() {
         { to: '/employee/trainees', label: 'employee.nav.trainees' },
         { to: '/employee/evaluations', label: 'employee.nav.evaluations' },
         { to: '/employee/reports', label: 'employee.nav.reports' },
+        { to: '/employee/profile', label: 'profile.nav' },
       ]}
     >
       <Outlet />

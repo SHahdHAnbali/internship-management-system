@@ -35,6 +35,9 @@ export const adminApi = {
   listUsers: () => apiRequest<User[]>('GET', '/admin/users'),
   changeUserRole: (id: string, role: UserRole) =>
     apiRequest<User>('PUT', `/admin/users/${id}/role`, { role }),
+  /** Phase 2B: a staff member's department, their own included (Admin only); null clears it. */
+  changeUserDepartment: (id: string, department: string | null) =>
+    apiRequest<User>('PUT', `/admin/users/${id}/department`, { department }),
   listAcceptedTrainees: () => apiRequest<AcceptedTrainee[]>('GET', '/admin/accepted-trainees'),
   /** AD-64: appoint a replacement responsible HR (a user who holds the HR role now). */
   appointResponsibleHr: (applicationId: string, hrId: string) =>

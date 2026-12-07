@@ -24,6 +24,7 @@ const LINKS: AdminNavLink[] = [
   { path: 'audit-log', label: 'admin.nav.auditLog' },
   { path: 'settings', label: 'admin.nav.settings' },
   { path: 'certificate', label: 'admin.nav.certificate' },
+  { path: 'profile', label: 'profile.nav' },
 ];
 
 /**

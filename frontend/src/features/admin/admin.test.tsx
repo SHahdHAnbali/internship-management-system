@@ -201,18 +201,44 @@ describe('UsersPage', () => {
     ]);
   });
 
-  it('disables only the signed-in Admin’s own Edit, says why, and opens nothing', async () => {
-    const fetchMock = mockFetch(() => [200, everyone]);
+  it('the signed-in Admin edits their OWN department; their role stays locked and is never sent', async () => {
+    const fetchMock = mockFetch((method, url, body) =>
+      method === 'GET'
+        ? [200, everyone]
+        : url.endsWith('/department')
+          ? [
+              200,
+              {
+                ...person('me', 'Me', 'Admin'),
+                department: (body as { department: string }).department,
+              },
+            ]
+          : [500, {}],
+    );
     renderPage(<UsersPage />, { auth: signedInAs('me') });
+    const user = userEvent.setup();
     const own = await editButton('Me');
-    expect(own).toHaveAttribute('aria-disabled', 'true');
+    expect(own).not.toHaveAttribute('aria-disabled', 'true');
     expect(own).toHaveAccessibleDescription('admin.users.ownRole');
-    await userEvent.setup().click(own);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(puts(fetchMock)).toEqual([]);
+    await user.click(own);
+    const dialog = await screen.findByRole('dialog');
+    const role = within(dialog).getByLabelText('admin.users.newRole');
+    expect(role).toBeDisabled();
+    expect(role).toHaveValue('Admin');
+    expect(role).toHaveAccessibleDescription('admin.users.ownRoleLocked');
+
+    await user.type(within(dialog).getByLabelText('admin.users.newDepartment'), 'Board');
+    await user.dblClick(within(dialog).getByRole('button', { name: 'admin.actions.save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock)).toEqual([
+      [
+        '/api/admin/users/me/department',
+        expect.objectContaining({ body: '{"department":"Board"}' }),
+      ],
+    ]);
+    expect(within(screen.getByRole('table')).getByText('Board')).toBeInTheDocument();
 
     const other = await editButton('Other Admin');
-    expect(other).not.toHaveAttribute('aria-disabled', 'true');
     expect(other).not.toHaveAttribute('aria-describedby');
     expect(screen.getAllByText('admin.users.ownRole')).toHaveLength(1);
   });
@@ -322,6 +348,230 @@ describe('SettingsPage', () => {
     ['', false],
   ])('isValidDays(%s) = %s', (value, valid) => {
     expect(isValidDays(value)).toBe(valid);
+  });
+});
+
+describe('UsersPage: department (Phase 2B)', () => {
+  const person = (
+    id: string,
+    fullName: string,
+    role: string,
+    department: string | null = null,
+  ) => ({
+    id,
+    fullName,
+    email: `${id}@company.example`,
+    department,
+    role,
+  });
+  const signedInAs = (id: string) =>
+    fakeAuth({ user: { id, role: 'Admin', email: `${id}@company.example`, name: 'Me' } });
+  const everyone = [
+    person('me', 'Me', 'Admin'),
+    person('u2', 'Other Admin', 'Admin'),
+    person('u3', 'Sara', 'Employee', 'Sales'),
+  ];
+  const puts = (fetchMock: ReturnType<typeof mockFetch>) =>
+    fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'PUT')
+      .map(([url, init]) => [url, init?.body]);
+  /** The API: department and role answers given by `department` and `role` (default: success). */
+  function api(
+    department: (body: unknown) => [number, unknown] = (body) => [
+      200,
+      {
+        ...person('u3', 'Sara', 'Employee'),
+        department: (body as { department: string | null }).department,
+      },
+    ],
+    role: (body: unknown) => [number, unknown] = (body) => [
+      200,
+      { ...person('u3', 'Sara', (body as { role: string }).role), department: 'Engineering' },
+    ],
+  ) {
+    return mockFetch((method, url, body) =>
+      method === 'GET'
+        ? [200, everyone]
+        : url.endsWith('/department')
+          ? department(body)
+          : role(body),
+    );
+  }
+  async function open(name = 'Sara') {
+    renderPage(<UsersPage />, { auth: signedInAs('me') });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: `admin.actions.edit: ${name}` }));
+    const dialog = await screen.findByRole('dialog');
+    const department = within(dialog).getByLabelText('admin.users.newDepartment');
+    const role = within(dialog).getByLabelText('admin.users.newRole');
+    const save = within(dialog).getByRole('button', { name: 'admin.actions.save' });
+    return { user, dialog, department, role, save };
+  }
+  const row = (name: string) =>
+    within(within(screen.getByRole('table')).getByText(name).closest('tr')!);
+
+  it('shows the current department in the field; a department-only Save sends one request and never a role', async () => {
+    const fetchMock = api();
+    const { user, department, save } = await open();
+    expect(department).toHaveValue('Sales');
+    await user.clear(department);
+    await user.type(department, '  Engineering ');
+    await user.dblClick(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock)).toEqual([
+      ['/api/admin/users/u3/department', '{"department":"Engineering"}'],
+    ]);
+    expect(row('Sara').getByText('Engineering')).toBeInTheDocument();
+  });
+
+  it('clearing the department sends null', async () => {
+    const fetchMock = api();
+    const { user, department, save } = await open();
+    await user.clear(department);
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock)).toEqual([['/api/admin/users/u3/department', '{"department":null}']]);
+  });
+
+  it('a role-only Save sends the role only, as before', async () => {
+    const fetchMock = api();
+    const { user, role, save } = await open();
+    await user.selectOptions(role, 'HR');
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock)).toEqual([['/api/admin/users/u3/role', '{"role":"HR"}']]);
+  });
+
+  it('department and role together: the department first, then the role; nothing else', async () => {
+    const fetchMock = api();
+    const { user, department, role, save } = await open();
+    await user.clear(department);
+    await user.type(department, 'Engineering');
+    await user.selectOptions(role, 'HR');
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock)).toEqual([
+      ['/api/admin/users/u3/department', '{"department":"Engineering"}'],
+      ['/api/admin/users/u3/role', '{"role":"HR"}'],
+    ]);
+  });
+
+  it('with a department change, granting Admin still asks first, and nothing is sent before the confirmation', async () => {
+    const fetchMock = api();
+    const { user, dialog, department, role, save } = await open();
+    await user.clear(department);
+    await user.type(department, 'Board');
+    await user.selectOptions(role, 'Admin');
+    await user.click(save);
+    expect(within(dialog).getByText('admin.users.confirmAdminTitle')).toBeInTheDocument();
+    expect(puts(fetchMock)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'admin.users.confirmAdmin' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(puts(fetchMock).map(([url]) => url)).toEqual([
+      '/api/admin/users/u3/department',
+      '/api/admin/users/u3/role',
+    ]);
+  });
+
+  it('partial success: the department saved, the role refused; said so, kept open, and not sent again', async () => {
+    const fetchMock = api(undefined, () => [
+      409,
+      { status: 409, code: 'employee.last_admin', detail: 'x' },
+    ]);
+    const { user, dialog, department, role, save } = await open();
+    await user.clear(department);
+    await user.type(department, 'Engineering');
+    await user.selectOptions(role, 'HR');
+    await user.click(save);
+
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('admin.users.partialSaved');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('admin.users.lastAdmin');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(role).toHaveValue('HR'); // the unsaved choice is kept
+    expect(department).toHaveValue('Engineering');
+    expect(row('Sara').getByText('Engineering')).toBeInTheDocument(); // the table shows what was saved
+    expect(screen.queryByText('admin.messages.saved')).not.toBeInTheDocument(); // never "all saved"
+
+    await user.click(save); // again: the role only
+    await waitFor(() => expect(puts(fetchMock)).toHaveLength(3));
+    expect(puts(fetchMock).map(([url]) => url)).toEqual([
+      '/api/admin/users/u3/department',
+      '/api/admin/users/u3/role',
+      '/api/admin/users/u3/role',
+    ]);
+
+    await user.click(within(dialog).getByRole('button', { name: 'admin.actions.cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(row('Sara').getByText('Engineering')).toBeInTheDocument();
+  });
+
+  it('a department over 200 characters is explained on the field, and nothing is sent', async () => {
+    const fetchMock = api();
+    const { user, dialog, department, save } = await open();
+    await user.clear(department);
+    await user.click(department);
+    await user.paste('d'.repeat(201));
+    await user.click(save);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('admin.users.departmentTooLong');
+    expect(department).toHaveAttribute('aria-invalid', 'true');
+    expect(department).toHaveAccessibleDescription('admin.users.departmentTooLong');
+    expect(puts(fetchMock)).toEqual([]);
+  });
+
+  it('a refusal of the department (400) is explained on the field; the role is not sent', async () => {
+    const fetchMock = api(() => [400, { status: 400, errors: { Department: ['x'] } }]);
+    const { user, dialog, department, role, save } = await open();
+    await user.clear(department);
+    await user.type(department, 'Engineering');
+    await user.selectOptions(role, 'HR');
+    await user.click(save);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'admin.users.departmentInvalid',
+    );
+    expect(department).toHaveAttribute('aria-invalid', 'true');
+    expect(puts(fetchMock).map(([url]) => url)).toEqual(['/api/admin/users/u3/department']);
+  });
+
+  it('Cancel discards an edited department', async () => {
+    const fetchMock = api();
+    const { user, dialog, department } = await open();
+    await user.clear(department);
+    await user.type(department, 'Something else');
+    await user.click(within(dialog).getByRole('button', { name: 'admin.actions.cancel' }));
+    await user.click(await screen.findByRole('button', { name: 'admin.actions.edit: Sara' }));
+    expect(
+      within(await screen.findByRole('dialog')).getByLabelText('admin.users.newDepartment'),
+    ).toHaveValue('Sales');
+    expect(puts(fetchMock)).toEqual([]);
+  });
+
+  it('only spaces added around the same department is no change: Save stays disabled', async () => {
+    const fetchMock = api();
+    const { user, department, save } = await open();
+    await user.type(department, '  ');
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    await user.click(save);
+    expect(puts(fetchMock)).toEqual([]);
+  });
+
+  it.each([
+    ['en', enMessages, 'The department was saved, but the role was not changed.'],
+    ['ar', arMessages, 'حُفظ القسم، لكن الدور لم يتغير.'],
+  ] as const)('reads in %s', async (language, raw, partial) => {
+    api(undefined, () => [409, { status: 409, code: 'employee.last_admin' }]);
+    const messages = JSON.parse(raw);
+    renderPage(<UsersPage />, { auth: signedInAs('me'), i18n: testI18n(messages, language) });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole('button', { name: `${messages.admin.actions.edit}: Sara` }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    const department = within(dialog).getByLabelText(messages.admin.users.newDepartment);
+    await user.clear(department);
+    await user.type(department, 'Engineering');
+    await user.selectOptions(within(dialog).getByLabelText(messages.admin.users.newRole), 'HR');
+    await user.click(within(dialog).getByRole('button', { name: messages.admin.actions.save }));
+    expect(await within(dialog).findByRole('status')).toHaveTextContent(partial);
   });
 });
 

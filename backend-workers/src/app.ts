@@ -32,6 +32,7 @@ import { hrSignatureRoutes } from './features/certificates/signatures';
 import { authRoutes, isSecure } from './features/auth/routes';
 import { evaluationRoutes } from './features/evaluation/routes';
 import { notificationRoutes } from './features/notifications/routes';
+import { profileRoutes } from './features/profile/routes';
 import { fieldsReportRoutes } from './features/reports/fieldsReport';
 import { mentorProfileRoutes } from './features/reports/mentorProfileReport';
 import { reportRoutes } from './features/reports/monthlyReport';
@@ -68,6 +69,7 @@ export const routes: Route[] = [
   ...certificateAccessRoutes,
   ...certificateManagementRoutes,
   ...hrSignatureRoutes,
+  ...profileRoutes,
 ];
 
 /**

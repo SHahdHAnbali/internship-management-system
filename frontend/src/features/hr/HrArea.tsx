@@ -43,6 +43,7 @@ export function HrArea() {
           { to: '/hr/certificates', label: 'hr.nav.certificates' },
           { to: '/hr/signature', label: 'hr.nav.signature' },
           { to: '/hr/reports', label: 'hr.nav.reports' },
+          { to: '/hr/profile', label: 'profile.nav' },
         ]}
       >
         {status === 'missing' && pathname !== '/hr/signature' && (

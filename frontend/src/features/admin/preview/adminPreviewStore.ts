@@ -46,6 +46,8 @@ export class AdminPreviewStore {
         return this.ok([...this.data.users].sort((a, b) => a.fullName.localeCompare(b.fullName)));
       case 'PUT users/:id/role':
         return this.changeRole(id, input['role']);
+      case 'PUT users/:id/department':
+        return this.changeDepartment(id, input['department']);
       case 'GET accepted-trainees':
         return this.ok([]); // Preview Mode has no trainee records
       case 'GET audit-logs':
@@ -124,6 +126,16 @@ export class AdminPreviewStore {
     if (!user) return this.error(404);
     if (!STAFF_ROLES.includes(role as UserRole)) return this.error(400);
     user.role = role as UserRole;
+    return this.ok(user);
+  }
+
+  private changeDepartment(id: string, department: unknown) {
+    const user = this.data.users.find((u) => u.id === id);
+    if (!user) return this.error(404);
+    if (department !== null && typeof department !== 'string') return this.error(400);
+    const value = typeof department === 'string' ? department.trim() : '';
+    if (value.length > 200) return this.error(400);
+    user.department = value === '' ? null : value;
     return this.ok(user);
   }
 

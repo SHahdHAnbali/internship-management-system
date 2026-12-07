@@ -1,57 +1,118 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { useI18n } from '../../i18n/context';
+import { ApiError } from '../../lib/api';
 import { adminApi } from './adminApi';
 import { adminErrorKey } from './feedback';
 import { STAFF_ROLES, type User, type UserRole } from './models';
 
+/** `employees.department`: at most 200 characters once trimmed (the API checks it again). */
+const DEPARTMENT_MAX_LENGTH = 200;
+
+const departmentOf = (user: User) => user.department?.trim() || null;
+
 /**
- * Admin: change one user's role (PDF §2, §4). The choice stays in this dialog until Save; Cancel, Esc or closing
- * discards it. Granting Admin to someone who is not an Admin asks for a second, explicit confirmation first. Exactly one
- * request is sent per confirmed save. The rules stay on the server (an Admin never changes their own role; the last
- * Admin cannot be removed): a refusal is explained here and the chosen role is kept so the Admin can change it.
+ * Admin: change one user's department and role (PDF §2, §4; Phase 2B). The choices stay in this dialog until Save;
+ * Cancel, Esc or closing discards them. Save sends only what changed, with the existing endpoints: the department first,
+ * then the role. Granting Admin to someone who is not an Admin asks for a second, explicit confirmation first.
+ *
+ * On the Admin's own account (`self`) only the department can be changed: the role is shown but locked, and no role
+ * request is ever sent (the API refuses it too). The other rules stay on the server (the last Admin cannot be removed):
+ * a refusal is explained here and the choices are kept. If the department was saved but the role was not, the dialog
+ * says so, stays open, and the saved department becomes the starting point (a new Save does not send it again).
  */
 export function EditUserDialog({
   user,
+  self = false,
+  onUpdated,
   onSaved,
   onClose,
 }: {
   user: User;
+  /** The signed-in Admin's own account: the role is locked. */
+  self?: boolean;
+  /** A part was saved (the department) while the dialog stays open. */
+  onUpdated: (updated: User) => void;
+  /** Everything chosen was saved: the dialog closes. */
   onSaved: (updated: User) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const id = useId();
+  const [stored, setStored] = useState<User>(user);
+  const [department, setDepartment] = useState(user.department ?? '');
   const [role, setRole] = useState<UserRole>(user.role);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [departmentError, setDepartmentError] = useState<string | null>(null);
+  const [partial, setPartial] = useState(false);
   const sending = useRef(false);
   const confirmText = useRef<HTMLParagraphElement>(null);
-  const unchanged = role === user.role;
-  const elevation = role === 'Admin' && user.role !== 'Admin';
+
+  const departmentValue = department.trim() === '' ? null : department.trim();
+  const departmentChanged = departmentValue !== departmentOf(stored);
+  const roleChanged = !self && role !== stored.role;
+  const unchanged = !departmentChanged && !roleChanged;
+  const elevation = roleChanged && role === 'Admin' && stored.role !== 'Admin';
+  const hasError = !!roleError || !!departmentError;
 
   useEffect(() => {
     if (confirming) confirmText.current?.focus();
   }, [confirming]);
 
+  const done = () => {
+    setSaving(false);
+    sending.current = false;
+  };
+
   const save = async () => {
     if (unchanged || sending.current) return;
     sending.current = true;
     setSaving(true);
-    try {
-      onSaved(await adminApi.changeUserRole(user.id, role));
-    } catch (failure) {
-      setError(adminErrorKey(failure));
-      setConfirming(false);
-      setSaving(false);
-      sending.current = false;
+    setRoleError(null);
+    setDepartmentError(null);
+    setPartial(false);
+    let current = stored;
+    if (departmentChanged) {
+      try {
+        current = await adminApi.changeUserDepartment(user.id, departmentValue);
+      } catch (failure) {
+        setDepartmentError(
+          failure instanceof ApiError && failure.status === 400
+            ? 'admin.users.departmentInvalid'
+            : adminErrorKey(failure),
+        );
+        setConfirming(false);
+        return done();
+      }
     }
+    if (roleChanged) {
+      try {
+        current = await adminApi.changeUserRole(user.id, role);
+      } catch (failure) {
+        if (departmentChanged) {
+          // Saved: it becomes the starting point, the table shows it, and a new Save sends the role only.
+          setStored(current);
+          setDepartment(current.department ?? '');
+          onUpdated(current);
+          setPartial(true);
+        }
+        setRoleError(adminErrorKey(failure));
+        setConfirming(false);
+        return done();
+      }
+    }
+    onSaved(current);
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (unchanged || saving) return;
+    if ((departmentValue ?? '').length > DEPARTMENT_MAX_LENGTH) {
+      setDepartmentError('admin.users.departmentTooLong');
+      return;
+    }
     if (elevation) setConfirming(true);
     else void save();
   };
@@ -77,30 +138,65 @@ export function EditUserDialog({
           </div>
           <div>
             <dt className="text-small text-muted">{t('admin.users.department')}</dt>
-            <dd className="font-semibold">{user.department ?? '—'}</dd>
+            <dd className="font-semibold">{departmentOf(stored) ?? '—'}</dd>
           </div>
           <div>
             <dt className="text-small text-muted">{t('admin.users.currentRole')}</dt>
-            <dd className="font-semibold">{t(`roles.${user.role}`)}</dd>
+            <dd className="font-semibold">{t(`roles.${stored.role}`)}</dd>
           </div>
         </dl>
 
+        {partial && (
+          <p className="ims-card text-small text-heading" role="status">
+            {t('admin.users.partialSaved')}
+          </p>
+        )}
+
         {!confirming ? (
           <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={`${id}-department`} className="ims-label">
+                {t('admin.users.newDepartment')}
+              </label>
+              <input
+                id={`${id}-department`}
+                type="text"
+                className="ims-input"
+                value={department}
+                disabled={saving}
+                autoComplete="off"
+                aria-invalid={!!departmentError}
+                aria-describedby={departmentError ? `${id}-department-error` : undefined}
+                onChange={(e) => {
+                  setDepartment(e.target.value);
+                  setDepartmentError(null);
+                }}
+              />
+              {departmentError && (
+                <p id={`${id}-department-error`} className="ims-error" role="alert">
+                  {t(departmentError, { max: DEPARTMENT_MAX_LENGTH })}
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-col gap-1.5">
               <label htmlFor={`${id}-role`} className="ims-label">
                 {t('admin.users.newRole')}
               </label>
               <select
                 id={`${id}-role`}
-                className="ims-input"
-                value={role}
-                disabled={saving}
-                aria-invalid={!!error}
-                aria-describedby={error ? `${id}-error` : undefined}
+                className="ims-input disabled:bg-surface-subtle disabled:text-muted"
+                value={self ? stored.role : role}
+                disabled={saving || self}
+                aria-invalid={!!roleError}
+                aria-describedby={
+                  [roleError && `${id}-error`, self && `${id}-own-role`]
+                    .filter(Boolean)
+                    .join(' ') || undefined
+                }
                 onChange={(e) => {
                   setRole(e.target.value as UserRole);
-                  setError(null);
+                  setRoleError(null);
                 }}
               >
                 {STAFF_ROLES.map((r) => (
@@ -109,17 +205,23 @@ export function EditUserDialog({
                   </option>
                 ))}
               </select>
-              {error && (
-                <p id={`${id}-error`} className="ims-error" role="alert">
-                  {t(error)}
+              {self && (
+                <p id={`${id}-own-role`} className="text-small text-muted">
+                  {t('admin.users.ownRoleLocked')}
                 </p>
               )}
-              {unchanged && !error && (
-                <p id={`${id}-unchanged`} className="text-small text-muted">
-                  {t('admin.users.unchanged')}
+              {roleError && (
+                <p id={`${id}-error`} className="ims-error" role="alert">
+                  {t(roleError)}
                 </p>
               )}
             </div>
+
+            {unchanged && !hasError && (
+              <p id={`${id}-unchanged`} className="text-small text-muted">
+                {t('admin.users.unchanged')}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <button type="button" className="ims-btn-outline" disabled={saving} onClick={onClose}>
                 {t('admin.actions.cancel')}
@@ -128,7 +230,7 @@ export function EditUserDialog({
                 type="submit"
                 className="ims-btn-primary"
                 aria-disabled={unchanged || saving}
-                aria-describedby={unchanged && !error ? `${id}-unchanged` : undefined}
+                aria-describedby={unchanged && !hasError ? `${id}-unchanged` : undefined}
               >
                 {t('admin.actions.save')}
               </button>

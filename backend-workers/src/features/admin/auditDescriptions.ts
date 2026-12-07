@@ -135,6 +135,7 @@ const SPECIFIC_EVENTS = [
   'session.replaced',
   'employee.createdWithRole',
   'employee.roleChanged',
+  'employee.departmentChanged',
   'field.createdActive',
   'field.createdInactive',
   'field.activated',
@@ -176,6 +177,7 @@ export const AUDIT_EVENT_PARAMS: Record<string, readonly string[]> = {
   'application.createdWithStatus': ['status'],
   'employee.createdWithRole': ['role'],
   'employee.roleChanged': ['fromRole', 'toRole'],
+  'employee.departmentChanged': [],
   'assignment.statusChanged': ['fromAssignmentStatus', 'toAssignmentStatus'],
   'criterion.changed': ['changes'],
   'intervals.changed': ['changes'],
@@ -344,6 +346,10 @@ function describeUpdated(table: AuditedTable, facts: Facts, changed: string[] | 
         : null;
     }
     case 'employees': {
+      // Phase 2B: a department change says so, never which department (no value leaves the database).
+      if (changed !== null && changed.length === 1 && changed[0] === 'department') {
+        return { event: 'employee.departmentChanged' };
+      }
       const from = oneOf(text(facts, 'oldRole'), STAFF_ROLES);
       const to = oneOf(text(facts, 'newRole'), STAFF_ROLES);
       return changed.includes('role') && from && to && from !== to

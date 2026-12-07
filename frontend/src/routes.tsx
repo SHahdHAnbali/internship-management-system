@@ -48,6 +48,11 @@ export const routes: RouteObject[] = [
               import('./features/trainee/TraineeHome').then((m) => ({ Component: m.TraineeHome })),
           },
           {
+            path: 'profile',
+            lazy: () =>
+              import('./features/profile/ProfilePage').then((m) => ({ Component: m.ProfilePage })),
+          },
+          {
             path: 'apply',
             lazy: () =>
               import('./features/trainee/ApplyPage').then((m) => ({ Component: m.ApplyPage })),
@@ -73,6 +78,11 @@ export const routes: RouteObject[] = [
           import('./features/employee/EmployeeArea').then((m) => ({ Component: m.EmployeeArea })),
         children: [
           { index: true, element: <Navigate to="available" replace /> },
+          {
+            path: 'profile',
+            lazy: () =>
+              import('./features/profile/ProfilePage').then((m) => ({ Component: m.ProfilePage })),
+          },
           {
             path: 'available',
             lazy: () =>
@@ -137,6 +147,11 @@ export const routes: RouteObject[] = [
         lazy: () => import('./features/hr/HrArea').then((m) => ({ Component: m.HrArea })),
         children: [
           { index: true, element: <Navigate to="applications" replace /> },
+          {
+            path: 'profile',
+            lazy: () =>
+              import('./features/profile/ProfilePage').then((m) => ({ Component: m.ProfilePage })),
+          },
           {
             path: 'applications',
             lazy: () =>
@@ -265,6 +280,11 @@ export const routes: RouteObject[] = [
           import('./features/admin/AdminLayout').then((m) => ({ Component: m.AdminLayout })),
         children: [
           { index: true, element: <Navigate to="fields" replace /> },
+          {
+            path: 'profile',
+            lazy: () =>
+              import('./features/profile/ProfilePage').then((m) => ({ Component: m.ProfilePage })),
+          },
           {
             path: 'fields',
             lazy: () =>

@@ -75,11 +75,16 @@
       "editTitle": "Edit user: {{name}}",
       "currentRole": "Current role",
       "newRole": "New role",
-      "unchanged": "Choose a different role to save a change.",
+      "unchanged": "Change the department or the role to save.",
       "confirmAdminTitle": "Grant Admin access?",
       "confirmAdminText": "{{name}} will get full access to the Admin pages: users and their roles (including other Admins), fields, evaluation criteria, settings, the certificate template, reports and the audit log. Grant Admin only to someone who needs it.",
       "confirmAdmin": "Grant Admin",
-      "back": "Back"
+      "back": "Back",
+      "newDepartment": "Department",
+      "departmentTooLong": "The department can be at most {{max}} characters.",
+      "departmentInvalid": "The department is not valid. Check it and try again.",
+      "partialSaved": "The department was saved, but the role was not changed.",
+      "ownRoleLocked": "You cannot change your own role. You can change your department."
     },
     "acceptedTrainees": {
       "title": "Accepted trainees",
@@ -406,7 +411,8 @@
         },
         "employee": {
           "createdWithRole": "A staff account was created with the {{role}} role",
-          "roleChanged": "A staff account's role was changed from {{fromRole}} to {{toRole}}"
+          "roleChanged": "A staff account's role was changed from {{fromRole}} to {{toRole}}",
+          "departmentChanged": "A staff account’s department was changed"
         },
         "field": {
           "createdActive": "A training field was added (active)",
@@ -1355,5 +1361,22 @@
     "unsupportedFile": "This file type is not supported.",
     "tooManyRequests": "Too many attempts. Please wait a moment, then try again.",
     "generic": "Something went wrong. Please try again; if it keeps happening, contact the IMS administrator."
+  },
+  "profile": {
+    "nav": "My profile",
+    "title": "My profile",
+    "account": "Account",
+    "name": "Full name",
+    "email": "E-mail",
+    "role": "Role",
+    "notRecorded": "Not recorded yet",
+    "readOnlyStaff": "Your name and e-mail come from your company Google account; your role and department are set by an Admin. They cannot be changed here.",
+    "readOnlyTrainee": "Your e-mail is the address you sign in with. It cannot be changed here.",
+    "traineeDetailsTitle": "Personal and study details",
+    "traineeDetails": "Your name, phone, university and study details are recorded with your application, and are managed from My applications.",
+    "traineeDetailsLink": "Go to My applications",
+    "department": "Department",
+    "notSet": "Not set",
+    "retry": "Try again"
   }
 }

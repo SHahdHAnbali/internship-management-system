@@ -14,7 +14,7 @@ import {
 import { DomainError, NotFoundError } from '../../domain/errors';
 import { uuidV7 } from '../../domain/uuid';
 import { bindJson, type RequestSchema, type RoleValue } from '../../http/body';
-import { endpointFailure, json, statusProblem } from '../../http/problems';
+import { endpointFailure, json, statusProblem, validationProblem } from '../../http/problems';
 import { routeId, type Route } from '../../http/routes';
 
 /**
@@ -54,6 +54,14 @@ const updateCriterionRequest: RequestSchema = {
 const changeRoleRequest: RequestSchema = {
   typeName: 'Ims.Application.Admin.Users.ChangeUserRoleRequest',
   properties: [{ name: 'Role', kind: 'role' }],
+};
+
+/** Phase 2B: the department only (Admin), stored trimmed, empty as null (`employees.department`, at most 200). */
+export const DEPARTMENT_MAX_LENGTH = 200;
+const changeDepartmentRequest: RequestSchema = {
+  typeName: 'Ims.Application.Admin.Users.ChangeUserDepartmentRequest',
+  properties: [{ name: 'Department', kind: 'string' }],
+  rejectUnmapped: true,
 };
 
 const days = { min: 1, max: 365, minText: '1', maxText: '365' };
@@ -311,6 +319,58 @@ export const adminRoutes: Route[] = [
         }
 
         return json(toUser({ ...employee, role }));
+      });
+    },
+  },
+  {
+    // Phase 2B (owner decisions): an Admin sets any staff member's department, their own included. Only the department
+    // changes; the role rules (no own role change, at least one Admin) concern roles and are untouched. Like a role
+    // change, it locks the Admin rows first (the same order, so the two never deadlock) and checks that the caller is
+    // still an Admin once the locks are held. Audited by the table's trigger like every write.
+    method: 'PUT',
+    path: '/api/admin/users/:id/department',
+    policy: 'Admin',
+    async handle(c) {
+      const id = routeId(c);
+      // The property must be sent (null clears it): an empty body never clears a department by accident.
+      const raw: unknown = await c.req.raw
+        .clone()
+        .json()
+        .catch(() => null);
+      const sent =
+        typeof raw === 'object' && raw !== null && Object.keys(raw).some((k) => k.toLowerCase() === 'department');
+      const body = await bindJson<{ department: string | null }>(c.req.raw, changeDepartmentRequest, c.var.traceId);
+      if (!body.ok) return body.response;
+      if (!sent) return validationProblem({ Department: ['The Department field is required.'] }, c.var.traceId);
+      const trimmed = body.value.department?.trim() ?? '';
+      if (trimmed.length > DEPARTMENT_MAX_LENGTH) {
+        return validationProblem(
+          { Department: [`The field Department must be a string with a maximum length of ${DEPARTMENT_MAX_LENGTH}.`] },
+          c.var.traceId,
+        );
+      }
+      const department = trimmed === '' ? null : trimmed;
+      const actorId = c.var.user!.id;
+
+      return c.var.db.transaction(c.var.actor, async (tx) => {
+        const { rows: admins } = await tx.query<{ id: string }>(
+          "SELECT id FROM employees WHERE role = 'Admin' ORDER BY id FOR NO KEY UPDATE",
+        );
+        const employee = await single<EmployeeRow>(
+          tx,
+          'SELECT id, full_name, email, department, role, xmin::text AS version FROM employees WHERE id = $1 FOR NO KEY UPDATE',
+          id,
+          'Employee',
+        );
+        if (!admins.some((admin) => admin.id === actorId)) return statusProblem(403, c.var.traceId, true);
+        if (department !== employee.department) {
+          await updateOrConflict(tx, 'UPDATE employees SET department = $1 WHERE id = $2 AND xmin = $3::xid', [
+            department,
+            id,
+            employee.version,
+          ]);
+        }
+        return json(toUser({ ...employee, department }));
       });
     },
   },
