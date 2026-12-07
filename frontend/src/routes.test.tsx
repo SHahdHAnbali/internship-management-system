@@ -4,6 +4,7 @@ import { RouterProvider } from 'react-router/dom';
 import { AuthProvider } from './auth/AuthProvider';
 import type { SessionUser, UserRole } from './auth/models';
 import { ToastProvider } from './components/Toast';
+import { AdminLayout } from './features/admin/AdminLayout';
 import { I18nContext } from './i18n/context';
 import { routes } from './routes';
 import { fakeAuth, mockFetch, renderRoutes, testI18n } from './test/render';
@@ -19,6 +20,31 @@ const user = (role: UserRole | null): SessionUser => ({
 });
 
 const homepageTitle = () => screen.queryByRole('heading', { level: 1, name: /home\.titleAccent/ });
+
+// The Admin area preloads its pages' code in the background. Imports already started are awaited before the test
+// environment goes away (a page that cannot be loaded fails here); one not started yet is cancelled when the area unmounts.
+afterAll(async () => {
+  await AdminLayout.pagesPreload();
+});
+
+describe('Admin page preload (runs first: the preload happens once per page load)', () => {
+  const admin = () =>
+    renderRoutes(routes, { url: '/admin', auth: fakeAuth({ user: user('Admin') }) });
+  const elapse = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('is cancelled when the Admin area closes before it starts, and a later visit preloads normally', async () => {
+    mockFetch(() => [200, []]);
+    const first = admin();
+    await waitFor(() => expect(first.router.state.location.pathname).toBe('/admin/fields'));
+    first.unmount(); // before the preload is due (it waits for the browser to be idle, 200 ms without that)
+    await elapse(400);
+    expect(AdminLayout.pagesPreload()).toBeNull();
+
+    const second = admin();
+    await waitFor(() => expect(AdminLayout.pagesPreload()).not.toBeNull());
+    second.unmount(); // started: it runs to its end, awaited after the file
+  });
+});
 
 describe('opening / with the session already known', () => {
   beforeEach(() => mockFetch(() => [200, []])); // the area pages may load their data

@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import arMessages from '../../../public/i18n/ar.json?raw';
 import enMessages from '../../../public/i18n/en.json?raw';
@@ -36,7 +36,7 @@ describe('the account page of a Google user without a trainee or staff account',
   it('explains the e-mail registration and opens the e-mail sign-in, ending the Google session', async () => {
     const { auth, router } = setup();
     expect(await screen.findByText('areas.accountNoAccess')).toBeInTheDocument();
-    expect(screen.getByText('New Person')).toBeInTheDocument();
+    expect(within(screen.getByRole('main')).getByText('New Person')).toBeInTheDocument();
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'areas.accountUseEmail' }));
     expect(auth.signOut).toHaveBeenCalledTimes(1);

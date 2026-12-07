@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../../auth/context';
 import { SIGNING_OUT } from '../../auth/models';
 import { LanguageSwitch } from '../../components/LanguageSwitch';
+import { UserIdentity } from '../../components/UserIdentity';
 import { useI18n } from '../../i18n/context';
 import { adminCache } from './adminCache';
 import { prefetchCertificateTemplate } from './certificate/prefetch';
@@ -36,7 +37,7 @@ export function AdminLayout() {
   const openedAt = useRef(useLocation().pathname);
 
   // Fetch the code of every Admin page once the area is open, so switching pages never waits for a download.
-  useEffect(() => preloadAdminPages(), []);
+  useEffect(() => preloadAdminPages(), []); // returns its cleanup: cancels a preload not started yet
   // And the saved certificate template, unless the area opened on the editor itself (which loads it anyway).
   useEffect(() => {
     if (!openedAt.current.startsWith('/admin/certificate')) prefetchCertificateTemplate(user?.id);
@@ -59,12 +60,7 @@ export function AdminLayout() {
             <LanguageSwitch />
             {user && (
               <>
-                <span
-                  className="hidden max-w-48 truncate text-small text-muted lg:inline"
-                  title={user.email}
-                >
-                  {user.name ?? user.email}
-                </span>
+                <UserIdentity />
                 <button
                   type="button"
                   className="ims-btn-outline"
@@ -173,23 +169,65 @@ export function PageHeader({ title, children }: { title: string; children?: Reac
   );
 }
 
-let preloaded = false;
+/** Mounted Admin areas, and whether their page preload is waiting to start or has started (once per page load). */
+let adminAreasMounted = 0;
+let preloadState: 'idle' | 'scheduled' | 'started' = 'idle';
+let preloadImports: Promise<unknown> | null = null;
+let cancelScheduledPreload: (() => void) | null = null;
 
-function preloadAdminPages() {
-  if (preloaded) return;
-  preloaded = true;
-  const load = () => {
-    void import('./FieldsPage');
-    void import('./CriteriaPage');
-    void import('./UsersPage');
-    void import('./AcceptedTraineesPage');
-    void import('./ReportsPage');
-    void import('./AuditLogPage');
-    void import('../../reports/MonthlyReport');
-    void import('../../reports/FieldsReport');
-    void import('./SettingsPage');
-    void import('./certificate/CertificateTemplatePage');
+/**
+ * The Admin pages' preload once its imports have started, else null. Tests await it, so no import outlives the test
+ * environment; it rejects if a page cannot be loaded (that is not hidden from them). A property of the component, so
+ * this file still exports components only (fast refresh).
+ */
+AdminLayout.pagesPreload = (): Promise<unknown> | null => preloadImports;
+
+/**
+ * Fetches the code of every Admin page once the area is open, when the browser is idle, so switching pages never waits
+ * for a download. Returns the cleanup of the mounting component: when the last Admin area unmounts before the preload
+ * started, it is cancelled and may be scheduled again by a later mount; once started it runs to its end. A page that
+ * cannot be preloaded is reported here (its route still loads it, and reports a failure, when it is opened).
+ */
+function preloadAdminPages(): () => void {
+  adminAreasMounted++;
+  if (preloadState === 'idle') {
+    preloadState = 'scheduled';
+    const load = () => {
+      preloadState = 'started';
+      cancelScheduledPreload = null;
+      preloadImports = Promise.all([
+        import('./FieldsPage'),
+        import('./CriteriaPage'),
+        import('./UsersPage'),
+        import('./AcceptedTraineesPage'),
+        import('./ReportsPage'),
+        import('./AuditLogPage'),
+        import('../../reports/MonthlyReport'),
+        import('../../reports/FieldsReport'),
+        import('./SettingsPage'),
+        import('./certificate/CertificateTemplatePage'),
+      ]);
+      preloadImports.catch((error: unknown) =>
+        console.warn(
+          'IMS: the Admin pages could not be preloaded; each page loads when opened.',
+          error,
+        ),
+      );
+    };
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(load);
+      cancelScheduledPreload = () => window.cancelIdleCallback(id);
+    } else {
+      const timer = setTimeout(load, 200);
+      cancelScheduledPreload = () => clearTimeout(timer);
+    }
+  }
+  return () => {
+    adminAreasMounted--;
+    if (adminAreasMounted === 0 && preloadState === 'scheduled') {
+      cancelScheduledPreload?.();
+      cancelScheduledPreload = null;
+      preloadState = 'idle';
+    }
   };
-  if ('requestIdleCallback' in window) window.requestIdleCallback(load);
-  else setTimeout(load, 200);
 }

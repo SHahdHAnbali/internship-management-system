@@ -22,6 +22,21 @@ export interface MockResponse {
   body?: unknown;
 }
 
+/**
+ * Notified when the API refuses a request with 403 (the path, without the base URL). The session check
+ * (`AuthProvider`) uses it to find out whether the signed-in user's role changed meanwhile. Requests under `/auth/`
+ * are not reported: a 403 there already means "signed out", and reporting it would only repeat that check.
+ */
+type ForbiddenListener = (path: string) => void;
+const forbiddenListeners = new Set<ForbiddenListener>();
+
+export function onForbidden(listener: ForbiddenListener): () => void {
+  forbiddenListeners.add(listener);
+  return () => {
+    forbiddenListeners.delete(listener);
+  };
+}
+
 /** Local Admin Preview Mode only: answers some requests in the browser (see src/features/admin/preview). */
 export type ApiMock = (method: string, url: string, body: unknown) => Promise<MockResponse> | null;
 
@@ -75,6 +90,9 @@ export async function apiRequest<T>(method: string, path: string, body?: unknown
       throw new ApiError(503, { code: 'api_unavailable' });
     }
 
+    if (response.status === 403 && !path.startsWith('/auth/')) {
+      for (const listener of forbiddenListeners) listener(path);
+    }
     throw new ApiError(response.status, payload);
   }
 

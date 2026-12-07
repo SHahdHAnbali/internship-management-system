@@ -792,6 +792,7 @@ describe('CertificateTemplatePage', () => {
 
     await user.click(button('admin.certificate.save'));
     const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert).toHaveFocus()); // the summary takes the focus first (requestAnimationFrame)
     expect(within(alert).getByText('admin.certificate.errors.summary')).toBeInTheDocument();
     expect(editable('Title (Arabic)')).toHaveAttribute('aria-invalid', 'true');
     expect(puts(fetchMock)).toHaveLength(0);
@@ -968,7 +969,11 @@ describe('CertificateTemplatePage', () => {
     await user.type(await screen.findByRole('textbox', { name: 'Title (Arabic)' }), '!');
     await router.navigate('/admin/fields');
     expect(await screen.findByText('admin.certificate.leaveMessage')).toBeInTheDocument();
-    await user.click(button('admin.certificate.stay'));
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'admin.certificate.stay',
+      }),
+    );
     expect(router.state.location.pathname).toBe('/admin/certificate');
 
     await router.navigate('/admin/fields');
