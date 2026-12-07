@@ -71,18 +71,22 @@ describe('AuditLogPage', () => {
       within(screen.getByRole('table'))
         .getAllByRole('columnheader')
         .map((h) => h.textContent),
-    ).toEqual(['Time', 'Description', 'Actor', 'Operation', 'Table', 'Record']);
+    ).toEqual(['Date & Time', 'Description', 'Actor', 'Actor Type', 'Action']);
     const [first, second] = rows();
     expect(document.body.textContent).not.toContain('987654321');
     expect(within(first!).getByText('Synthetic Admin')).toBeInTheDocument();
     expect(within(first!).getByText('Staff · current role: Admin')).toBeInTheDocument();
-    expect(within(first!).getByText(ADMIN_ID)).toBeInTheDocument();
     expect(within(first!).getByText('Changed')).toBeInTheDocument();
-    expect(within(first!).getByText('Fields')).toBeInTheDocument();
+    // Not shown: the actor's id, the table and the record (they stay in the API response only).
+    expect(document.body.textContent).not.toContain(ADMIN_ID);
+    expect(within(first!).queryByText('Fields')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('01a1aaaa-0000-7000-8000-000000000012');
     // No description from the API (an older Worker): what the table and operation say.
     expect(within(first!).getByText('A training field was updated')).toBeInTheDocument();
-    expect(within(second!).getByText('Not signed in')).toBeInTheDocument();
-    expect(within(second!).getByText('Hidden')).toBeInTheDocument();
+    // Not an account: no name ("—"), the kind in the Actor type column.
+    expect(within(second!).getAllByRole('cell')[2]).toHaveTextContent(/^—$/);
+    expect(within(second!).getAllByRole('cell')[3]).toHaveTextContent(/^Not signed in$/);
+    expect(within(second!).queryByText('Hidden')).not.toBeInTheDocument();
     expect(within(second!).getByText('A sign-in session started')).toBeInTheDocument();
 
     expect(document.body.textContent).not.toMatch(
@@ -114,17 +118,10 @@ describe('AuditLogPage', () => {
       ),
     );
 
-    // Actor id: applied only when complete.
-    const actor = screen.getByLabelText('admin.auditLog.actorId');
-    const calls = auditCalls(fetchMock).length;
-    await user.type(actor, '01a181df');
-    expect(actor).toHaveAttribute('aria-invalid', 'true');
-    expect(actor).toHaveAccessibleDescription('admin.auditLog.actorIdInvalid');
-    expect(auditCalls(fetchMock)).toHaveLength(calls);
-    await user.clear(actor);
-    await user.type(actor, ADMIN_ID.toUpperCase());
-    await waitFor(() => expect(last()).toContain(`actorId=${ADMIN_ID}`));
-    expect(actor).toHaveAttribute('aria-invalid', 'false');
+    // There is no actor id filter.
+    expect(screen.queryByLabelText('admin.auditLog.actorId')).not.toBeInTheDocument();
+    expect(screen.queryByText('admin.auditLog.actorId')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('search')).getAllByRole('combobox')).toHaveLength(3);
 
     // Dates: from the start of the first day to the start of the day after the last, on this device.
     await user.type(screen.getByLabelText('admin.auditLog.from'), '2031-02-01');
@@ -140,10 +137,10 @@ describe('AuditLogPage', () => {
       operation: 'INSERT',
       table: 'contact_logs',
       actorType: 'Staff',
-      actorId: ADMIN_ID,
       from,
       to,
     });
+    expect(auditCalls(fetchMock).some((url) => url.includes('actorId'))).toBe(false);
 
     // Back to any operation.
     await user.selectOptions(screen.getByLabelText('admin.auditLog.operation'), '');
@@ -164,12 +161,14 @@ describe('AuditLogPage', () => {
   });
 
   it('loads older entries with the cursor the API gave, until there are no more', async () => {
+    // Told apart by the actor's name (the record id is not shown).
+    const named = (n: number) => entry(n, { actorName: `Actor ${String(n).padStart(2, '0')}` });
     const fetchMock = api((url) =>
       url.includes('cursor=c1.FIRST')
-        ? [200, { hasMore: true, nextCursor: 'c1.SECOND', entries: [entry(10), entry(9)] }]
+        ? [200, { hasMore: true, nextCursor: 'c1.SECOND', entries: [named(10), named(9)] }]
         : url.includes('cursor=c1.SECOND')
-          ? [200, { hasMore: false, nextCursor: null, entries: [entry(8)] }]
-          : [200, { hasMore: true, nextCursor: 'c1.FIRST', entries: [entry(12), entry(11)] }],
+          ? [200, { hasMore: false, nextCursor: null, entries: [named(8)] }]
+          : [200, { hasMore: true, nextCursor: 'c1.FIRST', entries: [named(12), named(11)] }],
     );
     open();
     const user = userEvent.setup();
@@ -178,9 +177,13 @@ describe('AuditLogPage', () => {
     await waitFor(() => expect(rows()).toHaveLength(4));
     await user.click(screen.getByRole('button', { name: 'admin.auditLog.loadMore' }));
     await waitFor(() => expect(rows()).toHaveLength(5));
-    expect(
-      rows().map((r) => within(r).getAllByRole('cell').at(-1)!.textContent!.slice(-2)),
-    ).toEqual(['12', '11', '10', '09', '08']);
+    expect(rows().map((r) => within(r).getAllByRole('cell')[2]!.textContent!.slice(-2))).toEqual([
+      '12',
+      '11',
+      '10',
+      '09',
+      '08',
+    ]);
     expect(auditCalls(fetchMock)).toEqual([
       '/api/admin/audit-logs',
       '/api/admin/audit-logs?cursor=c1.FIRST',
@@ -219,9 +222,23 @@ describe('AuditLogPage', () => {
   });
 
   it.each([
-    ['ar', arMessages, 'سجل التغييرات', 'تعديل', 'المجالات', 'موظف · الدور الحالي: المدير', 'مخفي'],
-    ['en', enMessages, 'Audit log', 'Changed', 'Fields', 'Staff · current role: Admin', 'Hidden'],
-  ] as const)('reads in %s', async (language, raw, title, changed, fields, staff, hidden) => {
+    [
+      'ar',
+      arMessages,
+      'سجل التغييرات',
+      'تعديل',
+      'موظف · الدور الحالي: المدير',
+      ['التاريخ والوقت', 'الوصف', 'المنفّذ', 'نوع المنفّذ', 'الإجراء'],
+    ],
+    [
+      'en',
+      enMessages,
+      'Audit log',
+      'Changed',
+      'Staff · current role: Admin',
+      ['Date & Time', 'Description', 'Actor', 'Actor Type', 'Action'],
+    ],
+  ] as const)('reads in %s', async (language, raw, title, changed, staff, headers) => {
     api(() => [
       200,
       {
@@ -231,11 +248,14 @@ describe('AuditLogPage', () => {
     ]);
     open(testI18n(JSON.parse(raw), language));
     expect(await screen.findByRole('heading', { level: 1, name: title })).toBeInTheDocument();
-    const [first, second] = rows();
+    expect(
+      within(screen.getByRole('table'))
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(headers);
+    const [first] = rows();
     expect(within(first!).getByText(changed)).toBeInTheDocument();
-    expect(within(first!).getByText(fields)).toBeInTheDocument();
-    expect(within(first!).getByText(staff)).toBeInTheDocument();
-    expect(within(second!).getByText(hidden)).toBeInTheDocument();
+    expect(within(first!).getAllByRole('cell')[3]).toHaveTextContent(staff);
   });
 
   describe('who acted', () => {
@@ -269,42 +289,38 @@ describe('AuditLogPage', () => {
       entry(4, { actorType: 'System', ...none }),
       entry(3, { actorType: 'Database', ...none }),
     ];
+    /** Each row's Actor and Actor type cells. */
     const actorLines = () =>
-      rows().map((r) =>
-        Array.from(within(r).getAllByRole('cell')[2]!.querySelectorAll('span')).map(
-          (span) => span.textContent,
-        ),
-      );
+      rows().map((r) => {
+        const cells = within(r).getAllByRole('cell');
+        return [cells[2]!.textContent, cells[3]!.textContent];
+      });
 
     it.each([
       [
         'en',
         enMessages,
         [
-          ['Synthetic HR', 'Staff · current role: HR', '01a1bbbb-0000-7000-8000-000000000009'],
-          ['Synthetic Trainee', 'Trainee', '01a1cccc-0000-7000-8000-000000000008'],
-          ['Trainee (name not entered yet)', 'Trainee', '01a1cccc-0000-7000-8000-000000000007'],
-          ['Unknown user', 'Staff', '01a1dddd-0000-7000-8000-000000000006'],
-          ['Not signed in'],
-          ['System'],
-          ['Database'],
+          ['Synthetic HR', 'Staff · current role: HR'],
+          ['Synthetic Trainee', 'Trainee'],
+          ['Trainee (name not entered yet)', 'Trainee'],
+          ['Unknown user', 'Staff'],
+          ['—', 'Not signed in'],
+          ['—', 'System'],
+          ['—', 'Database'],
         ],
       ],
       [
         'ar',
         arMessages,
         [
-          [
-            'Synthetic HR',
-            'موظف · الدور الحالي: الموارد البشرية',
-            '01a1bbbb-0000-7000-8000-000000000009',
-          ],
-          ['Synthetic Trainee', 'متدرب', '01a1cccc-0000-7000-8000-000000000008'],
-          ['متدرب (لم يُدخل اسمه بعد)', 'متدرب', '01a1cccc-0000-7000-8000-000000000007'],
-          ['مستخدم غير معروف', 'موظف', '01a1dddd-0000-7000-8000-000000000006'],
-          ['غير مسجّل الدخول'],
-          ['النظام'],
-          ['قاعدة البيانات'],
+          ['Synthetic HR', 'موظف · الدور الحالي: الموارد البشرية'],
+          ['Synthetic Trainee', 'متدرب'],
+          ['متدرب (لم يُدخل اسمه بعد)', 'متدرب'],
+          ['مستخدم غير معروف', 'موظف'],
+          ['—', 'غير مسجّل الدخول'],
+          ['—', 'النظام'],
+          ['—', 'قاعدة البيانات'],
         ],
       ],
     ] as const)('names each kind of actor, name first (%s)', async (language, raw, expected) => {
@@ -312,10 +328,11 @@ describe('AuditLogPage', () => {
       open(testI18n(JSON.parse(raw), language));
       await screen.findByRole('table');
       expect(actorLines()).toEqual(expected);
-      // The name is the prominent line; the recorded id is secondary.
-      const firstLines = within(rows()[0]!).getAllByRole('cell')[2]!.querySelectorAll('span');
-      expect(firstLines[0]!.className).toContain('font-semibold');
-      expect(firstLines[2]!.className).toContain('text-muted');
+      // The name is prominent; the actor type is secondary; no recorded id is shown.
+      const cells = within(rows()[0]!).getAllByRole('cell');
+      expect(cells[2]!.className).toContain('font-semibold');
+      expect(cells[3]!.className).toContain('text-muted');
+      expect(document.body.textContent).not.toMatch(/01a1(bbbb|cccc|dddd)-/);
     });
 
     it('keeps names when older entries are loaded', async () => {
@@ -367,7 +384,8 @@ describe('AuditLogPage', () => {
       expect(rows().map((r) => within(r).getAllByRole('cell')[1]!.textContent)).toEqual(
         descriptions,
       );
-      expect(within(rows()[1]!).getByText(otherTable)).toBeInTheDocument();
+      // The table is not a column any more: its label is not shown.
+      expect(within(rows()[1]!).queryByText(otherTable)).not.toBeInTheDocument();
       expect(document.body.textContent).not.toMatch(/admin\.auditLog|a_future_table/);
     },
   );

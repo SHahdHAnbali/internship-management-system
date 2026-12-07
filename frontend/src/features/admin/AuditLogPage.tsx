@@ -12,38 +12,28 @@ import {
   type AuditFilters,
 } from './models';
 
+type Translate = ReturnType<typeof useI18n>['t'];
+const isAccount = (entry: AuditEntry) =>
+  entry.actorType === 'Staff' || entry.actorType === 'Trainee';
+
 /**
- * Who acted: the account's name first, then what kind of actor it is (for staff, their current role, which may differ
- * from their role when they acted), then the recorded id in small print (for the actor filter).
+ * Who acted (Actor column): the account's name; "—" when it is not an account (system, database, not signed in), whose
+ * kind is in the Actor type column. The recorded id is not shown.
  */
-function ActorCell({ entry }: { entry: AuditEntry }) {
-  const { t } = useI18n();
-  const account = entry.actorType === 'Staff' || entry.actorType === 'Trainee';
-  const name = !account
-    ? t(`admin.auditLog.actorTypes.${entry.actorType}`)
+function actorName(t: Translate, entry: AuditEntry) {
+  return !isAccount(entry)
+    ? '—'
     : !entry.actorKnown
       ? t('admin.auditLog.unknownUser')
       : (entry.actorName ?? t('admin.auditLog.traineeWithoutName'));
-  return (
-    <>
-      <span className="block font-semibold text-heading">{name}</span>
-      {account && (
-        <span className="block text-small text-muted">
-          {entry.actorType === 'Staff' && entry.actorCurrentRole
-            ? t('admin.auditLog.staffCurrentRole', { role: t(`roles.${entry.actorCurrentRole}`) })
-            : t(`admin.auditLog.actorTypes.${entry.actorType}`)}
-        </span>
-      )}
-      {entry.actorId && (
-        <span dir="ltr" className="block break-all text-small text-muted">
-          {entry.actorId}
-        </span>
-      )}
-    </>
-  );
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** What kind of actor it is (Actor type column): for staff, their current role, which may differ from their role when they acted. */
+function actorTypeLabel(t: Translate, entry: AuditEntry) {
+  return entry.actorType === 'Staff' && entry.actorCurrentRole
+    ? t('admin.auditLog.staffCurrentRole', { role: t(`roles.${entry.actorCurrentRole}`) })
+    : t(`admin.auditLog.actorTypes.${entry.actorType}`);
+}
 
 /** The start of a calendar day (`YYYY-MM-DD`) on this device, plus `days`, as an instant. */
 function localDay(value: string, days = 0): string {
@@ -55,7 +45,6 @@ interface Inputs {
   operation: string;
   table: string;
   actorType: string;
-  actorId: string;
   fromDate: string;
   toDate: string;
 }
@@ -64,7 +53,6 @@ const NO_INPUTS: Inputs = {
   operation: '',
   table: '',
   actorType: '',
-  actorId: '',
   fromDate: '',
   toDate: '',
 };
@@ -72,8 +60,9 @@ const NO_INPUTS: Inputs = {
 /**
  * Admin: the audit log (PDF §5 «سجل التغييرات»; owner decision AD-51: Admin only, read-only, sensitive data hidden).
  * Every recorded change, newest first, with what happened in words (in the reader's language, derived from safe facts of
- * the record; requirements ADL-01 to ADL-06), who made it, when, on which table and record; never the stored values.
- * Filters: operation, table, actor (type and id) and a date range (whole days on this device). Load More adds older
+ * the record; requirements ADL-01 to ADL-06), when, who made it, what kind of actor it was and the action; never the
+ * stored values. The table and record are not shown as columns (the description names what changed).
+ * Filters: operation, table, actor type and a date range (whole days on this device). Load More adds older
  * entries.
  */
 export function AuditLogPage() {
@@ -89,14 +78,13 @@ export function AuditLogPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
 
-  const actorIdValid = !inputs.actorId.trim() || UUID.test(inputs.actorId.trim());
   const rangeInvalid = Boolean(inputs.fromDate && inputs.toDate && inputs.toDate < inputs.fromDate);
   // Only valid values are applied; an invalid one is flagged next to its input.
   const filters: AuditFilters = {
     operation: inputs.operation,
     table: inputs.table,
     actorType: inputs.actorType,
-    actorId: actorIdValid ? inputs.actorId.trim().toLowerCase() : '',
+    actorId: '', // no actor id filter in the page (an empty value is left out of the request)
     from: inputs.fromDate ? localDay(inputs.fromDate) : '',
     to: inputs.toDate && !rangeInvalid ? localDay(inputs.toDate, 1) : '', // the whole last day
   };
@@ -194,27 +182,6 @@ export function AuditLogPage() {
           t(`admin.auditLog.actorTypes.${v}`),
         )}
         <div className="flex flex-col gap-1">
-          <label className="ims-label" htmlFor={`${id}-actor`}>
-            {t('admin.auditLog.actorId')}
-          </label>
-          <input
-            id={`${id}-actor`}
-            className="ims-input"
-            dir="ltr"
-            spellCheck={false}
-            autoComplete="off"
-            value={inputs.actorId}
-            aria-invalid={!actorIdValid}
-            aria-describedby={actorIdValid ? undefined : `${id}-actor-error`}
-            onChange={(e) => set('actorId', e.target.value)}
-          />
-          {!actorIdValid && (
-            <p id={`${id}-actor-error`} className="ims-error">
-              {t('admin.auditLog.actorIdInvalid')}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-col gap-1">
           <label className="ims-label" htmlFor={`${id}-from`}>
             {t('admin.auditLog.from')}
           </label>
@@ -270,9 +237,8 @@ export function AuditLogPage() {
                   <th scope="col">{t('admin.auditLog.time')}</th>
                   <th scope="col">{t('admin.auditLog.descriptionColumn')}</th>
                   <th scope="col">{t('admin.auditLog.actor')}</th>
-                  <th scope="col">{t('admin.auditLog.operation')}</th>
-                  <th scope="col">{t('admin.auditLog.table')}</th>
-                  <th scope="col">{t('admin.auditLog.record')}</th>
+                  <th scope="col">{t('admin.auditLog.actorTypeColumn')}</th>
+                  <th scope="col">{t('admin.auditLog.actionColumn')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -281,21 +247,10 @@ export function AuditLogPage() {
                   <tr key={index}>
                     <td>{new Date(entry.occurredAt).toLocaleString(language)}</td>
                     <td className="min-w-56">{describeEntry(t, entry)}</td>
-                    <td>
-                      <ActorCell entry={entry} />
-                    </td>
+                    <td className="font-semibold text-heading">{actorName(t, entry)}</td>
+                    <td className="text-muted!">{actorTypeLabel(t, entry)}</td>
                     <td>
                       <span className="ims-badge">{labelOf(t, 'operations', entry.operation)}</span>
-                    </td>
-                    <td>{labelOf(t, 'tables', entry.table)}</td>
-                    <td>
-                      {entry.entityId ? (
-                        <span dir="ltr" className="break-all text-small">
-                          {entry.entityId}
-                        </span>
-                      ) : (
-                        <span className="text-muted">{t('admin.auditLog.recordHidden')}</span>
-                      )}
                     </td>
                   </tr>
                 ))}

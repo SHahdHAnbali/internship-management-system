@@ -329,7 +329,7 @@
       "from": "From date",
       "to": "To date",
       "rangeInvalid": "The end date must be on or after the start date.",
-      "time": "Time",
+      "time": "Date & Time",
       "actor": "Actor",
       "record": "Record",
       "recordHidden": "Hidden",
@@ -562,7 +562,9 @@
           "created": "A certificate management event was recorded",
           "updated": "A certificate management event was changed"
         }
-      }
+      },
+      "actorTypeColumn": "Actor Type",
+      "actionColumn": "Action"
     }
   },
   "preview": {
