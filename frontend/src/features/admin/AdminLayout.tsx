@@ -24,7 +24,6 @@ const LINKS: AdminNavLink[] = [
   { path: 'audit-log', label: 'admin.nav.auditLog' },
   { path: 'settings', label: 'admin.nav.settings' },
   { path: 'certificate', label: 'admin.nav.certificate' },
-  { path: 'profile', label: 'profile.nav' },
 ];
 
 /**
@@ -48,20 +47,23 @@ export function AdminLayout() {
     <>
       <header className="sticky top-0 z-10 border-b border-divider bg-surface">
         <div className="mx-auto flex min-h-header max-w-content items-center gap-3 px-gutter">
-          <NavLink
-            to="/admin"
-            className="flex min-w-0 flex-1 items-center gap-2 font-bold tracking-[-0.01em] text-heading hover:text-heading"
-          >
-            <span className="size-2.5 flex-none rounded-full bg-brand" aria-hidden="true" />
-            <span className="min-w-0 truncate text-[1.0625rem]">{t('app.title')}</span>
-            <span className="ims-badge flex-none">{t('admin.title')}</span>
-          </NavLink>
+          {/* The brand, and directly below it who is signed in (with the My profile menu). */}
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-1 py-2">
+            <NavLink
+              to="/admin"
+              className="flex min-w-0 max-w-full items-center gap-2 font-bold tracking-[-0.01em] text-heading hover:text-heading"
+            >
+              <span className="size-2.5 flex-none rounded-full bg-brand" aria-hidden="true" />
+              <span className="min-w-0 truncate text-[1.0625rem]">{t('app.title')}</span>
+              <span className="ims-badge flex-none">{t('admin.title')}</span>
+            </NavLink>
+            <UserIdentity />
+          </div>
 
           <div className="flex flex-none items-center gap-1">
             <LanguageSwitch />
             {user && (
               <>
-                <UserIdentity />
                 <button
                   type="button"
                   className="ims-btn-outline"

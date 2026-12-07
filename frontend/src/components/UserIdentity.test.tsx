@@ -1,4 +1,5 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import arMessages from '../../public/i18n/ar.json?raw';
 import enMessages from '../../public/i18n/en.json?raw';
 import type { SessionUser } from '../auth/models';
@@ -6,6 +7,7 @@ import { AdminLayout } from '../features/admin/AdminLayout';
 import { fakeAuth, mockFetch, renderPage, renderRoutes, testI18n } from '../test/render';
 import { AreaShell } from './AreaShell';
 import { UserIdentity } from './UserIdentity';
+import { routes } from '../routes';
 
 const person = (overrides: Partial<SessionUser> = {}): SessionUser => ({
   id: 'u1',
@@ -97,5 +99,118 @@ describe('every area header shows who is signed in', () => {
     expect(identity).toHaveTextContent('Admin User');
     expect(identity).toHaveTextContent('roles.Admin');
     expect(identity).not.toHaveClass('hidden');
+  });
+});
+
+describe('the identity menu (My profile), under the logo of every area', () => {
+  const AREAS = [
+    ['Admin', '/admin/fields', '/admin/profile'],
+    ['HR', '/hr/applications', '/hr/profile'],
+    ['Employee', '/employee/available', '/employee/profile'],
+    ['Trainee', '/trainee', '/trainee/profile'],
+  ] as const;
+  const anyApi = () =>
+    mockFetch((_method, url) =>
+      url.includes('/notifications')
+        ? [200, { unreadCount: 0, hasMore: false, notifications: [] }]
+        : url === '/api/staff/profile'
+          ? [200, { department: null }]
+          : [200, []],
+    );
+
+  it.each(AREAS)(
+    '%s: the identity sits right under the logo/brand; its menu opens My profile; no profile tab',
+    async (role, start, profile) => {
+      anyApi();
+      const { router } = renderRoutes(routes, {
+        url: start,
+        auth: fakeAuth({ user: person({ role }) }),
+      });
+      const header = await screen.findByRole('banner');
+      const identity = await within(header).findByTestId('user-identity');
+      // Directly below the brand: the brand link and the identity share the same column, the brand first.
+      const column = identity.closest<HTMLElement>('div.flex-col')!;
+      expect(column.firstElementChild).toContainElement(
+        within(column).getAllByRole('link')[0]!, // the logo / brand link
+      );
+      expect(identity).toHaveTextContent('Sara Haddad');
+      expect(identity).toHaveTextContent(`roles.${role}`);
+      expect(screen.queryByRole('link', { name: 'profile.nav' })).not.toBeInTheDocument();
+
+      const user = userEvent.setup();
+      expect(identity).toHaveAttribute('aria-haspopup', 'menu');
+      expect(identity).toHaveAttribute('aria-expanded', 'false');
+      await user.click(identity);
+      expect(identity).toHaveAttribute('aria-expanded', 'true');
+      const item = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'profile.nav' });
+      expect(item).toHaveAttribute('href', profile);
+      expect(item).toHaveFocus();
+      await user.click(item);
+      await waitFor(() => expect(router.state.location.pathname).toBe(profile));
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(
+        await within(screen.getByRole('main')).findByRole('heading', {
+          level: 1,
+          name: 'profile.title',
+        }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it('keyboard: Down opens it on the item, Esc closes it and returns the focus; Enter on the button opens it', async () => {
+    anyApi();
+    renderRoutes(routes, { url: '/hr/applications', auth: fakeAuth({ user: person() }) });
+    const identity = await screen.findByTestId('user-identity');
+    const user = userEvent.setup();
+    identity.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'profile.nav' })).toHaveFocus();
+    await user.keyboard('{ArrowDown}'); // a single item: the focus stays
+    expect(screen.getByRole('menuitem', { name: 'profile.nav' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(identity).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('menuitem', { name: 'profile.nav' })).toHaveFocus();
+  });
+
+  it('a click outside closes it, and a second click on the button too', async () => {
+    anyApi();
+    renderRoutes(routes, {
+      url: '/employee/available',
+      auth: fakeAuth({ user: person({ role: 'Employee' }) }),
+    });
+    const identity = await screen.findByTestId('user-identity');
+    const user = userEvent.setup();
+    await user.click(identity);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.click(screen.getByRole('main'));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    await user.click(identity);
+    await user.click(identity);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('the menu is not clipped: it opens over the page from a positioned wrapper, with no hidden overflow above it', async () => {
+    anyApi();
+    renderRoutes(routes, {
+      url: '/admin/fields',
+      auth: fakeAuth({ user: person({ role: 'Admin' }) }),
+    });
+    const identity = await screen.findByTestId('user-identity');
+    await userEvent.setup().click(identity);
+    const menu = screen.getByRole('menu');
+    expect(menu).toHaveClass('absolute', 'top-full', 'start-0', 'z-30');
+    expect(menu.parentElement).toHaveClass('relative');
+    for (let node = menu.parentElement; node; node = node.parentElement) {
+      expect(node.className.toString()).not.toMatch(/overflow-(hidden|clip)/);
+    }
+  });
+
+  it('an account without a role (no area) has the plain identity, no menu', () => {
+    renderPage(<UserIdentity />, { auth: fakeAuth({ user: person({ role: null }) }) });
+    const identity = screen.getByTestId('user-identity');
+    expect(identity.tagName).toBe('P');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });

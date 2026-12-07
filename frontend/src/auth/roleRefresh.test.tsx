@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { ToastProvider } from '../components/Toast';
@@ -93,6 +94,12 @@ describe('a role changed while the app is open', () => {
     await waitFor(() => expect(area(router)).toBe('/hr'));
     expect(meCalls()).toBe(2);
     expect(await screen.findByTestId('user-identity')).toHaveTextContent('roles.HR');
+    // The identity menu leads to the new area's profile.
+    await userEvent.setup().click(screen.getByTestId('user-identity'));
+    expect(screen.getByRole('menuitem', { name: 'profile.nav' })).toHaveAttribute(
+      'href',
+      '/hr/profile',
+    );
   });
 
   it('demotion: the old area is left, and direct navigation back to it is refused by the guard', async () => {

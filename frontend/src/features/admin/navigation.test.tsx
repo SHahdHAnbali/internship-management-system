@@ -258,7 +258,6 @@ describe('Admin navigation bar', () => {
       '/admin/audit-log',
       '/admin/settings',
       '/admin/certificate',
-      '/admin/profile', // Phase 2A: My profile
     ]);
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'auth.signOut' }));

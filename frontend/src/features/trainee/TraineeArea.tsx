@@ -8,7 +8,6 @@ export function TraineeArea() {
       tabs={[
         { to: '/trainee', label: 'trainee.nav.applications', end: true },
         { to: '/trainee/apply', label: 'trainee.nav.apply' },
-        { to: '/trainee/profile', label: 'profile.nav' },
       ]}
     >
       <Outlet />

@@ -18,8 +18,8 @@ export interface AreaTab {
 }
 
 /**
- * The frame of a role area (Trainee, Employee, HR, account): logo, who is signed in (name and role), language switch
- * and sign-out, and the area's tabs when it has several pages.
+ * The frame of a role area (Trainee, Employee, HR, account): logo with who is signed in below it (name and role, and the
+ * My profile menu), language switch and sign-out, and the area's tabs when it has several pages.
  */
 export function AreaShell({ tabs, children }: { tabs?: AreaTab[]; children: ReactNode }) {
   const { t } = useI18n();
@@ -30,13 +30,16 @@ export function AreaShell({ tabs, children }: { tabs?: AreaTab[]; children: Reac
     <div className="flex min-h-dvh flex-col bg-surface">
       <header className="border-b border-divider bg-surface">
         <div className="mx-auto flex min-h-header max-w-content items-center justify-between gap-2 px-gutter sm:gap-4">
-          <Link to="/" className="flex flex-none items-center gap-2 py-2">
-            <Logo className="h-9 w-auto sm:h-11" />
-          </Link>
+          {/* The logo, and directly below it who is signed in (with the My profile menu). */}
+          <div className="flex min-w-0 flex-col items-start gap-1 py-2">
+            <Link to="/" className="flex flex-none items-center gap-2">
+              <Logo className="h-9 w-auto sm:h-11" />
+            </Link>
+            <UserIdentity />
+          </div>
           {/* min-w-0 + flex-wrap: on a narrow screen (Arabic at 390 px) the controls wrap instead of overflowing it. */}
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:gap-2">
             {/* PDF §7: only HR and employees receive in-app notifications. */}
-            <UserIdentity />
             {(user?.role === 'HR' || user?.role === 'Employee') && <NotificationsMenu />}
             <LanguageSwitch />
             <button

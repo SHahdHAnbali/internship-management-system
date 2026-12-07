@@ -668,7 +668,6 @@ describe('HR navigation', () => {
       ['hr.nav.certificates', '/hr/certificates'], // Certificates Phase 2H
       ['hr.nav.signature', '/hr/signature'], // C8: the HR user's own signature
       ['hr.nav.reports', '/hr/reports'],
-      ['profile.nav', '/hr/profile'], // Phase 2A: My profile
     ]);
   });
 });

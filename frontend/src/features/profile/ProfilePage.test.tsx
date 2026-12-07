@@ -52,7 +52,7 @@ const AREAS = [
 
 describe('My profile', () => {
   it.each(AREAS)(
-    '%s: reachable from the area navigation, showing their own account',
+    '%s: reachable from the identity menu (not a navigation tab), showing their own account',
     async (role, url) => {
       anyApi();
       renderRoutes(routes, { url, auth: fakeAuth({ user: person(role) }) });
@@ -63,12 +63,14 @@ describe('My profile', () => {
       expect(within(main).getByText('Sara Haddad')).toBeInTheDocument();
       expect(within(main).getByText('sara@company.example')).toHaveAttribute('dir', 'ltr');
       expect(within(main).getByText(`roles.${role}`)).toBeInTheDocument();
-      // The navigation entry, marked as the current page.
-      expect(screen.getByRole('link', { name: 'profile.nav' })).toHaveAttribute('href', url);
-      expect(screen.getByRole('link', { name: 'profile.nav' })).toHaveAttribute(
-        'aria-current',
-        'page',
-      );
+      // No navigation tab: the entry is the menu of the identity under the logo, marked as the current page.
+      expect(screen.queryByRole('link', { name: 'profile.nav' })).not.toBeInTheDocument();
+      await userEvent
+        .setup()
+        .click(within(screen.getByRole('banner')).getByTestId('user-identity'));
+      const item = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'profile.nav' });
+      expect(item).toHaveAttribute('href', url);
+      expect(item).toHaveAttribute('aria-current', 'page');
     },
   );
 
