@@ -242,177 +242,195 @@ describe('fields report export (HR and Admin)', () => {
 });
 
 describe('mentor profile export', () => {
-  const mentor = (id: string, fullName: string, trainees: number, assignments: number) => ({
-    employee: { id, fullName },
-    trainees,
-    assignments,
+  const CY = Number(
+    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Hebron', year: 'numeric' }).format(
+      new Date(),
+    ),
+  );
+  const options = { years: [CY, CY - 1], fields: [{ id: 'f-web', name: 'Web' }] };
+  const one = {
+    employee: { id: 'e1', fullName: 'Mentor One' },
+    trainees: 2,
+    assignments: 3,
+    grade: 'VeryGood',
+  };
+  const profile = (overrides: object = {}) => ({
+    ...one,
+    years: [
+      { year: CY, trainees: 2, assignments: 2, grade: 'Excellent' },
+      { year: CY - 1, trainees: 1, assignments: 1, grade: null },
+    ],
+    options,
+    ...overrides,
   });
-
-  it('HR: every employee, as shown', async () => {
-    const fetchMock = mockFetch(() => [
-      200,
-      { rows: [mentor('e1', 'Mentor One', 4, 5), mentor('e2', 'Mentor Two', 0, 0)] },
-    ]);
-    renderRoutes(
+  const openAt = (scope: 'all' | 'own', query = '', i18n = en()) => {
+    const base = scope === 'all' ? '/hr' : '/employee';
+    return renderRoutes(
       [
         {
-          path: '/hr/reports/mentor-profile',
-          element: <MentorProfileReport scope="all" backTo="/hr/reports" />,
+          path: `${base}/reports/mentor-profile`,
+          element: <MentorProfileReport scope={scope} backTo={`${base}/reports`} />,
         },
       ],
-      { url: '/hr/reports/mentor-profile', i18n: en() },
+      { url: `${base}/reports/mentor-profile${query}`, i18n },
     );
-    await screen.findByRole('table');
-    await exportAs('pdf');
-    expect(lastDocument().sections[0]!.rows).toEqual([
-      ['Mentor One', 4, 5],
-      ['Mentor Two', 0, 0],
-    ]);
-    expect(lastDocument().details[0]).toBe(
-      'reports.mentorProfile.employee: reports.mentorProfile.allEmployees',
-    );
-    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-      '/api/hr/reports/mentor-profile',
-    ]);
-  });
+  };
 
-  it('HR with an employee chosen: Excel and PDF hold only that row, and say which employee; clearing restores everyone', async () => {
-    const everyone = [mentor('e1', 'Mentor One', 4, 5), mentor('e2', 'Mentor Two', 0, 0)];
-    const fetchMock = mockFetch((_method, url) => {
-      const chosen = /employeeId=(.+)$/.exec(url)?.[1];
-      return [200, { rows: chosen ? everyone.filter((r) => r.employee.id === chosen) : everyone }];
-    });
-    renderRoutes(
-      [
-        {
-          path: '/hr/reports/mentor-profile',
-          element: <MentorProfileReport scope="all" backTo="/hr/reports" />,
-        },
-      ],
-      { url: '/hr/reports/mentor-profile', i18n: en() },
-    );
-    await screen.findByRole('table');
-    const user = userEvent.setup();
-    const selector = screen.getByRole('combobox', { name: 'reports.mentorProfile.employee' });
-
-    await user.selectOptions(selector, 'e1');
-    await waitFor(() => expect(tableRows()).toEqual([['Mentor One', '4', '5']]));
-    const calls = fetchMock.mock.calls.length;
-    for (const format of ['xlsx', 'pdf'] as const) {
+  it.each(['xlsx', 'pdf'] as const)(
+    'HR, one employee (%s): the employee and filters, then the summary, then one table by year; grades as words',
+    async (format) => {
+      mockFetch((_m, url) => [
+        200,
+        { rows: [one], options, ...(url.includes('employeeId=e1') ? { profile: profile() } : {}) },
+      ]);
+      openAt('all', '?employee=e1&year=all&field=f-web');
+      await screen.findByRole('table', { name: 'reports.mentorProfile.byYear' });
+      await waitFor(() =>
+        expect(screen.getByLabelText('reports.mentorProfile.employee')).toHaveValue('e1'),
+      );
       await exportAs(format);
       expect(lastFormat()).toBe(format);
-      expect(lastDocument().sections[0]!.rows).toEqual([['Mentor One', 4, 5]]);
-      expect(lastDocument().details[0]).toBe('reports.mentorProfile.employee: Mentor One');
-      expect(savedName()).toMatch(new RegExp(`^ims-mentor-profile-.*\\.${format}$`));
-    }
-    expect(fetchMock.mock.calls.length).toBe(calls); // exporting fetches nothing
+      const doc = lastDocument();
+      expect(doc.details).toEqual([
+        'reports.mentorProfile.employee: Mentor One',
+        'reports.mentorProfile.year: reports.mentorProfile.allYears',
+        'reports.mentorProfile.field: Web',
+      ]);
+      expect(doc.sections.map((s) => s.heading)).toEqual([
+        'reports.mentorProfile.summary',
+        'reports.mentorProfile.byYear',
+      ]);
+      expect(doc.sections[0]!.rows).toEqual([[2, 3, 'evaluation.grades.VeryGood']]);
+      expect(doc.sections[1]!.columns.map((c) => c.label)).toEqual([
+        'reports.mentorProfile.year',
+        'reports.mentorProfile.trainees',
+        'reports.mentorProfile.assignments',
+        'reports.mentorProfile.average',
+      ]);
+      expect(doc.sections[1]!.rows).toEqual([
+        [String(CY), 2, 2, 'evaluation.grades.Excellent'],
+        [String(CY - 1), 1, 1, 'reports.mentorProfile.noGrade'],
+      ]);
+      // No number stands for an average: every numeric cell is a whole count, and the grades are words.
+      const cells = doc.sections.flatMap((s) => s.rows.flat());
+      expect(cells.filter((c) => typeof c === 'number').every((c) => Number.isInteger(c))).toBe(
+        true,
+      );
+      expect(doc.sections.flatMap((s) => s.rows.map((r) => r.at(-1)))).toEqual(
+        expect.arrayContaining(['evaluation.grades.VeryGood', 'reports.mentorProfile.noGrade']),
+      );
+      expect(doc.sections.flatMap((s) => s.rows.map((r) => typeof r.at(-1)))).not.toContain(
+        'number',
+      );
+      expect(savedName()).toMatch(
+        new RegExp(`^ims-mentor-profile-\\d{4}-\\d{2}-\\d{2}\\.${format}$`),
+      );
+    },
+  );
 
-    await user.selectOptions(selector, '');
-    await waitFor(() => expect(tableRows()).toHaveLength(2));
-    await exportAs('xlsx');
-    expect(lastDocument().sections[0]!.rows).toEqual([
-      ['Mentor One', 4, 5],
-      ['Mentor Two', 0, 0],
+  it('HR, every employee: the list with the average column, and the filters in use', async () => {
+    mockFetch(() => [
+      200,
+      {
+        rows: [one, { ...one, employee: { id: 'e2', fullName: 'Mentor Two' }, grade: null }],
+        options,
+      },
     ]);
-    expect(lastDocument().details[0]).toBe(
+    openAt('all');
+    await screen.findByRole('table', { name: 'reports.mentorProfile.title' });
+    await exportAs('xlsx');
+    const doc = lastDocument();
+    expect(doc.details).toEqual([
       'reports.mentorProfile.employee: reports.mentorProfile.allEmployees',
-    );
+      `reports.mentorProfile.year: ${CY}`,
+      'reports.mentorProfile.field: reports.mentorProfile.allFields',
+    ]);
+    expect(doc.sections[0]!.rows).toEqual([
+      ['Mentor One', 2, 3, 'evaluation.grades.VeryGood'],
+      ['Mentor Two', 2, 3, 'reports.mentorProfile.noGrade'],
+    ]);
   });
 
-  describe.each([
-    ['en', enMessages, 'No employees yet.', 'No matching employees.', 'All employees'],
-    ['ar', arMessages, 'لا يوجد موظفون بعد.', 'لا يوجد موظفون مطابقون.', 'كل الموظفين'],
-  ] as const)('HR empty exports in %s', (language, raw, none, noMatch, all) => {
-    const i18n = () => testI18n(JSON.parse(raw), language);
-    const messages = JSON.parse(raw);
-    const employeeLabel = messages.reports.mentorProfile.employee as string;
-    /** As `exportAs`, with the buttons' translated names. */
-    const exportIn = async (format: 'xlsx' | 'pdf') => {
-      files.saveFile.mockClear();
+  it.each(['xlsx', 'pdf'] as const)(
+    'HR (%s): no employees at all, or an unknown employee: an empty list that says so, as the page',
+    async (format) => {
+      mockFetch(() => [200, { rows: [], options: { years: [], fields: [] } }]);
+      const first = openAt('all');
+      await screen.findByText('reports.mentorProfile.empty');
+      await exportAs(format);
+      expect(lastFormat()).toBe(format);
+      expect(lastDocument().sections).toEqual([
+        expect.objectContaining({ rows: [], empty: 'reports.mentorProfile.empty' }),
+      ]);
+      expect(lastDocument().details[0]).toBe(
+        'reports.mentorProfile.employee: reports.mentorProfile.allEmployees',
+      );
+      first.unmount();
+
+      files.exportFile.mockClear();
+      mockFetch((_m, url) => [
+        200,
+        { rows: url.includes('employeeId=') ? [] : [one], options: { years: [], fields: [] } },
+      ]);
+      openAt('all', '?employee=e404');
+      await screen.findByText('reports.mentorProfile.noMatch');
+      await waitFor(() =>
+        expect(screen.getByLabelText('reports.mentorProfile.employee')).toHaveValue('e404'),
+      );
+      await exportAs(format);
+      expect(lastDocument().sections).toEqual([
+        expect.objectContaining({ rows: [], empty: 'reports.mentorProfile.noMatch' }),
+      ]);
+      expect(lastDocument().details[0]).toBe('reports.mentorProfile.employee: —'); // as the selector
+    },
+  );
+
+  it('Employee: their own profile, named; no trainings matching: both exports are disabled and nothing is built', async () => {
+    let empty = false;
+    mockFetch(() => [
+      200,
+      empty ? profile({ trainees: 0, assignments: 0, grade: null, years: [] }) : profile(),
+    ]);
+    const first = openAt('own');
+    await screen.findByRole('table', { name: 'reports.mentorProfile.byYear' });
+    await exportAs('pdf');
+    expect(lastDocument().details[0]).toBe('reports.mentorProfile.employee: Mentor One');
+    expect(savedName()).toMatch(/^ims-my-mentor-profile-/);
+    first.unmount();
+
+    empty = true;
+    files.exportFile.mockClear();
+    openAt('own');
+    expect(await screen.findByText('reports.mentorProfile.noTrainings')).toBeInTheDocument();
+    for (const name of ['reports.export.xlsx', 'reports.export.pdf']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      await userEvent.setup().click(button);
+    }
+    expect(files.exportFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ar', arMessages, 'ملف المدرّب', 'معدل التقييم', 'جيد جدًا', 'دون تقدير'],
+    ['en', enMessages, 'Mentor profile', 'Average evaluation', 'Very Good', 'No grade'],
+  ] as const)(
+    'exports in %s with the page’s own words',
+    async (language, raw, title, average, veryGood, noGrade) => {
+      mockFetch(() => [200, profile()]);
+      const messages = JSON.parse(raw);
+      openAt('own', '', testI18n(messages, language));
+      await screen.findByRole('table');
       await userEvent
         .setup()
-        .click(screen.getByRole('button', { name: messages.reports.export[format] as string }));
+        .click(screen.getByRole('button', { name: messages.reports.export.xlsx as string }));
       await waitFor(() => expect(files.saveFile).toHaveBeenCalled());
-    };
-    const openAt = (query: string) =>
-      renderRoutes(
-        [
-          {
-            path: '/hr/reports/mentor-profile',
-            element: <MentorProfileReport scope="all" backTo="/hr/reports" />,
-          },
-        ],
-        { url: `/hr/reports/mentor-profile${query}`, i18n: i18n() },
-      );
-
-    it.each(['xlsx', 'pdf'] as const)(
-      '%s: no employees at all says so, for All employees',
-      async (format) => {
-        mockFetch(() => [200, { rows: [] }]);
-        openAt('');
-        await screen.findByText(none);
-        await exportIn(format);
-        expect(lastFormat()).toBe(format);
-        expect(lastDocument().sections[0]).toMatchObject({ rows: [], empty: none });
-        expect(lastDocument().details[0]).toBe(`${employeeLabel}: ${all}`);
-      },
-    );
-
-    it.each(['xlsx', 'pdf'] as const)(
-      '%s: no row for the chosen employee says no matching employees, as the page',
-      async (format) => {
-        mockFetch((_method, url) => [
-          200,
-          { rows: url.includes('employeeId=') ? [] : [mentor('e1', 'Mentor One', 4, 5)] },
-        ]);
-        openAt('?employee=e404');
-        await screen.findByText(noMatch);
-        await exportIn(format);
-        expect(lastFormat()).toBe(format);
-        expect(lastDocument().sections[0]).toMatchObject({ rows: [], empty: noMatch });
-        expect(lastDocument().details[0]).toBe(`${employeeLabel}: —`); // unknown id, as the selector
-      },
-    );
-
-    it.each(['xlsx', 'pdf'] as const)(
-      '%s: a matching employee exports their row',
-      async (format) => {
-        mockFetch((_method, url) => [
-          200,
-          {
-            rows: url.includes('employeeId=e1')
-              ? [mentor('e1', 'Mentor One', 4, 5)]
-              : [mentor('e1', 'Mentor One', 4, 5), mentor('e2', 'Mentor Two', 0, 0)],
-          },
-        ]);
-        openAt('?employee=e1');
-        await waitFor(() => expect(tableRows()).toEqual([['Mentor One', '4', '5']]));
-        await exportIn(format);
-        expect(lastDocument().sections[0]!.rows).toEqual([['Mentor One', 4, 5]]);
-        expect(lastDocument().details[0]).toBe(`${employeeLabel}: Mentor One`);
-      },
-    );
-  });
-
-  it('Employee: only their own row, from their own endpoint', async () => {
-    const fetchMock = mockFetch(() => [200, mentor('e9', 'My Own Name', 2, 3)]);
-    renderRoutes(
-      [
-        {
-          path: '/employee/reports/mentor-profile',
-          element: <MentorProfileReport scope="own" backTo="/employee/reports" />,
-        },
-      ],
-      { url: '/employee/reports/mentor-profile', i18n: en() },
-    );
-    await screen.findByText('My Own Name');
-    await exportAs('xlsx');
-    expect(lastDocument().sections[0]!.rows).toEqual([['My Own Name', 2, 3]]);
-    expect(savedName()).toMatch(/^ims-my-mentor-profile-/);
-    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-      '/api/employee/reports/mentor-profile',
-    ]);
-  });
+      const doc = lastDocument();
+      expect(doc).toMatchObject({ title, language, direction: language === 'ar' ? 'rtl' : 'ltr' });
+      expect(doc.sections[0]!.columns.at(-1)!.label).toBe(average);
+      expect(doc.sections[0]!.rows[0]!.at(-1)).toBe(veryGood);
+      expect(doc.sections[1]!.rows[1]!.at(-1)).toBe(noGrade);
+    },
+  );
 });
 
 describe('trainee history export (HR)', () => {

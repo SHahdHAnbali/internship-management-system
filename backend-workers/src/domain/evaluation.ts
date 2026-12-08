@@ -157,6 +157,35 @@ export function verbalGrade(sum: number, count: number): VerbalGrade | null {
   return 'Poor';
 }
 
+/** One submitted evaluation's frozen scores: their total and how many there are (never exposed as a mean). */
+export interface FrozenScores {
+  sum: number;
+  count: number;
+}
+
+/**
+ * A mentor's average final evaluation as a verbal grade (NEW-03, owner 2026-12-08): every graded evaluation has the same
+ * weight, whatever its number of criteria. Its own mean (sum / count) is taken, these means are averaged, and the
+ * unrounded result gets the AD-66 grade with the same thresholds as `verbalGrade`. Exact whole-number arithmetic: the
+ * means are compared over a common denominator (the least common multiple of the counts), so no mean is ever rounded or
+ * held as a value. Comment-only evaluations (no frozen score) do not count. No graded evaluation: no grade.
+ */
+export function averageVerbalGrade(evaluations: readonly FrozenScores[]): VerbalGrade | null {
+  const graded = evaluations.filter((e) => e.count !== 0);
+  for (const { sum, count } of graded) verbalGrade(sum, count); // the same range checks as one evaluation
+  if (graded.length === 0) return null;
+  const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b));
+  const lcm = graded.reduce((l, e) => (l * BigInt(e.count)) / gcd(l, BigInt(e.count)), 1n);
+  // Σ mean_i × lcm: an exact whole number. The average is at least t exactly when it is ≥ t × n × lcm.
+  const total = graded.reduce((acc, e) => acc + BigInt(e.sum) * (lcm / BigInt(e.count)), 0n);
+  const scale = BigInt(graded.length) * lcm;
+  if (2n * total >= 9n * scale) return 'Excellent';
+  if (total >= 4n * scale) return 'VeryGood';
+  if (total >= 3n * scale) return 'Good';
+  if (total >= 2n * scale) return 'Pass';
+  return 'Poor';
+}
+
 /**
  * What a saved draft still lacks for submission (AD-66; AD-71 decision 9: comment and recommendation always required, also
  * for a comment-only evaluation without active criteria). A saved comment that is blank or longer than the limit (a draft

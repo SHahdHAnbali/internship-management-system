@@ -1192,8 +1192,8 @@
     },
     "mentorProfile": {
       "title": "Mentor profile",
-      "description": "For each employee: how many trainees they have had and how many training assignments.",
-      "ownDescription": "How many trainees you have had and how many training assignments.",
+      "description": "For each employee: how many trainees they have had, how many training assignments, and their average evaluation, by year.",
+      "ownDescription": "How many trainees you have had, how many training assignments, and your average evaluation, by year.",
       "employee": "Employee",
       "allEmployees": "All employees",
       "filters": "Report filters",
@@ -1202,8 +1202,17 @@
       "empty": "No employees yet.",
       "noMatch": "No matching employees.",
       "loadFailed": "Unable to load the report. Please try again.",
-      "countsHint": "Both counts include every recorded training, whatever its status. A trainee trained twice by the same employee counts once as a trainee and twice as an assignment.",
-      "notShown": "The average evaluation and the breakdown over time are not shown yet: they have not been defined."
+      "countsHint": "Both counts include every recorded training, whatever its status; a training belongs to the year its first assignment began. A trainee trained twice by the same employee counts once as a trainee and twice as an assignment, and once in the all-years total.",
+      "gradeHint": "The average is a verbal grade only, from the submitted final evaluations you may view in which the employee is the final mentor; each evaluation counts equally.",
+      "year": "Year",
+      "allYears": "All years",
+      "field": "Field",
+      "allFields": "All fields",
+      "average": "Average evaluation",
+      "noGrade": "No grade",
+      "noTrainings": "No trainings match the selected filters.",
+      "summary": "Summary",
+      "byYear": "By year"
     },
     "export": {
       "label": "Export the report",

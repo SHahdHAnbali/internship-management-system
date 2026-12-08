@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '../src/domain/errors';
 import {
+  averageVerbalGrade,
   CRITERIA_VERSION_PATTERN,
   criteriaVersion,
   draftInput,
@@ -308,5 +309,48 @@ describe('what a draft lacks for submission', () => {
       hiringRecommendation: true,
       criteria: [],
     });
+  });
+});
+
+describe("averageVerbalGrade (NEW-03: a mentor's average, each evaluation weighted equally)", () => {
+  const e = (...scores: number[]) => ({ sum: scores.reduce((a, b) => a + b, 0), count: scores.length });
+
+  it('one evaluation has its own grade', () => {
+    expect(averageVerbalGrade([e(5, 4, 5)])).toBe(verbalGrade(14, 3));
+    expect(averageVerbalGrade([e(3)])).toBe('Good');
+  });
+
+  it("averages the evaluations' means with equal weight, not the pooled scores", () => {
+    // Means 5 and 3: average 4 → Very Good. Pooled, (5+5+5+3)/4 = 4.5 would be Excellent.
+    expect(averageVerbalGrade([e(5, 5, 5), e(3)])).toBe('VeryGood');
+    expect(verbalGrade(18, 4)).toBe('Excellent');
+  });
+
+  it('applies the AD-66 thresholds exactly, without rounding', () => {
+    expect(averageVerbalGrade([e(5), e(4)])).toBe('Excellent'); // 4.5
+    expect(averageVerbalGrade([e(5, 4), e(4, 4)])).toBe('VeryGood'); // 4.25
+    // (14/3 + 13/3) / 2 = 4.5 exactly: Excellent.
+    expect(averageVerbalGrade([e(5, 5, 4), e(5, 4, 4)])).toBe('Excellent');
+    // (13/3 + 13/3 + 14/3) / 3 = 40/9 ≈ 4.44: Very Good (rounded to one decimal it would read 4.4, never 4.5).
+    expect(averageVerbalGrade([e(5, 4, 4), e(5, 4, 4), e(5, 5, 5, 5, 4, 4)])).toBe('VeryGood');
+    // (5 + 5 + 22/6) / 3 = 41/9 ≈ 4.56: Excellent although the third mean alone is 3.67.
+    expect(averageVerbalGrade([e(5), e(5), e(4, 4, 4, 4, 3, 3)])).toBe('Excellent');
+    expect(averageVerbalGrade([e(4), e(4, 4, 3)])).toBe('Good'); // (4 + 11/3)/2 = 3.833…
+    expect(averageVerbalGrade([e(3), e(2, 2)])).toBe('Pass'); // 2.5
+    expect(averageVerbalGrade([e(2), e(1)])).toBe('Poor'); // 1.5
+    expect(averageVerbalGrade([e(2, 2), e(2)])).toBe('Pass'); // exactly 2
+    expect(averageVerbalGrade([e(4), e(4, 4)])).toBe('VeryGood'); // exactly 4
+    expect(averageVerbalGrade([e(3, 3), e(3)])).toBe('Good'); // exactly 3
+  });
+
+  it('ignores comment-only evaluations; none graded means no grade', () => {
+    expect(averageVerbalGrade([])).toBeNull();
+    expect(averageVerbalGrade([{ sum: 0, count: 0 }])).toBeNull();
+    expect(averageVerbalGrade([{ sum: 0, count: 0 }, e(2)])).toBe('Pass');
+  });
+
+  it('refuses impossible totals, as for one evaluation', () => {
+    expect(() => averageVerbalGrade([{ sum: 30, count: 2 }])).toThrow();
+    expect(() => averageVerbalGrade([{ sum: 1.5, count: 1 }])).toThrow();
   });
 });

@@ -117,10 +117,10 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 |---|---|---|---|---|
 | R38 | Monthly report (HR, Admin) | ✅ | Yes | Month, field, employee filters |
 | R39 | Fields report (HR, Admin) | 🟡 | Yes | In production: applications and accepted, field filter. The completed count (NEW-39) and the submission-month (Asia/Hebron) and final-mentor filters (NEW-12), answered by the owner on 2026-12-07, are **implemented locally, not deployed** |
-| R40 | Mentor profile (HR; each employee for themself) | 🟡 | Yes | HR employee filter (RN-1, 2026-11-04). No average: the final evaluation is not built (AD-66) and the mentor-profile average is open (NEW-03, mentor-profile part); no "over time" (NEW-13). No Admin access (NEW-02 answered) |
+| R40 | Mentor profile (HR; each employee for themself) | 🟡 | Yes | In production: counts and the HR employee filter (RN-1, 2026-11-04). The average as a verbal grade (NEW-03, mentor-profile part) and the yearly breakdown with year and field filters (NEW-13), answered by the owner on 2026-12-08, are **implemented locally, not deployed**. No Admin access (NEW-02 answered) |
 | R41 | Hiring pipeline (HR) | ❌ | — | Needs the final evaluation (AD-66, not built). Ranking basis answered (NEW-03, owner 2026-11-16): the trainee's most recent final evaluation, its AD-66 mean |
 | R42 | Trainee history (HR) | ✅ | Yes | Period and field filters; employee filter NEW-14 |
-| R43 | Every report filtered by period, field and employee | 🟡 | Yes | Where the meaning is defined (mentor profile: employee, HR, 2026-11-04). Fields report: month, field and mentor (NEW-12, owner 2026-12-07) implemented locally, not deployed |
+| R43 | Every report filtered by period, field and employee | 🟡 | Yes | Where the meaning is defined (mentor profile: employee, HR, 2026-11-04). Fields report: month, field and mentor (NEW-12, owner 2026-12-07) implemented locally, not deployed. Mentor profile: year and field (NEW-13, owner 2026-12-08) implemented locally, not deployed |
 | R44 | Export every report to Excel or PDF | ✅ | Yes | Excel and PDF for the four built reports (AD-55); deployed 2026-11-04 and verified in production by the owner. The hiring pipeline (R41) is not built yet; its export comes with it |
 
 ## Notifications and e-mail (p.3–4)
