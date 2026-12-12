@@ -356,11 +356,14 @@ Invalid certificate answers `invalid` (code only, no PDF, no valid-looking conte
 (C16: revocation does not override C11). What an Invalid page may show beyond its status is not decided; it shows the
 status and code only.
 
-**Social previews.** None is generated. The site has no Open Graph tags, so a shared `/c/:code` link shows no
-certificate image (nothing for a Private or Invalid one). The approved preview of the actual certificate for a Public,
-Valid one needs a server-rendered `/c/:code` (a Pages Function) and an image of the certificate (Browser Run screenshot
-or similar, within the Free limits); neither exists, so it is activation work. Previews already cached by third parties
-(e.g. LinkedIn) are outside IMS's control.
+**Social previews.** *Until 2026-12-12* none was generated (the site had no Open Graph tags). This paragraph then called
+a preview of the actual certificate (a Browser Run screenshot) "approved"; **no owner decision recorded that**, and the
+owner confirmed it is not a requirement (OG-6, 2026-12-12). *Now (owner decisions OG-1 to OG-6, AD-75 C22; implemented
+locally, NOT committed, NOT pushed, NOT deployed):* the Pages Function `functions/c/[code].ts` adds a **generic** preview
+(fixed texts in the certificate's language, the canonical URL, one shared branded image `/brand/certificate-og.png`,
+1200 × 627) only when the public verification API answers `valid` for that exact code; every other case (Invalid,
+Private, unknown, malformed, any failure or timeout) gets the page's HTML unchanged. The page HTML is `no-store`;
+previews already fetched by third parties (e.g. LinkedIn) and published posts are outside IMS's control (OG-5).
 
 **Frontend.** `/c/:code` (public, signed in or not): loading, valid (status, code, date, language, "view PDF" and
 "download PDF" links; the PDF is linked, not embedded, because the site CSP allows no frames or objects), invalid,
@@ -370,7 +373,8 @@ badge, the visibility switch (`role="switch"`) with what each choice means, the 
 
 **Activation requirements** (none done): apply migrations `CertificateIssuance` and `CertificateVisibility` and the grants
 on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
-above; the per-certificate social preview; the Admin audit entry for publication (C23).
+above; the Admin audit entry for publication (C23). (The per-certificate social preview once listed here is not a
+requirement: OG-6; the generic preview above replaces it.)
 
 ## Phase 2H: revocation, correction and reactivation (deployed 2026-12-05, release C; reactivation and corrected PDFs gated)
 
