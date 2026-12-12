@@ -199,7 +199,32 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated)
+### Current deployment (2026-12-12, reports module: fields, mentor profile, hiring pipeline, trainee history)
+
+- **Active in production** (read-only check, 2026-12-12): Worker `ims-api` version
+  `6d6f10fc-a20f-4d48-99c8-9744d76be254` at 100%; Pages `progineer-ims` deployment
+  `1e6dbcb6-5866-489d-a20a-fd058d4db47f` (source `e3676ce`). No migration, no grant, no binding, variable, secret or
+  Cron change in any of the releases below (the 20 Worker bindings compared by name, type and value fingerprint before
+  each activation). The procedure was the usual one: `wrangler versions upload`, bindings compared with the active
+  version, `wrangler versions deploy <id>@100%`, then `npm run build` and `wrangler pages deploy dist --branch main
+  --commit-hash <sha>`.
+- **Release history** (oldest first; only the last row is active):
+
+  | Date (UTC) | Release | Commit | Worker version | Pages deployment | Verification |
+  |---|---|---|---|---|---|
+  | 2026-12-07 21:39 | Fields report: completed count, submission-month and final-mentor filters (NEW-39, NEW-12) | `6b94738` | `b48f113b-bcfe-4d98-af62-102dbc70910a` | `64fc6d69-ca00-412f-96c2-49593f535241` | Local tests passed; production functional UAT not recorded; production role checks not verified |
+  | 2026-12-08 09:53 | Mentor profile: verbal-grade average, yearly breakdown, year and field filters (NEW-03, NEW-13) | `ddea269` | `9ed3a6ad-6145-4b51-a684-eb15d79d9ef4` | `cfff51ff-d1dd-405a-853d-38233ac0babd` | Local tests and local UAT passed; signed-out smoke checks passed; production functional UAT passed (owner-reported); the two-HR comparison (AD-68 G4) and the role denials not verified in production |
+  | 2026-12-12 16:05 | Hiring pipeline (R41, AD-76) | `5ebbbc0` | `886e6c56-cc7f-4fde-8750-7f513d457a98` | `913b78b3-3c24-4436-87b5-e7800300e241` | Local tests and local UAT passed; signed-out smoke checks and analytics (0 errors) passed; production functional HR UAT passed (owner-reported); the cross-HR exception, AD-68 G4 on the individual evaluation endpoint and the role denials not verified in production |
+  | 2026-12-12 17:21 | Trainee history employee filter (NEW-14) | `e3676ce` | `6d6f10fc-a20f-4d48-99c8-9744d76be254` | `1e6dbcb6-5866-489d-a20a-fd058d4db47f` | Local tests (Worker 1,325, frontend 743) and local UAT passed; signed-out smoke checks and analytics (0 errors) passed; production functional HR UAT 8/8 passed (owner-reported); the Admin, Employee and Trainee denials not verified in production as separate tests |
+
+- **Rollback:** each row's predecessor is the previous row (before 2026-12-07: Worker `1903975f`, as recorded in the
+  2026-12-07 version message). Worker: `npx wrangler versions deploy <previous version>@100%`; Pages: Cloudflare
+  dashboard → `progineer-ims` → Deployments → the previous production deployment → Rollback. From the active release the
+  rollback point is Worker `886e6c56-cc7f-4fde-8750-7f513d457a98` and Pages `913b78b3-3c24-4436-87b5-e7800300e241`.
+- **Not recorded in this file:** the frontend table and audit-log releases between 2026-12-05 and 2026-12-07 (`2f7f615`,
+  `e473fd1`, `8156ce7`).
+
+### Previous deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated)
 - **Status: DEPLOYED TO PRODUCTION — 2026-12-05 (Phase 4B), certificate issuance and certificate e-mails OFF.**
   - **Deployed:** certificate migrations 22–29 and their `ims_app` grants; the certificate code paths of `ims-api`
     and the matching site (the inline certificate template editor, eligibility rules and the evaluation limits; a
@@ -294,7 +319,7 @@ available token, so no log line of these runs was read.
 - **E-mail delivery: not applicable and not verified.** No reminder or transfer e-mail was due, so none was attempted;
   a successful run is not evidence of SMTP delivery. Live reminder e-mail delivery is still unverified in production.
 
-### Previous deployment (2026-11-28, R28 final evaluation reminders, AD-74)
+### Earlier deployment (2026-11-28, R28 final evaluation reminders, AD-74)
 - **Status: DEPLOYED TO PRODUCTION — 2026-11-28.** R28: the initial final-evaluation request (in-app and e-mail) when
   HR records a Completed or EndedEarly ending, the daily late-evaluation reminders with the responsible HR's escalation,
   the SMTP outcome records, the `EvaluationRequested` notification (visible only while its recipient may evaluate) and

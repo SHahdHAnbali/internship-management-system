@@ -14,7 +14,9 @@ Pages `74b85625`, Neon `ims_db` with 21 migrations, read-only checks; the summar
 authenticated production UAT, the first live R28 Cron run and live R28 e-mail delivery are not yet verified). Updated
 for release C (certificates infrastructure, 2026-12-05): `main` @ `8c695f0`, Worker `f40434fc`, Pages `af9f5e1a`, Neon
 `ims_db` with 29 migrations (read-only checks); the certificate issuance and certificate e-mails are implemented but
-not activated; the summary counts recounted from the rows. The earlier snapshot (2026-10-27) is in Git history.
+not activated; the summary counts recounted from the rows. Updated for the reports module (documentation only,
+2026-12-12): `main` @ `e3676ce`, Worker `6d6f10fc`, Pages `1e6dbcb6` (database unchanged); R38–R44 reconciled with the
+releases of 2026-12-07 to 2026-12-12 and the summary counts recounted from the rows. The earlier snapshot (2026-10-27) is in Git history.
 
 **Status:** ✅ Complete · 🟡 Partial (part of the required behaviour is missing) · ❌ Not implemented · ⏸ Deferred by
 the owner · 🔒 Blocked by an external dependency (built where possible) · ➖ Out of scope (owner decision). "Prod" = in production. Question IDs are in
@@ -24,9 +26,9 @@ the owner · 🔒 Blocked by an external dependency (built where possible) · �
 
 | Status | Count |
 |---|---|
-| ✅ Complete | 34 |
-| 🟡 Partial | 16 |
-| ❌ Not implemented | 7 |
+| ✅ Complete | 38 |
+| 🟡 Partial | 13 |
+| ❌ Not implemented | 6 |
 | ⏸ Deferred by the owner | 2 |
 | 🔒 Blocked by an external dependency | 1 |
 | ➖ Out of scope (owner decision) | 1 |
@@ -37,7 +39,7 @@ notes) is complete and in production. In production as well: the running-trainin
 existing workflows, the pending-request reminder (NEW-05), the final evaluation (R27, deployed 2026-11-24) and its
 requests and late-evaluation reminders (R28, deployed 2026-11-28; the approved automated R27/R28 tests passed;
 authenticated production UAT, the first live R28 Cron run and live R28 e-mail delivery were not yet verified at the
-2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) but the issuance is not activated, so no certificate exists. The hiring report (R41) is implemented locally, not deployed. Not built: the other scheduled reminders and the weekly summary. Trainee e-mail
+2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) but the issuance is not activated, so no certificate exists. All five reports are in production with their defined filters and Excel/PDF export (latest release 2026-12-12; production UAT and verification status in R38–R44). Not built: the other scheduled reminders and the weekly summary. Trainee e-mail
 sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 
 ## Authentication, roles, isolation
@@ -115,13 +117,13 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 
 | # | Requirement (PDF) | Status | Prod | Notes |
 |---|---|---|---|---|
-| R38 | Monthly report (HR, Admin) | ✅ | Yes | Month, field, employee filters |
-| R39 | Fields report (HR, Admin) | 🟡 | Yes | In production: applications and accepted, field filter. The completed count (NEW-39) and the submission-month (Asia/Hebron) and final-mentor filters (NEW-12), answered by the owner on 2026-12-07, are **implemented locally, not deployed** |
-| R40 | Mentor profile (HR; each employee for themself) | 🟡 | Yes | In production: counts and the HR employee filter (RN-1, 2026-11-04). The average as a verbal grade (NEW-03, mentor-profile part) and the yearly breakdown with year and field filters (NEW-13), answered by the owner on 2026-12-08, are **implemented locally, not deployed**. No Admin access (NEW-02 answered) |
-| R41 | Hiring pipeline (HR) | 🟡 | Yes | **Implemented locally (2026-12-08), not deployed** (AD-76; ranking basis NEW-03): HR only; per trainee the latest training period decides (Submitted final evaluation, recommendation Yes; Withdrawn, Active, Draft, Maybe or No excludes, no fall-back); ranked by the exact mean, shown only as the verbal grade; year (original start, current year by default, All years), field and final-mentor filters; Excel and PDF; narrow AD-68 G4 exception for this report only. Local tests and local UAT passed; production UAT not done |
-| R42 | Trainee history (HR) | ✅ | Yes | Period and field filters (in production). Employee filter (NEW-14, owner 2026-12-12: each assignment segment's own mentor; contact notes never filtered; within one trainee's history) implemented locally, local UAT passed; NOT committed or deployed |
-| R43 | Every report filtered by period, field and employee | 🟡 | Yes | Where the meaning is defined (mentor profile: employee, HR, 2026-11-04). Fields report: month, field and mentor (NEW-12, owner 2026-12-07) implemented locally, not deployed. Mentor profile: year and field (NEW-13, owner 2026-12-08) implemented locally, not deployed. Hiring pipeline: year, field and final mentor (AD-76) implemented locally, not deployed. Trainee history: employee (NEW-14, owner 2026-12-12) implemented locally, NOT committed or deployed |
-| R44 | Export every report to Excel or PDF | ✅ | Yes | Excel and PDF for the four built reports (AD-55); deployed 2026-11-04 and verified in production by the owner. The hiring pipeline's Excel and PDF export (R41, AD-76) is implemented locally, not deployed |
+| R38 | Monthly report (HR, Admin) | ✅ | Yes | Month, field, employee filters. The field and employee choices are those that appear in recorded assignments (a field with accepted applications but no assignment yet is not offered), as built since 2026-11-03 (`8416147`); the owner retained this behaviour (confirmed 2026-12-12; no earlier written record of the decision). Excel/PDF export verified in production by the owner (AD-55); other production UAT not recorded |
+| R39 | Fields report (HR, Admin) | ✅ | Yes | In production: applications, accepted and completed per field (NEW-39: completed training periods, final assignment `Completed` or `EndedEarly`), with the submission-month (Asia/Hebron), field and final-mentor filters (NEW-12) and Excel/PDF; deployed 2026-12-07 (`6b94738`, Worker `b48f113b`, Pages `64fc6d69`); local tests passed. Production functional UAT: not recorded. Production role checks: not verified |
+| R40 | Mentor profile (HR; each employee for themself) | ✅ | Yes | In production: counts and the HR employee filter (RN-1, 2026-11-04); the average as a verbal grade (NEW-03, mentor-profile part) and the yearly breakdown with year and field filters (NEW-13), with Excel/PDF, since 2026-12-08 (`ddea269`, Worker `9ed3a6ad`, Pages `cfff51ff`). Local tests and local UAT passed; production functional UAT passed (owner-reported). Not verified in production: the two-HR comparison (AD-68 G4) and the role denials. No Admin access (NEW-02 answered) |
+| R41 | Hiring pipeline (HR) | ✅ | Yes | **In production since 2026-12-12** (`5ebbbc0`, Worker `886e6c56`, Pages `913b78b3`; AD-76; ranking basis NEW-03): HR only; per trainee the latest training period decides (Submitted final evaluation, recommendation Yes; Withdrawn, Active, Draft, Maybe or No excludes, no fall-back); ranked by the exact mean, shown only as the verbal grade; year (original start, current year by default, All years), field and final-mentor filters; Excel and PDF; narrow AD-68 G4 exception for this report only. Local tests and local UAT passed; production functional HR UAT passed (owner-reported). Not verified in production: the cross-HR visibility exception, AD-68 G4 on the individual evaluation endpoint and the role denials |
+| R42 | Trainee history (HR) | ✅ | Yes | Period and field filters (in production since 2026-11-03) and the employee filter (NEW-14, owner 2026-12-12: each assignment segment's own mentor; contact notes never filtered; within one trainee's history), with Excel/PDF, in production since 2026-12-12 (`e3676ce`, Worker `6d6f10fc`, Pages `1e6dbcb6`). Local tests and local UAT passed; production functional HR UAT 8/8 passed (owner-reported). Not verified in production as separate tests: the Admin, Employee and Trainee denials |
+| R43 | Every report filtered by period, field and employee | ✅ | Yes | Every report has its defined filters in production: monthly (month, field, employee), fields (submission month, field, final mentor; NEW-12, 2026-12-07), mentor profile (employee, HR, 2026-11-04; year and field, NEW-13, 2026-12-08), trainee history (period, field; employee, NEW-14, 2026-12-12), hiring pipeline (year, field, final mentor; AD-76, 2026-12-12) |
+| R44 | Export every report to Excel or PDF | ✅ | Yes | Excel and PDF for all five reports (AD-55): the first four deployed 2026-11-04 and verified in production by the owner; the hiring pipeline's since 2026-12-12 (`5ebbbc0`) |
 
 ## Notifications and e-mail (p.3–4)
 
