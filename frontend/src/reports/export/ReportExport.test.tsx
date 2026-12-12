@@ -5,6 +5,7 @@ import enMessages from '../../../public/i18n/en.json?raw';
 import { TraineeHistoryReport } from '../../features/hr/TraineeHistoryReport';
 import { mockFetch, renderRoutes, testI18n } from '../../test/render';
 import { FieldsReport } from '../FieldsReport';
+import { HiringPipelineReport } from '../HiringPipelineReport';
 import { MentorProfileReport } from '../MentorProfileReport';
 import { MonthlyReport } from '../MonthlyReport';
 import type { ExportDocument } from './model';
@@ -540,4 +541,134 @@ describe('trainee history export (HR)', () => {
     expect(text).not.toContain('+000-SYNTHETIC');
     expect(fetchMock.mock.calls.length).toBe(calls);
   });
+});
+
+describe('hiring pipeline export (R41)', () => {
+  const CY = Number(
+    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Hebron', year: 'numeric' }).format(
+      new Date(),
+    ),
+  );
+  const candidate = (rank: number, name: string, grade: string | null) => ({
+    rank,
+    trainee: { id: `t${rank}`, fullName: name },
+    field: { id: 'f-web', name: 'Web' },
+    mentor: { id: 'm1', fullName: 'Mentor One' },
+    startDate: '2030-02-01',
+    endDate: '2030-05-31',
+    grade,
+    recommendation: 'Yes',
+  });
+  const options = {
+    years: [CY],
+    fields: [{ id: 'f-web', name: 'Web' }],
+    mentors: [{ id: 'm1', fullName: 'Mentor One' }],
+  };
+  const openAt = (query = '', i18n = en()) =>
+    renderRoutes([{ path: '/hr/reports/hiring-pipeline', element: <HiringPipelineReport /> }], {
+      url: `/hr/reports/hiring-pipeline${query}`,
+      i18n,
+    });
+
+  it.each(['xlsx', 'pdf'] as const)(
+    '%s: the filters in use, then the seven columns in the page’s order; the rank is the only number',
+    async (format) => {
+      mockFetch(() => [
+        200,
+        { rows: [candidate(1, 'Lina', 'Excellent'), candidate(2, 'Hadi', null)], options },
+      ]);
+      openAt();
+      await screen.findByRole('table');
+      await exportAs(format);
+      expect(lastFormat()).toBe(format);
+      const doc = lastDocument();
+      expect(doc.title).toBe('reports.hiringPipeline.title');
+      expect(doc.details).toEqual([
+        `reports.hiringPipeline.year: ${CY}`,
+        'reports.hiringPipeline.field: reports.hiringPipeline.allFields',
+        'reports.hiringPipeline.mentor: reports.hiringPipeline.allMentors',
+      ]);
+      expect(doc.sections).toHaveLength(1);
+      expect(doc.sections[0]!.columns.map((c) => c.label)).toEqual([
+        'reports.hiringPipeline.rank',
+        'reports.hiringPipeline.trainee',
+        'reports.hiringPipeline.field',
+        'reports.hiringPipeline.mentor',
+        'reports.hiringPipeline.period',
+        'reports.hiringPipeline.grade',
+        'reports.hiringPipeline.recommendation',
+      ]);
+      expect(doc.sections[0]!.rows).toEqual([
+        [
+          1,
+          'Lina',
+          'Web',
+          'Mentor One',
+          'reports.hiringPipeline.periodValue',
+          'evaluation.grades.Excellent',
+          'evaluation.draft.recommendations.Yes',
+        ],
+        [
+          2,
+          'Hadi',
+          'Web',
+          'Mentor One',
+          'reports.hiringPipeline.periodValue',
+          'reports.hiringPipeline.noGrade',
+          'evaluation.draft.recommendations.Yes',
+        ],
+      ]);
+      // Only the rank is a number; no evaluation value, comment or id travels into the file.
+      const cells = doc.sections[0]!.rows.flat();
+      expect(cells.filter((c) => typeof c === 'number')).toEqual([1, 2]);
+      expect(JSON.stringify(doc)).not.toMatch(/t1|t2|f-web|m1|score|mean|comment/);
+      expect(savedName()).toMatch(
+        new RegExp(`^ims-hiring-pipeline-\\d{4}-\\d{2}-\\d{2}\\.${format}$`),
+      );
+    },
+  );
+
+  it('names the field and mentor in use, and all years; an empty list exports its message', async () => {
+    mockFetch((_m, url) => [
+      200,
+      { rows: url.includes('fieldId') ? [] : [candidate(1, 'Lina', 'Good')], options },
+    ]);
+    openAt('?year=all&field=f-web&employee=m1');
+    expect(await screen.findByText('reports.hiringPipeline.empty')).toBeInTheDocument();
+    await exportAs('pdf');
+    expect(lastDocument().details).toEqual([
+      'reports.hiringPipeline.year: reports.hiringPipeline.allYears',
+      'reports.hiringPipeline.field: Web',
+      'reports.hiringPipeline.mentor: Mentor One',
+    ]);
+    expect(lastDocument().sections[0]).toMatchObject({
+      rows: [],
+      empty: 'reports.hiringPipeline.empty',
+    });
+  });
+
+  it.each([
+    ['ar', arMessages, 'خط التوظيف', 'التقدير النهائي', 'جيد جدًا', 'نعم'],
+    ['en', enMessages, 'Hiring pipeline', 'Final grade', 'Very Good', 'Yes'],
+  ] as const)(
+    'exports in %s with the page’s own words',
+    async (language, raw, title, grade, veryGood, yes) => {
+      mockFetch(() => [200, { rows: [candidate(1, 'Lina', 'VeryGood')], options }]);
+      const messages = JSON.parse(raw);
+      openAt('', testI18n(messages, language));
+      await screen.findByRole('table');
+      await userEvent
+        .setup()
+        .click(screen.getByRole('button', { name: messages.reports.export.xlsx as string }));
+      await waitFor(() => expect(files.saveFile).toHaveBeenCalled());
+      const doc = lastDocument();
+      expect(doc).toMatchObject({ title, language, direction: language === 'ar' ? 'rtl' : 'ltr' });
+      expect(doc.sections[0]!.columns[5]!.label).toBe(grade);
+      expect(doc.sections[0]!.rows[0]!.slice(5)).toEqual([veryGood, yes]);
+      const from = new Date('2030-02-01T00:00:00Z').toLocaleDateString(language, {
+        timeZone: 'UTC',
+      });
+      expect(doc.sections[0]!.rows[0]![4]).toContain(from);
+    },
+  );
 });

@@ -2,10 +2,8 @@ import { Link } from 'react-router';
 import { useI18n } from '../../i18n/context';
 
 /**
- * HR: the reports (PDF §6 «السجلات والتقارير»). Built so far: the monthly report (field and employee filters), the fields
- * report (applications and accepted per field, field filter), the mentor profile (trainees and assignments per
- * employee) and the trainee history (period and field filters on its trainings). Not built: the hiring pipeline, the
- * fields report's "completed" count, the mentor profile's average evaluation and Excel / PDF export.
+ * HR: the reports (PDF §6 «السجلات والتقارير»): monthly, fields, mentor profile, hiring pipeline (R41) and trainee
+ * history, each with its filters and Excel / PDF export.
  */
 export function ReportsPage() {
   const { t } = useI18n();
@@ -30,6 +28,12 @@ export function ReportsPage() {
             <Link to="/hr/reports/mentor-profile">{t('reports.mentorProfile.title')}</Link>
           </h2>
           <p className="text-muted">{t('reports.mentorProfile.description')}</p>
+        </li>
+        <li className="ims-card">
+          <h2 className="mb-1 text-h3 font-semibold text-heading">
+            <Link to="/hr/reports/hiring-pipeline">{t('reports.hiringPipeline.title')}</Link>
+          </h2>
+          <p className="text-muted">{t('reports.hiringPipeline.description')}</p>
         </li>
         <li className="ims-card">
           <h2 className="mb-1 text-h3 font-semibold text-heading">

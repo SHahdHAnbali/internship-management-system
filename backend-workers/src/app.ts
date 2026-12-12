@@ -34,6 +34,7 @@ import { evaluationRoutes } from './features/evaluation/routes';
 import { notificationRoutes } from './features/notifications/routes';
 import { profileRoutes } from './features/profile/routes';
 import { fieldsReportRoutes } from './features/reports/fieldsReport';
+import { hiringPipelineRoutes } from './features/reports/hiringPipelineReport';
 import { mentorProfileRoutes } from './features/reports/mentorProfileReport';
 import { reportRoutes } from './features/reports/monthlyReport';
 import { adminTraineeRoutes } from './features/training/adminTraineeRoutes';
@@ -64,6 +65,7 @@ export const routes: Route[] = [
   ...reportRoutes,
   ...fieldsReportRoutes,
   ...mentorProfileRoutes,
+  ...hiringPipelineRoutes,
   ...fileRoutes,
   ...notificationRoutes,
   ...certificateAccessRoutes,

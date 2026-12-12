@@ -247,6 +247,13 @@ export const routes: RouteObject[] = [
               })),
           },
           {
+            path: 'reports/hiring-pipeline',
+            lazy: () =>
+              import('./reports/HiringPipelineReport').then((m) => ({
+                Component: m.HiringPipelineReport,
+              })),
+          },
+          {
             path: 'reports/trainee-history',
             lazy: () =>
               import('./features/hr/TraineeHistoryReport').then((m) => ({

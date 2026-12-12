@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DomainError } from '../src/domain/errors';
 import {
   averageVerbalGrade,
+  compareMeans,
   CRITERIA_VERSION_PATTERN,
   criteriaVersion,
   draftInput,
@@ -352,5 +353,20 @@ describe("averageVerbalGrade (NEW-03: a mentor's average, each evaluation weight
   it('refuses impossible totals, as for one evaluation', () => {
     expect(() => averageVerbalGrade([{ sum: 30, count: 2 }])).toThrow();
     expect(() => averageVerbalGrade([{ sum: 1.5, count: 1 }])).toThrow();
+  });
+});
+
+describe('compareMeans (R41: the hiring-pipeline ranking, exact and never a value)', () => {
+  it('orders by the unrounded mean, by cross-multiplication', () => {
+    expect(compareMeans({ sum: 14, count: 3 }, { sum: 9, count: 2 })).toBeGreaterThan(0); // 4.667 > 4.5, both Excellent
+    expect(compareMeans({ sum: 17, count: 4 }, { sum: 13, count: 3 })).toBeLessThan(0); // 4.25 < 4.333
+    expect(compareMeans({ sum: 8, count: 2 }, { sum: 4, count: 1 })).toBe(0); // equal means
+    // A difference a floating-point mean could blur: 2/3 apart over large counts stays exact.
+    expect(compareMeans({ sum: 200, count: 60 }, { sum: 201, count: 60 })).toBeLessThan(0);
+  });
+
+  it('refuses an ungraded evaluation or out-of-range scores', () => {
+    expect(() => compareMeans({ sum: 0, count: 0 }, { sum: 4, count: 1 })).toThrow();
+    expect(() => compareMeans({ sum: 6, count: 1 }, { sum: 4, count: 1 })).toThrow();
   });
 });

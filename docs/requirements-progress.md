@@ -37,7 +37,7 @@ notes) is complete and in production. In production as well: the running-trainin
 existing workflows, the pending-request reminder (NEW-05), the final evaluation (R27, deployed 2026-11-24) and its
 requests and late-evaluation reminders (R28, deployed 2026-11-28; the approved automated R27/R28 tests passed;
 authenticated production UAT, the first live R28 Cron run and live R28 e-mail delivery were not yet verified at the
-2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) but the issuance is not activated, so no certificate exists. Not built: the hiring report, the other scheduled reminders and the weekly summary. Trainee e-mail
+2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) but the issuance is not activated, so no certificate exists. The hiring report (R41) is implemented locally, not deployed. Not built: the other scheduled reminders and the weekly summary. Trainee e-mail
 sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 
 ## Authentication, roles, isolation
@@ -118,10 +118,10 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 | R38 | Monthly report (HR, Admin) | ✅ | Yes | Month, field, employee filters |
 | R39 | Fields report (HR, Admin) | 🟡 | Yes | In production: applications and accepted, field filter. The completed count (NEW-39) and the submission-month (Asia/Hebron) and final-mentor filters (NEW-12), answered by the owner on 2026-12-07, are **implemented locally, not deployed** |
 | R40 | Mentor profile (HR; each employee for themself) | 🟡 | Yes | In production: counts and the HR employee filter (RN-1, 2026-11-04). The average as a verbal grade (NEW-03, mentor-profile part) and the yearly breakdown with year and field filters (NEW-13), answered by the owner on 2026-12-08, are **implemented locally, not deployed**. No Admin access (NEW-02 answered) |
-| R41 | Hiring pipeline (HR) | ❌ | — | Needs the final evaluation (AD-66, not built). Ranking basis answered (NEW-03, owner 2026-11-16): the trainee's most recent final evaluation, its AD-66 mean |
+| R41 | Hiring pipeline (HR) | 🟡 | Yes | **Implemented locally (2026-12-08), not deployed** (AD-76; ranking basis NEW-03): HR only; per trainee the latest training period decides (Submitted final evaluation, recommendation Yes; Withdrawn, Active, Draft, Maybe or No excludes, no fall-back); ranked by the exact mean, shown only as the verbal grade; year (original start, current year by default, All years), field and final-mentor filters; Excel and PDF; narrow AD-68 G4 exception for this report only. Local tests and local UAT passed; production UAT not done |
 | R42 | Trainee history (HR) | ✅ | Yes | Period and field filters; employee filter NEW-14 |
-| R43 | Every report filtered by period, field and employee | 🟡 | Yes | Where the meaning is defined (mentor profile: employee, HR, 2026-11-04). Fields report: month, field and mentor (NEW-12, owner 2026-12-07) implemented locally, not deployed. Mentor profile: year and field (NEW-13, owner 2026-12-08) implemented locally, not deployed |
-| R44 | Export every report to Excel or PDF | ✅ | Yes | Excel and PDF for the four built reports (AD-55); deployed 2026-11-04 and verified in production by the owner. The hiring pipeline (R41) is not built yet; its export comes with it |
+| R43 | Every report filtered by period, field and employee | 🟡 | Yes | Where the meaning is defined (mentor profile: employee, HR, 2026-11-04). Fields report: month, field and mentor (NEW-12, owner 2026-12-07) implemented locally, not deployed. Mentor profile: year and field (NEW-13, owner 2026-12-08) implemented locally, not deployed. Hiring pipeline: year, field and final mentor (AD-76) implemented locally, not deployed |
+| R44 | Export every report to Excel or PDF | ✅ | Yes | Excel and PDF for the four built reports (AD-55); deployed 2026-11-04 and verified in production by the owner. The hiring pipeline's Excel and PDF export (R41, AD-76) is implemented locally, not deployed |
 
 ## Notifications and e-mail (p.3–4)
 

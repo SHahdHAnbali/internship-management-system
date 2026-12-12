@@ -1214,6 +1214,27 @@
       "summary": "Summary",
       "byYear": "By year"
     },
+    "hiringPipeline": {
+      "title": "Hiring pipeline",
+      "description": "Trainees recommended for hiring by the final evaluation of their latest training, ranked by that evaluation.",
+      "filters": "Report filters",
+      "year": "Year",
+      "allYears": "All years",
+      "field": "Field",
+      "allFields": "All fields",
+      "mentor": "Final mentor",
+      "allMentors": "All mentors",
+      "rank": "Rank",
+      "trainee": "Trainee",
+      "period": "Training period",
+      "periodValue": "{{from}} – {{to}}",
+      "grade": "Final grade",
+      "noGrade": "No grade",
+      "recommendation": "Hiring recommendation",
+      "empty": "No candidates match the selected filters.",
+      "loadFailed": "Unable to load the report. Please try again.",
+      "hint": "Each trainee appears once, by their latest training only: it must have a submitted final evaluation recommending hiring. The year is when that training began; the mentor is its final mentor. Candidates are ranked by that evaluation; only its verbal grade is shown."
+    },
     "export": {
       "label": "Export the report",
       "xlsx": "Export Excel",

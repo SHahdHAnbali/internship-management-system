@@ -164,6 +164,18 @@ export interface FrozenScores {
 }
 
 /**
+ * Compares two graded evaluations' unrounded means (sum / count) exactly, by cross-multiplication: negative when `a` is
+ * lower, zero when equal, positive when higher (the hiring-pipeline ranking, R41, AD-68 G8: the mean is never a value).
+ * Both must have at least one frozen score.
+ */
+export function compareMeans(a: FrozenScores, b: FrozenScores): number {
+  verbalGrade(a.sum, a.count); // the same range checks as one evaluation
+  verbalGrade(b.sum, b.count);
+  if (a.count === 0 || b.count === 0) throw new Error('Only graded evaluations have a mean.');
+  return a.sum * b.count - b.sum * a.count;
+}
+
+/**
  * A mentor's average final evaluation as a verbal grade (NEW-03, owner 2026-12-08): every graded evaluation has the same
  * weight, whatever its number of criteria. Its own mean (sum / count) is taken, these means are averaged, and the
  * unrounded result gets the AD-66 grade with the same thresholds as `verbalGrade`. Exact whole-number arithmetic: the
