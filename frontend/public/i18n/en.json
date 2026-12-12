@@ -727,6 +727,8 @@
       "publicHint": "Public: anyone with the link or the QR code can view and download your certificate. Making it private again stops new views in IMS; copies others already saved are not affected.",
       "privateHint": "Private: only you can view and download your certificate.",
       "viewPdf": "View certificate (PDF)",
+      "shareLinkedIn": "Share on LinkedIn",
+      "shareHint": "Make your certificate public to share it on LinkedIn.",
       "verificationPage": "Verification page",
       "changed": "Certificate visibility updated.",
       "changeFailed": "The certificate visibility could not be changed.",
@@ -1390,6 +1392,7 @@
     },
     "viewPdf": "View certificate (PDF)",
     "downloadPdf": "Download PDF",
+    "shareLinkedIn": "Share on LinkedIn",
     "retry": "Try again",
     "valid": {
       "badge": "Valid",

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import { LanguageSwitch } from '../../components/LanguageSwitch';
 import { Logo } from '../../components/Logo';
 import { useI18n } from '../../i18n/context';
+import { linkedInShareUrl } from '../../lib/linkedInShare';
 import {
   certificateVerificationApi,
   type CertificateVerification,
@@ -133,6 +134,7 @@ function Valid({
   locale: string;
 }) {
   const { t } = useI18n();
+  const share = linkedInShareUrl(result);
   return (
     <div className="ims-card flex flex-col gap-4" role="status">
       <div className="flex flex-col items-start gap-2">
@@ -172,6 +174,12 @@ function Valid({
         <a className="ims-btn-outline" href={certificateVerificationApi.pdfUrl(result.code, true)}>
           {t('certificateVerification.downloadPdf')}
         </a>
+        {/* R33 (C22): this state is a Public, Valid certificate; only its approved public URL is shared. */}
+        {share && (
+          <a className="ims-btn-outline" href={share} target="_blank" rel="noopener noreferrer">
+            {t('certificateVerification.shareLinkedIn')}
+          </a>
+        )}
       </div>
     </div>
   );

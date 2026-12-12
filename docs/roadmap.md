@@ -34,7 +34,7 @@ Requirement-by-requirement status: [requirements-progress.md](requirements-progr
 - [x] Progress notes: core in production since 2026-10-29. Open: B2, B5, B7, B8, Q37, Q40
 - [ ] Transfer, extend, end early, withdraw (rules decided 2026-11-11, AD-63; **complete, end early and withdraw in production since 2026-11-12**, Worker `ca7ec2a0`; **extend in production since 2026-11-12**, Worker `422b35e8` (NEW-35); **transfer, immediate or scheduled, in production since 2026-11-13**, Worker `beaf2d36` (AD-65, L5 answered and revised 2026-11-13; the Worker's first Cron Trigger executes scheduled transfers); return to Active not built, **blocked**: NEW-34; the final evaluation follows the ending (D1))
 - [ ] Admin settings: criteria, weights and intervals (**done**); certificate template (**done**, AD-43); e-mail templates AR/EN (**partly**: format decided 2026-11-10, AD-60; the bilingual HTML layout is used by the sign-in e-mail only, deployed and verified in production by the owner on 2026-11-10; event e-mail templates not built)
-- [ ] LinkedIn share (**blocked** with certificates)
+- [ ] LinkedIn share (R33: implemented locally (2026-12-12); local tests and local UAT passed; NOT committed, NOT pushed, NOT deployed)
 - [ ] In-app notifications (**partly**, in production since 2026-11-02, AD-50: four events, HR and Employee); "new trainee in your field" and its opt-out (Q14); 7-day and training-ended notifications (lifecycle, scheduling)
 
 ## Deferred by the owner

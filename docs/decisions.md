@@ -360,7 +360,7 @@ Every other decision below is still not built.
 - **C21 Trainee navigation:** the trainee reaches their certificate both from the related training details and from a
   separate Certificates page, under C10–C12.
 - **C22 LinkedIn:** a LinkedIn share button that follows the certificate's publication and visibility rules; no sharing
-  behaviour may expose a Private certificate.
+  behaviour may expose a Private certificate. *Implementation details (owner decisions 2026-12-12: (1) a «Share on LinkedIn» link on both the trainee's certificate panel and the public verification page, only for a Public and Valid certificate; (2) a Private certificate shows no link, and the trainee's own panel (only) says to make it public to share it, the visibility never changing by itself; (3) an Invalid (revoked) certificate shows no link; (4) only a user-initiated LinkedIn post of the approved public URL `https://progineer-ims.pages.dev/c/:code` through LinkedIn's share link (`share-offsite?url=`, the URL encoded once): no Add-to-profile certification, LinkedIn OAuth or API, automatic post, Open Graph change, backend or database change). R33 is implemented locally (2026-12-12); local tests and local UAT passed; NOT committed, NOT pushed, NOT deployed.*
 
 **PDF**
 

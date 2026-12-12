@@ -110,4 +110,64 @@ describe('certificate verification page', () => {
     expect(screen.getByText(CODE)).toHaveAttribute('dir', 'ltr');
     await waitFor(() => expect(document.title).toContain('التحقق من الشهادة'));
   });
+
+  describe('sharing on LinkedIn (R33, C22)', () => {
+    const valid = {
+      state: 'valid',
+      code: CODE,
+      url: `https://progineer-ims.pages.dev/c/${CODE}`,
+      issuedAt: '2026-11-29T10:00:00Z',
+      language: 'ar',
+    };
+
+    it('a Public, Valid certificate: a share link with the approved public URL of this certificate, in a new tab', async () => {
+      mockFetch(() => [200, valid]);
+      open();
+      const share = await screen.findByRole('link', { name: 'Share on LinkedIn' });
+      const href = new URL(share.getAttribute('href')!);
+      expect(href.origin + href.pathname).toBe('https://www.linkedin.com/sharing/share-offsite/');
+      expect(href.searchParams.get('url')).toBe(`https://progineer-ims.pages.dev/c/${CODE}`);
+      expect([...href.searchParams.keys()]).toEqual(['url']);
+      expect(share).toHaveAttribute('target', '_blank');
+      expect(share).toHaveAttribute('rel', 'noopener noreferrer');
+      // The private hint belongs to the trainee's own page only.
+      expect(screen.queryByText(/Make your certificate public/)).toBeNull();
+      // The PDF links stay as they were.
+      expect(screen.getByRole('link', { name: 'View certificate (PDF)' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Download PDF' })).toBeInTheDocument();
+    });
+
+    it.each([
+      ['Invalid (revoked)', { state: 'invalid', code: CODE }],
+      ['unavailable (unknown or Private alike)', { state: 'unavailable' }],
+    ])('%s: no share link, no hint, nothing about LinkedIn', async (_name, answer) => {
+      mockFetch(() => [200, answer]);
+      open();
+      await screen.findByRole('heading', {
+        name:
+          answer.state === 'invalid'
+            ? 'This certificate is not valid'
+            : 'Certificate not available',
+      });
+      expect(screen.queryByRole('link', { name: 'Share on LinkedIn' })).toBeNull();
+      expect(screen.queryByText(/LinkedIn/)).toBeNull();
+      expect(document.body.innerHTML).not.toContain('linkedin.com');
+    });
+
+    it('a valid answer whose URL is not the approved one shares nothing', async () => {
+      mockFetch(() => [
+        200,
+        { ...valid, url: `https://preview.progineer-ims.pages.dev/c/${CODE}` },
+      ]);
+      open();
+      await screen.findByRole('heading', { name: 'This certificate is valid' });
+      expect(screen.queryByRole('link', { name: 'Share on LinkedIn' })).toBeNull();
+    });
+
+    it('in Arabic', async () => {
+      mockFetch(() => [200, valid]);
+      open(ar);
+      expect(await screen.findByRole('link', { name: 'مشاركة على LinkedIn' })).toBeInTheDocument();
+    });
+  });
 });

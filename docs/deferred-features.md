@@ -81,7 +81,7 @@ blocks it, not built) · **Partly done** · **Done**. Production means the Cloud
 |---|---|---|---|---|
 | D-35 | Public certificate page with fixed link and verification code (`/c/<code>`) | Final evaluation (D-33) | Business decisions recorded (AD-75, owner, 2026-11-28; the domain answered by C13); deferred points in AD-75. The page is deployed (2026-12-05, release C) and answers "not available" until a certificate is issued; the issuance is not activated | **Blocked** (activation) |
 | D-36 | QR code on the page and the printed copy, official PDF | D-35 | C8 decided (owner, 2026-11-30) and its upload page deployed (2026-12-05); the PDF (Browser Run, private R2) and QR are implemented in the issuer Worker, not deployed | **Blocked** (activation) |
-| D-37 | Share on LinkedIn button | D-35 | — | **Blocked** |
+| D-37 | Share on LinkedIn button | D-35 | Answered (AD-75 C22; owner decisions 2026-12-12: (1) a «Share on LinkedIn» link on both the trainee's certificate panel and the public verification page, only for a Public and Valid certificate; (2) a Private certificate shows no link, and the trainee's own panel (only) says to make it public to share it, the visibility never changing by itself; (3) an Invalid (revoked) certificate shows no link; (4) only a user-initiated LinkedIn post of the approved public URL `https://progineer-ims.pages.dev/c/:code` through LinkedIn's share link (`share-offsite?url=`, the URL encoded once): no Add-to-profile certification, LinkedIn OAuth or API, automatic post, Open Graph change, backend or database change) | **Implemented locally (2026-12-12); local tests and local UAT passed; NOT committed, NOT pushed, NOT deployed** |
 
 ### Reports and export
 

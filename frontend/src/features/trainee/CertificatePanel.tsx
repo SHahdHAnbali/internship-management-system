@@ -3,12 +3,15 @@ import { Link } from 'react-router';
 import { Switch } from '../../components/Switch';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
+import { linkedInShareUrl } from '../../lib/linkedInShare';
 import type { MyCertificate } from './models';
 import { traineeApi } from './traineeApi';
 
 /**
  * The trainee's issued certificate in their training's card (AD-75 C10–C13, C21, C63; Certificates Phase 2G): its PDF,
  * its public verification page and the trainee's own Private ⇄ Public switch. Shown only for an issued certificate.
+ * Sharing on LinkedIn (R33, C22): offered only while it is Public and Valid; a Private one says how to make it shareable
+ * (the visibility only ever changes through the switch); an Invalid one offers neither.
  */
 export function CertificatePanel({ certificate }: { certificate: MyCertificate }) {
   const { t, language } = useI18n();
@@ -18,6 +21,7 @@ export function CertificatePanel({ certificate }: { certificate: MyCertificate }
   const isPublic = visibility === 'Public';
   // Phase 2H: a revoked certificate is shown as Invalid; no PDF and no visibility change while Invalid (C17).
   const invalid = certificate.status === 'Invalid';
+  const share = isPublic && !invalid ? linkedInShareUrl(certificate) : null;
 
   const change = (makePublic: boolean) => {
     if (saving) return;
@@ -81,7 +85,13 @@ export function CertificatePanel({ certificate }: { certificate: MyCertificate }
             >
               {t('trainee.certificate.viewPdf')}
             </a>
+            {share && (
+              <a className="ims-btn-outline" href={share} target="_blank" rel="noopener noreferrer">
+                {t('trainee.certificate.shareLinkedIn')}
+              </a>
+            )}
           </div>
+          {!isPublic && <p className="text-muted">{t('trainee.certificate.shareHint')}</p>}
         </>
       )}
       <div className="flex flex-wrap gap-2">

@@ -121,4 +121,99 @@ describe('trainee certificate', () => {
     expect(within(panel).queryByRole('link', { name: /PDF/ })).toBeNull();
     expect(within(panel).getByRole('link', { name: 'Verification page' })).toBeInTheDocument();
   });
+
+  describe('sharing on LinkedIn (R33, C22)', () => {
+    const SHARE = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(
+      `https://progineer-ims.pages.dev/c/${CODE}`,
+    )}`;
+    const open = (mine: object, onPut?: (body: unknown) => void) => {
+      const fetchMock = mockFetch((method, url, body) => {
+        if (url === '/api/trainee/applications') return [200, [application('a1', 'Accepted')]];
+        if (url === '/api/trainee/certificates') return [200, [{ ...certificate, ...mine }]];
+        if (method === 'PUT') {
+          onPut?.(body);
+          return [200, { id: 'c1', visibility: (body as { visibility: string }).visibility }];
+        }
+        return [404];
+      });
+      renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], { url: '/trainee', i18n: en });
+      return fetchMock;
+    };
+    const hint = 'Make your certificate public to share it on LinkedIn.';
+
+    it('Public and Valid: a share link with its own public URL, in a new tab; no hint', async () => {
+      const fetchMock = open({ visibility: 'Public' });
+      const panel = await screen.findByRole('region', { name: 'Certificate' });
+      const share = within(panel).getByRole('link', { name: 'Share on LinkedIn' });
+      expect(share).toHaveAttribute('href', SHARE);
+      expect(share).toHaveAttribute('target', '_blank');
+      expect(share).toHaveAttribute('rel', 'noopener noreferrer');
+      // Exactly the approved public URL: no internal id, PDF link, token or session (the whole link is checked above).
+      expect(within(panel).queryByText(hint)).toBeNull();
+      // The PDF and verification links are unchanged.
+      expect(within(panel).getByRole('link', { name: 'View certificate (PDF)' })).toHaveAttribute(
+        'href',
+        '/api/trainee/certificates/c1/pdf',
+      );
+      expect(within(panel).getByRole('link', { name: 'Verification page' })).toHaveAttribute(
+        'href',
+        `/c/${CODE}`,
+      );
+      // Following the link changes nothing in IMS (no request, the visibility kept).
+      const calls = fetchMock.mock.calls.length;
+      share.addEventListener('click', (event) => event.preventDefault());
+      await userEvent.setup().click(share);
+      expect(fetchMock.mock.calls.length).toBe(calls);
+      expect(within(panel).getByRole('switch')).toBeChecked();
+    });
+
+    it('Private: no share link, the hint instead; it appears only once the trainee makes it Public', async () => {
+      const sent: unknown[] = [];
+      open({ visibility: 'Private' }, (body) => sent.push(body));
+      const panel = await screen.findByRole('region', { name: 'Certificate' });
+      expect(within(panel).queryByRole('link', { name: 'Share on LinkedIn' })).toBeNull();
+      expect(within(panel).getByText(hint)).toBeInTheDocument();
+      expect(sent).toEqual([]); // nothing published by itself
+      await userEvent.setup().click(within(panel).getByRole('switch'));
+      expect(await within(panel).findByRole('link', { name: 'Share on LinkedIn' })).toHaveAttribute(
+        'href',
+        SHARE,
+      );
+      expect(sent).toEqual([{ visibility: 'Public' }]);
+      expect(within(panel).queryByText(hint)).toBeNull();
+    });
+
+    it.each(['Public', 'Private'])(
+      'Invalid (revoked) while %s: neither a share link nor the hint',
+      async (visibility) => {
+        open({ status: 'Invalid', visibility });
+        const panel = await screen.findByRole('region', { name: 'Certificate' });
+        expect(within(panel).getByText(/was revoked/)).toBeInTheDocument();
+        expect(within(panel).queryByRole('link', { name: 'Share on LinkedIn' })).toBeNull();
+        expect(within(panel).queryByText(hint)).toBeNull();
+      },
+    );
+
+    it('Public with a URL that is not the approved one: no share link is made', async () => {
+      open({ visibility: 'Public', url: `http://localhost:4200/c/${CODE}` });
+      const panel = await screen.findByRole('region', { name: 'Certificate' });
+      expect(
+        within(panel).getByRole('link', { name: 'View certificate (PDF)' }),
+      ).toBeInTheDocument();
+      expect(within(panel).queryByRole('link', { name: 'Share on LinkedIn' })).toBeNull();
+      expect(document.body.innerHTML).not.toContain('linkedin.com');
+    });
+
+    it('no certificate: nothing to share', async () => {
+      mockFetch((_m, url) => {
+        if (url === '/api/trainee/applications') return [200, [application('a1', 'Accepted')]];
+        if (url === '/api/trainee/certificates') return [200, []];
+        return [404];
+      });
+      renderRoutes([{ path: '/trainee', element: <TraineeHome /> }], { url: '/trainee', i18n: en });
+      expect(await screen.findByText('Field a1')).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Certificate' })).toBeNull();
+      expect(document.body.innerHTML).not.toContain('linkedin.com');
+    });
+  });
 });
