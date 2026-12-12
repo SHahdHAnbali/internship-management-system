@@ -1,6 +1,25 @@
 # Certificate lifecycle (technical design)
 
-**Production status (2026-12-05, release C; see [deployment.md](deployment.md)):**
+**Current production status (2026-12-12; observed read-only, see [deployment.md](deployment.md)):**
+
+- **The issuance is active.**
+  - The issuer Worker `ims-certificate-issuer` was uploaded on 2026-12-06 from `ee375cc`, deployed disabled, and made
+    active through secret changes up to version `37d57cc4` (2026-12-07; Cloudflare version history). Its secrets
+    include `CERTIFICATE_OPERATIONS`, `CERTIFICATE_EMAILS`, `DATABASE_URL` and `ISSUER_DATABASE_URL` (names only).
+  - The `ims_issuer` role exists.
+  - One HR signature is stored. The first certificate was issued on 2026-12-10 at 22:05 UTC (Valid, with its PDF);
+    its CertificateReady notice was sent.
+  - The authorization record of this activation is not in these documents; the facts above were read from Cloudflare
+    and the database on 2026-12-12.
+- **Actual certificate image as the LinkedIn preview (owner decision 2026-12-12): all components deployed;
+  positive-path production image and LinkedIn UAT pending.** See *Social previews* below.
+  - Migration `CertificatePreviewImages` and its `ims_app` grants applied on Neon (30 migrations).
+  - `ims-api` `2235171b`, issuer `4f9a1a8a` (from `68de1b8`) and Pages `225e950f` deployed.
+  - No preview image exists yet, so the existing certificate shows the generic image.
+- The C8 hardening (Phases 5.1.1 to 5.1.2, below) is part of every deployed version since the issuer upload of
+  2026-12-06 and of `ims-api` `2235171b`.
+
+**Production status at release C (2026-12-05), kept as history:**
 
 - **Deployed:** migrations `CertificatePreparation` … `HrSignatures` (22–29) and their `ims_app` grants on Neon; in
   `ims-api` (`f40434fc`) and the site (`af9f5e1a`): `Preparing` records prepared with a final-evaluation submission or
@@ -366,7 +385,8 @@ Private, unknown, malformed, any failure or timeout) gets the page's HTML unchan
 previews already fetched by third parties (e.g. LinkedIn) and published posts are outside IMS's control (OG-5).
 
 **Actual certificate image** (owner decision of 2026-12-12, superseding OG-2 and OG-6 for a Public and Valid
-certificate that has an image; implemented locally, NOT committed, NOT deployed; details in decisions.md AD-75 C22). After
+certificate that has an image; details in decisions.md AD-75 C22; **all components deployed on 2026-12-12, positive-path
+production image and LinkedIn UAT pending**: see below). After
 the issuer stores a newly issued or reactivated PDF, the same scheduled run takes one Browser Run screenshot of the same
 HTML (1200 × 627, at least 11 s after the PDF render), stores it privately in R2 and records it in the insert-only
 `certificate_preview_images`, bound to the PDF's `pdf_sha256` (a database guard accepts a row only for the current PDF of
@@ -376,6 +396,44 @@ the PDF stays issued, nothing is retried, no status changes; such a certificate 
 image matches the current PDF and whose object still has the recorded size and SHA-256; everything else is the same 404
 as an unknown code. Certificates issued before this have no image (no backfill) and keep the generic image. An object
 stored but not recorded is never served and, like any unreferenced object, never deleted.
+
+*Owner decisions (2026-12-12):*
+- **A.** A separate insert-only table bound by `pdf_sha256`, instead of mutable columns on the immutable `certificates`
+  (its guard unchanged).
+- **B.** The table is left out of the Admin audit viewer like `certificate_pdf_attempts` (C11); its audit rows are still
+  recorded.
+- **C.** The image is the complete certificate (its details, the HR signature and the QR), served by IMS only for a
+  Public and Valid certificate. Copies already fetched by LinkedIn or other crawlers may remain after the certificate
+  becomes Private or Invalid (accepted, as OG-5).
+- **D.** No backfill of earlier certificates, and no retry or cleanup job: a separate, undecided owner decision.
+
+*Production status (2026-12-12):*
+- **Deployed:**
+  - migration and grants (2026-12-12 21:35 UTC);
+  - `ims-api` `2235171b` (22:20 UTC);
+  - issuer `4f9a1a8a` (22:33 UTC);
+  - Pages `225e950f` (22:42 UTC).
+- **Verified in production:**
+  - the schema, triggers and grants;
+  - the unchanged certificate rows;
+  - the image endpoint's negative paths (the same neutral 404 for missing, malformed, unknown codes and injected
+    parameters, `no-store`);
+  - the fail-closed `/c/:code` page and the generic image.
+- **NOT VERIFIED:**
+  - a screenshot through the production `BROWSER` binding (only the REST API was tested, in the proof of concept);
+  - a certificate image served in production;
+  - LinkedIn's rendering of one;
+  - the first scheduled run of issuer `4f9a1a8a`.
+- **Open limitations:**
+  - The screenshot has no separate JavaScript timeout. The Browser Run and wall-time limits bound it; the PDF is
+    already committed.
+  - Its CPU and wall time are estimates, not measurements. The real PDF issuance of 2026-12-10 measured 275.8 ms CPU
+    and 14.7 s wall on Workers Free.
+  - Browser Run's Free limits (1 quick action every 10 s, 10 browser-minutes a day) can make a preview fail. The fixed
+    11 s wait reduces this risk, it does not guarantee it.
+  - A Worker ended by a resource limit is not caught by the code; any PDF is already issued by then.
+  - Workers Logs are not readable with the current token (403); analytics only.
+  - `preview: true` comes from the recorded row, not a fresh R2 check: a lost object would give a broken preview image.
 
 **Frontend.** `/c/:code` (public, signed in or not): loading, valid (status, code, date, language, "view PDF" and
 "download PDF" links; the PDF is linked, not embedded, because the site CSP allows no frames or objects), invalid,
@@ -387,7 +445,8 @@ badge, the visibility switch (`role="switch"`) with what each choice means, the 
 on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
 above; the Admin audit entry for publication (C23). (The per-certificate social preview once listed here is not a
 requirement: OG-6; the generic preview above replaces it.) For the actual certificate image: migration
-`CertificatePreviewImages` and its `ims_app` grants on Neon before the issuer and `ims-api` that use the table.
+`CertificatePreviewImages` and its `ims_app` grants on Neon before the issuer and `ims-api` that use the table (done
+2026-12-12, in that order).
 
 ## Phase 2H: revocation, correction and reactivation (deployed 2026-12-05, release C; reactivation and corrected PDFs gated)
 
@@ -876,6 +935,17 @@ grants of step 3 are done, 2026-12-05, release C):
 6. Set `CERTIFICATE_OPERATIONS=enabled` on the issuer.
 7. Monitor the first runs: `Certificate operations run` logs and CPU time.
 
+*Observed on 2026-12-12 (read-only; the records of these steps are not in these documents):* steps 1 to 6 are done.
+- C8: `ee375cc`.
+- `CERTIFICATE_EMAILS` set on `ims-api` and on the issuer.
+- The `ims_issuer` role exists.
+- The issuer secrets are set; `ims-certificate-issuer` was uploaded on 2026-12-06 and made active by 2026-12-07
+  (`37d57cc4`).
+
+The runs since: 30 scheduled runs from 2026-12-07 to 2026-12-12, all `success` in analytics. The issuance run of
+2026-12-10 22:05 UTC measured 275.8 ms CPU and 14.7 s wall, without `exceededCpu`, above the nominal 10 ms. The logs
+were not read (403). Since 2026-12-12 22:33 UTC the issuer runs `4f9a1a8a` (preview images).
+
 **Cloudflare Free limits.** These come from Cloudflare's documentation as known at writing; **not verified on this
 account**.
 
@@ -1094,7 +1164,9 @@ policy for unreferenced objects are unchanged.
 contain it, and nothing here changes a lifecycle rule, a status, a permission, the schema, the grants, eligibility, the
 template design or the notifications. `CERTIFICATE_OPERATIONS` and
 `CERTIFICATE_EMAILS` absent, the issuer Worker not deployed, `ims_issuer` not created: C8 and the issuance stay
-disabled until separately authorized.
+disabled until separately authorized. *(Status as of 2026-12-06. Observed on 2026-12-12: this hardening is in every
+deployed version; the issuer is active since 2026-12-07 and the first certificate was issued on 2026-12-10; see the
+current status at the top of this file.)*
 
 **Why.** A review (Phase 5.1) found that a PNG with an unknown critical chunk passed the upload check, Chrome could not
 decode it, the page was still marked ready, and the PDF (logo only) passed the PDF check: a certificate could have been

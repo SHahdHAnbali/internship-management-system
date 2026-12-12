@@ -199,7 +199,58 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-12-12, reports module: fields, mentor profile, hiring pipeline, trainee history)
+### Current deployment (2026-12-12, actual certificate image as the LinkedIn preview)
+
+Owner decision 2026-12-12 (decisions.md AD-75 C22; certificate-lifecycle.md «Social previews»). Commit `68de1b8`
+(pushed to `main` 2026-12-12). Each step below was separately authorized; times are from the release logs (kept outside
+the repository, `IMS-private-backups/release-PI/prod-logs`).
+
+- **Active in production** (read-only check, 2026-12-12 22:42 UTC):
+  - Worker `ims-api` `2235171b-7e13-4973-a328-f5d1d0b0384a`;
+  - Worker `ims-certificate-issuer` `4f9a1a8a-045b-478d-bb85-6916dc3dc695`;
+  - Pages `progineer-ims` `225e950f-9f6d-4329-8d70-ff89f51f6ba5` (source `68de1b8`);
+  - Neon `ims_db` with 30 migrations.
+
+  No binding, variable, secret or Cron change: each new version was compared with the active one before activation,
+  and the Pages production configuration still has only `API` → `ims-api` and no variables.
+
+| Date (UTC) | Step | Evidence |
+|---|---|---|
+| 2026-12-12 20:57 | Backup (AD-54): `neon-2026-12-12-phase1-20261212T205703Z` | Encrypted; restore drill passed; `pg_amcheck` OK; every row count equal to the source. The migration and grants were rehearsed on the restored copy in a network-less container |
+| 2026-12-12 21:35:37–41 | Migration `20261212194138_CertificatePreviewImages` | Guarded single-transaction script `apply-PI.sql` (SHA-256 `999b5f3e…551c`) through `ims-prod-apply.sh`; exit 0. Only additions; every existing row count unchanged |
+| 2026-12-12 21:35:57–59 | `ims_app` grants: `SELECT` and column `INSERT` on `certificate_preview_images` | `apply-PI-grants.sql` (SHA-256 `f5a7b889…9000`), exit 0; no UPDATE, DELETE or TRUNCATE; nothing for `ims_issuer` or PUBLIC |
+| 2026-12-12 22:20:48 | `ims-api` `2235171b` (previous `6d6f10fc`) | Image endpoint and `preview` flag; negative paths verified (the same neutral 404, `no-store`); 0 errors in analytics |
+| 2026-12-12 22:33:12 | Issuer `4f9a1a8a` (previous `37d57cc4`) | Configuration identical to the previous version; its first scheduled run (03:05 UTC) was **pending** at the last check |
+| 2026-12-12 22:42 | Pages `225e950f` (previous `d16bc842`) | `/c/:code` fail-closed checks, the generic image (1200 × 627) and SPA routes verified |
+
+- **NOT VERIFIED in production:**
+  - a screenshot through the issuer's `BROWSER` binding;
+  - a certificate image served by the endpoint;
+  - LinkedIn's rendering of it;
+  - the existing certificate, directly (its code was not used).
+
+  No preview image exists yet: the one issued certificate keeps the generic image, and no backfill is authorized.
+- **Known limits:**
+  - no separate timeout on the screenshot;
+  - its CPU and wall time not measured;
+  - Browser Run Free limits;
+  - Workers Logs not readable (403);
+  - `preview` taken from the recorded row, not a fresh R2 check.
+- **Rollback (Worker and Pages only; never the migration's `Down`, the table and any R2 objects stay):**
+  - Pages: dashboard → `progineer-ims` → Deployments → `d16bc842-d8cd-4c89-9e46-55a72f6384a6` → Rollback.
+  - Issuer: `npx wrangler versions deploy 37d57cc4-b9b7-4fd8-95c5-dc3d56625a3e@100% --config wrangler.issuer.jsonc`.
+  - `ims-api`: `npx wrangler versions deploy 6d6f10fc-a20f-4d48-99c8-9744d76be254@100%`.
+
+  Never deploy an `ims-api` that reads the table against a database without the migration.
+- **Issuer Worker before this release** (not recorded at the time; observed read-only on 2026-12-12 from Cloudflare's
+  version history and the database):
+  - uploaded 2026-12-06 21:57 UTC from `ee375cc` (`2de3104a`, «deployed DISABLED»);
+  - made active through secret changes up to `37d57cc4` (2026-12-07 10:47 UTC), with `BROWSER` and `FILES`;
+  - 30 scheduled runs to 2026-12-12, all `success`;
+  - the first certificate issued 2026-12-10 22:05 UTC (275.8 ms CPU, 14.7 s wall);
+  - the `ims_issuer` role exists.
+
+### Previous deployment (2026-12-12, reports module: fields, mentor profile, hiring pipeline, trainee history)
 
 - **Active in production** (read-only check, 2026-12-12): Worker `ims-api` version
   `6d6f10fc-a20f-4d48-99c8-9744d76be254` at 100%; Pages `progineer-ims` deployment
@@ -225,26 +276,10 @@ unset CATCH_UP_DATABASE
   `e473fd1`, `8156ce7`).
 
 - **Pages-only releases on 2026-12-12 after the row above** (Worker unchanged at `6d6f10fc`): R33 «Share on LinkedIn»
-  (`a945594`, Pages `af442029`) and the generic Open Graph preview of `/c/:code` (`887d700`, Pages `d16bc842`, the
-  active Pages deployment). Production verification of both: partial.
+  (`a945594`, Pages `af442029`) and the generic Open Graph preview of `/c/:code` (`887d700`, Pages `d16bc842`, then
+  the active Pages deployment). Production verification of both: partial.
 
-### Prepared, NOT deployed: the actual certificate image as the LinkedIn preview (owner decision 2026-12-12)
-
-Implemented and tested locally only (decisions.md AD-75 C22; certificate-lifecycle.md «Social previews»). No migration,
-grant, binding, secret, variable or Cron change has been made for it. **Order, when authorized:**
-1. Neon: migration `CertificatePreviewImages` (new insert-only table `certificate_preview_images`, its guard trigger and
-   `ims_protect_table`), then the two new lines of `backend-workers/scripts/ims-app-grants.sql` (`SELECT` and column
-   `INSERT` for `ims_app`). Additive: the deployed Worker and site never read the table.
-2. `ims-api` (the image endpoint and the `preview` flag; it reads the table, so never before step 1), and the issuer
-   Worker `ims-certificate-issuer` with the same code, whenever the issuance itself is activated (it is not yet; it
-   already has the `BROWSER` and `FILES` bindings, nothing new is needed).
-3. Pages (`frontend/`): `og:image` points at the image endpoint only when the API says `preview: true`.
-
-**Rollback:** Pages first (back to `d16bc842`: generic image for everyone), then `ims-api` to its previous version (the
-endpoint and flag disappear); the issuer version without previews simply stops making them. The table, its rows and the
-R2 objects stay (never deleted, never run the migration's `Down` in production); unreferenced objects are never served.
-
-### Previous deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated)
+### Earlier deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated at the time)
 - **Status: DEPLOYED TO PRODUCTION — 2026-12-05 (Phase 4B), certificate issuance and certificate e-mails OFF.**
   - **Deployed:** certificate migrations 22–29 and their `ims_app` grants; the certificate code paths of `ims-api`
     and the matching site (the inline certificate template editor, eligibility rules and the evaluation limits; a
