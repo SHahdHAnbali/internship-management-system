@@ -139,6 +139,49 @@ export async function certificateNoStore(c: Context<AppEnv>, next: Next) {
   for (const [name, value] of Object.entries(CERTIFICATE_NO_STORE)) c.res.headers.set(name, value);
 }
 
+/**
+ * The LinkedIn preview image of a certificate's current PDF (owner decision 2026-12-12): the latest recorded image bound
+ * to exactly that PDF (a corrected or reactivated PDF never shows an older image). Metadata only, never returned.
+ */
+async function currentPreview(
+  c: Context<AppEnv>,
+  row: CertificateRow,
+): Promise<{ storage_key: string; image_sha256: string; image_size_bytes: number } | null> {
+  if (!row.pdf_sha256) return null;
+  const { rows } = await c.var.db.query<{ storage_key: string; image_sha256: string; image_size_bytes: number }>(
+    `SELECT storage_key, image_sha256, image_size_bytes FROM certificate_preview_images
+      WHERE certificate_id = $1 AND pdf_sha256 = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [row.id, row.pdf_sha256],
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The preview image of a Public, Valid certificate, after the caller's check: only the recorded object, only if R2 still
+ * holds exactly those bytes (size and SHA-256). Anything else is the same neutral 404 as an unknown code.
+ */
+async function servePreview(c: Context<AppEnv>, row: CertificateRow): Promise<Response> {
+  const preview = await currentPreview(c, row);
+  if (!preview) return statusProblem(404, c.var.traceId, true);
+  const object = await filesBucket(c).get(preview.storage_key);
+  if (!object) return statusProblem(404, c.var.traceId, true);
+  if (object.size !== preview.image_size_bytes || hex(object.checksums.sha256) !== preview.image_sha256) {
+    await object.body.cancel();
+    return statusProblem(404, c.var.traceId, true);
+  }
+  return new Response(object.body, {
+    headers: {
+      'Content-Type': 'image/png',
+      'Content-Length': String(object.size),
+      // Never stored: visibility and validity are checked again on every request (C63).
+      ...CERTIFICATE_NO_STORE,
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+}
+
 const pdfUnavailable = (c: Context<AppEnv>) =>
   errorProblem(503, 'certificate.pdf_unavailable', 'The certificate PDF is not available right now.', c.var.traceId);
 
@@ -164,6 +207,8 @@ export const certificateAccessRoutes: Route[] = [
           url: verificationUrl(row!.verification_code!),
           issuedAt: row!.issued_at!.toISOString(),
           language: row!.language,
+          // Whether its LinkedIn preview image exists (the link preview uses it, or the generic image): a flag only.
+          preview: (await currentPreview(c, row!)) !== null,
         });
       }
       if (state === 'invalid') return json({ state, code: row!.verification_code });
@@ -179,6 +224,18 @@ export const certificateAccessRoutes: Route[] = [
       const row = await byCode(c, c.req.query('code'));
       if (publicState(row) !== 'valid') return statusProblem(404, c.var.traceId, true);
       return servePdf(c, row!, c.req.query('download') === '1');
+    },
+  },
+  {
+    // The LinkedIn preview image of a Public, Valid certificate's current PDF (owner decision 2026-12-12): the complete
+    // certificate, so its personal content is exactly the public PDF's. Nothing for anyone otherwise (same 404).
+    method: 'GET',
+    path: '/api/public/certificate-verification/image',
+    policy: 'anonymous',
+    async handle(c) {
+      const row = await byCode(c, c.req.query('code'));
+      if (publicState(row) !== 'valid') return statusProblem(404, c.var.traceId, true);
+      return servePreview(c, row!);
     },
   },
   {

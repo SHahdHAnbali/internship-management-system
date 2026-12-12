@@ -3,7 +3,7 @@ import { uuidV7 } from '../../../domain/uuid';
 import type { CertificateSettings } from '../../../domain/certificateTemplate';
 import { CURRENT_RESPONSIBLE_HR_ID } from '../../training/responsibleHr';
 import { CertificatePdfError } from '../pdf/errors';
-import { generateCertificatePdf } from '../pdf/generate';
+import { generateCertificatePdf, type RenderedSource } from '../pdf/generate';
 import { newCertificatePdfKey, verifyStoredPdf, type StoredPdf } from '../pdf/storage';
 import {
   BEFORE_UPLOAD,
@@ -11,6 +11,7 @@ import {
   reserveRenderingSlot,
   resolveAttempt,
   SYSTEM,
+  tell,
   type AttemptReason,
   type IssuanceDependencies,
 } from './issue';
@@ -144,7 +145,11 @@ export async function correctNextCertificate(deps: CorrectionDependencies): Prom
     return notReactivated('issuance.failed', true, null, null, true); // nothing rendered or stored: Failed
   }
   if (!signed) return notReactivated('source.stale', true, null, null, true); // nothing rendered or stored: Failed
-  const generated = await generateCertificatePdf(deps, signed, { key: claimed.key });
+  let source: RenderedSource | null = null;
+  const generated = await generateCertificatePdf(deps, signed, {
+    key: claimed.key,
+    rendered: (s) => (source = s),
+  });
   if (!generated.ok) {
     const { code, retryable, retryAfterSeconds } = generated.error;
     return notReactivated(code, retryable, retryAfterSeconds, null);
@@ -163,7 +168,11 @@ export async function correctNextCertificate(deps: CorrectionDependencies): Prom
   } catch {
     return notReactivated('issuance.failed', true, null, pdf);
   }
-  if (done.ok) return { outcome: 'reactivated', certificateId: claimed.certificateId };
+  if (done.ok) {
+    if (source)
+      tell(deps.issued, { ...(source as RenderedSource), certificateId: claimed.certificateId, pdfSha256: pdf.sha256 });
+    return { outcome: 'reactivated', certificateId: claimed.certificateId };
+  }
   return {
     outcome: 'not_reactivated',
     certificateId: claimed.certificateId,

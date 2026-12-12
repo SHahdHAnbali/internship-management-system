@@ -7,14 +7,21 @@
  *   approved public URL of that code (AD-75 C13). Everything else (Invalid, Private, unknown, malformed code, an API
  *   error, a timeout, an unexpected answer) gets the page's own HTML unchanged: fail closed, and Private and unknown stay
  *   indistinguishable (C11).
- * - **Generic content (OG-1):** a fixed title and description, the canonical URL and one shared branded image (OG-2);
- *   never a name, field, date, grade, comment, identifier or the verification code in the text.
+ * - **Generic texts (OG-1):** a fixed title and description and the canonical URL; never a name, field, date, grade,
+ *   comment, identifier or the verification code in the text.
+ * - **Image (owner decision 2026-12-12, superseding OG-2 for the image):** the certificate's own preview image (the
+ *   complete certificate, 1200 × 627, rendered by the issuer) when the API says it exists (`preview: true`), served by
+ *   `/api/public/certificate-verification/image`, which checks Public and Valid again on every request; otherwise the
+ *   shared generic branded image (a certificate issued before the feature, or whose image failed).
  * - **Language (OG-3):** the certificate's own language from the API (`ar` or `en`); English for anything else.
  * - The page is never stored by browsers or Cloudflare (`no-store`), so each request reads the current state; previews
  *   already fetched by LinkedIn or others are beyond IMS's control (OG-5).
  */
 export const CERTIFICATE_URL_BASE = 'https://progineer-ims.pages.dev/c/';
 export const PREVIEW_IMAGE_URL = 'https://progineer-ims.pages.dev/brand/certificate-og.png';
+/** The certificate's own preview image, through the same origin (the Pages Function forwards /api to ims-api). */
+export const CERTIFICATE_IMAGE_URL =
+  'https://progineer-ims.pages.dev/api/public/certificate-verification/image?code=';
 export const PREVIEW_IMAGE_SIZE = { width: 1200, height: 627 } as const;
 /** How long the verification check may take before the page is served without a preview. */
 export const API_TIMEOUT_MS = 3000;
@@ -41,15 +48,21 @@ const TEXTS = {
 export interface CertificatePreview {
   url: string;
   language: keyof typeof TEXTS;
+  /** The certificate's own image (true only when the API says it exists), or the generic one. */
+  certificateImage: boolean;
 }
 
 /** The preview a verification answer allows, or null (fail closed). */
 export function previewFor(code: string, answer: unknown): CertificatePreview | null {
   if (!VERIFICATION_CODE.test(code) || typeof answer !== 'object' || answer === null) return null;
-  const { state, code: answered, url, language } = answer as Record<string, unknown>;
+  const { state, code: answered, url, language, preview } = answer as Record<string, unknown>;
   if (state !== 'valid' || answered !== code || url !== `${CERTIFICATE_URL_BASE}${code}`)
     return null;
-  return { url, language: language === 'ar' || language === 'en' ? language : 'en' };
+  return {
+    url,
+    language: language === 'ar' || language === 'en' ? language : 'en',
+    certificateImage: preview === true,
+  };
 }
 
 const escapeAttribute = (value: string) =>
@@ -68,7 +81,13 @@ export function openGraphTags(preview: CertificatePreview): string {
     ['property', 'og:url', preview.url],
     ['property', 'og:title', text.title],
     ['property', 'og:description', text.description],
-    ['property', 'og:image', PREVIEW_IMAGE_URL],
+    [
+      'property',
+      'og:image',
+      preview.certificateImage
+        ? `${CERTIFICATE_IMAGE_URL}${preview.url.slice(CERTIFICATE_URL_BASE.length)}`
+        : PREVIEW_IMAGE_URL,
+    ],
     ['property', 'og:image:width', String(PREVIEW_IMAGE_SIZE.width)],
     ['property', 'og:image:height', String(PREVIEW_IMAGE_SIZE.height)],
     ['property', 'og:image:alt', text.imageAlt],

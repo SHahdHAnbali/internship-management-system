@@ -3,7 +3,7 @@ import { uuidV7 } from '../../../domain/uuid';
 import { CURRENT_RESPONSIBLE_HR_ID } from '../../training/responsibleHr';
 import { refreshCertificate } from '../preparation';
 import { CertificatePdfError, type CertificatePdfErrorCode } from '../pdf/errors';
-import { generateCertificatePdf, type PdfGenerationDependencies } from '../pdf/generate';
+import { generateCertificatePdf, type PdfGenerationDependencies, type RenderedSource } from '../pdf/generate';
 import { newCertificatePdfKey, verifyStoredPdf, type StoredPdf } from '../pdf/storage';
 import { buildIssuanceSnapshot, withSignatureImage, type IssuanceSnapshot, type SnapshotBlock } from './snapshot';
 import { newVerificationCode } from './verification';
@@ -63,6 +63,17 @@ export interface IssuanceDependencies extends PdfGenerationDependencies {
   issuerDb: IssuanceDatabase;
   /** Null (the default of every deployed configuration): the issuance is disabled. */
   activation: IssuanceActivation | null;
+  /**
+   * Told about a PDF once it is issued (or reactivated): what its LinkedIn preview image is made from, after the run
+   * (operations.ts). Called only after the issuing transaction succeeded; never affects the outcome.
+   */
+  issued?: (artifact: IssuedArtifact) => void;
+}
+
+/** An issued PDF and the HTML it was rendered from (for the preview image only). */
+export interface IssuedArtifact extends RenderedSource {
+  certificateId: string;
+  pdfSha256: string;
 }
 
 export type AttemptReason =
@@ -166,7 +177,11 @@ export async function issueNextCertificate(deps: IssuanceDependencies): Promise<
     return notIssued('issuance.failed', true, null, null, true); // nothing rendered or stored: Failed
   }
   if (!signed) return notIssued('source.stale', true, null, null, true); // nothing rendered or stored: Failed
-  const generated = await generateCertificatePdf(deps, signed, { key: claimed.key });
+  let source: RenderedSource | null = null;
+  const generated = await generateCertificatePdf(deps, signed, {
+    key: claimed.key,
+    rendered: (s) => (source = s),
+  });
   if (!generated.ok) {
     const { code, retryable, retryAfterSeconds } = generated.error;
     return notIssued(code, retryable, retryAfterSeconds, null);
@@ -186,7 +201,11 @@ export async function issueNextCertificate(deps: IssuanceDependencies): Promise<
   } catch {
     return notIssued('issuance.failed', true, null, pdf);
   }
-  if (issued.ok) return { outcome: 'issued', certificateId: claimed.certificateId, blocked: claimed.blocked };
+  if (issued.ok) {
+    if (source)
+      tell(deps.issued, { ...(source as RenderedSource), certificateId: claimed.certificateId, pdfSha256: pdf.sha256 });
+    return { outcome: 'issued', certificateId: claimed.certificateId, blocked: claimed.blocked };
+  }
   return {
     outcome: 'not_issued',
     certificateId: claimed.certificateId,
@@ -411,4 +430,13 @@ export async function resolveAttempt(
       WHERE id = $1 AND status = 'Pending'`,
     [attemptId, status, reason, pdf?.sha256 ?? null, pdf?.size ?? null, now],
   );
+}
+
+/** Tells the preview hook about an issued PDF; a failing hook never changes the issuance. */
+export function tell(hook: ((artifact: IssuedArtifact) => void) | undefined, artifact: IssuedArtifact): void {
+  try {
+    hook?.(artifact);
+  } catch {
+    // The preview is a secondary artifact: nothing to undo.
+  }
 }

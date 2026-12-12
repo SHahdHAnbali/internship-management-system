@@ -23,6 +23,7 @@ export const AUDITED_TABLES = [
   'certificate_lifecycle_events',
   'certificate_notifications',
   'certificate_pdf_attempts',
+  'certificate_preview_images',
   'certificate_templates',
   'certificates',
   'contact_logs',
@@ -69,6 +70,8 @@ export const ADMIN_EXCLUDED_AUDIT_TABLES = [
   'evaluation_reminder_attempts',
   'certificates',
   'certificate_pdf_attempts',
+  // The LinkedIn preview images of issued certificates, for the same reason as the PDF attempts (C11).
+  'certificate_preview_images',
   // C80: the corrected printed values are certificate content (C24); the viewer shows the correction request instead.
   'certificate_corrections',
   // Phase 2I: certificate e-mails reveal certificate events (C11, C23 shows the lifecycle events instead).

@@ -120,7 +120,11 @@ describe('certificate link preview: Public and Valid (OG-1 to OG-3)', () => {
   });
 
   it('an unexpected language falls back to English', () => {
-    expect(previewFor(CODE, valid('fr'))).toEqual({ url: URL_, language: 'en' });
+    expect(previewFor(CODE, valid('fr'))).toEqual({
+      url: URL_,
+      language: 'en',
+      certificateImage: false,
+    });
   });
 
   it('carries nothing personal: no code in the texts, no name, date, grade, id or token', async () => {
@@ -141,6 +145,43 @@ describe('certificate link preview: Public and Valid (OG-1 to OG-3)', () => {
   });
 });
 
+describe("certificate link preview: the certificate's own image (owner decision 2026-12-12)", () => {
+  const CERT_IMAGE = `https://progineer-ims.pages.dev/api/public/certificate-verification/image?code=${CODE}`;
+  const GENERIC = 'https://progineer-ims.pages.dev/brand/certificate-og.png';
+
+  it.each(['en', 'ar'])(
+    '%s: the API says the image exists: og:image is the protected image endpoint',
+    async (lang) => {
+      const { html } = await render(CODE, () => json({ ...valid(lang), preview: true }));
+      const tags = ogTags(html);
+      expect(tags['og:image']).toBe(CERT_IMAGE);
+      expect(tags['og:image:width']).toBe('1200');
+      expect(tags['og:image:height']).toBe('627');
+      expect(tags['og:url']).toBe(URL_); // canonical URL unchanged
+      expect(tags['og:title']).toBe(
+        lang === 'ar'
+          ? 'شهادة تدريب موثّقة — ProGineer Technologies'
+          : 'Verified Training Certificate — ProGineer Technologies',
+      );
+    },
+  );
+
+  it.each([
+    ['no flag (an earlier certificate)', valid()],
+    ['preview false (no image yet, or it failed)', { ...valid(), preview: false }],
+    ['a truthy non-boolean', { ...valid(), preview: 'true' }],
+  ])('%s: the generic image, never an unavailable image URL', async (_name, answer) => {
+    const { html } = await render(CODE, () => json(answer));
+    expect(ogTags(html)['og:image']).toBe(GENERIC);
+    expect(html).not.toContain('/certificate-verification/image');
+  });
+
+  it('the image URL carries only the validated code', () => {
+    const tags = openGraphTags({ url: URL_, language: 'en', certificateImage: true });
+    expect(tags).toContain(`content="${CERT_IMAGE}"`);
+  });
+});
+
 describe('certificate link preview: fail closed (OG-4)', () => {
   const unchanged = async (code: string, verify: PageDependencies['verify']) => {
     const { response, html } = await render(code, verify);
@@ -151,6 +192,10 @@ describe('certificate link preview: fail closed (OG-4)', () => {
 
   it.each([
     ['Invalid (revoked)', () => json({ state: 'invalid', code: CODE })],
+    [
+      'Invalid even with a preview flag',
+      () => json({ state: 'invalid', code: CODE, preview: true }),
+    ],
     ['Private or unknown (one answer for both)', () => json({ state: 'unavailable' })],
     ['an unexpected state', () => json({ ...valid(), state: 'Valid' })],
     [
@@ -223,6 +268,7 @@ describe('certificate link preview: headers and escaping', () => {
     const tags = openGraphTags({
       url: 'https://x.test/"><script>alert(1)</script>&\'',
       language: 'en',
+      certificateImage: false,
     });
     expect(tags).not.toContain('<script>');
     expect(tags).toContain(

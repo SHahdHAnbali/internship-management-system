@@ -322,6 +322,7 @@ describe('public verification and PDF (API)', () => {
         url: `https://progineer-ims.pages.dev/c/${a.code}`,
         issuedAt: (after['issued_at'] as Date).toISOString(),
         language: 'ar',
+        preview: false,
       });
       expect(JSON.stringify(body)).not.toMatch(/PRIVATE|Synthetic|certificates\/|[0-9a-f]{64}/);
     }
@@ -396,6 +397,178 @@ describe('public verification and PDF (API)', () => {
     });
     expect(extra.status).toBe(400);
     expect((await record(a.id))['visibility']).toBe('Private');
+  });
+});
+
+describe('the LinkedIn preview image of a Public, Valid certificate (API)', () => {
+  const IMAGE = `${VERIFY}/image`;
+  /** Synthetic PNG-signed bytes: the endpoint serves the recorded object, it never decodes it. */
+  const png = (marker: string) => {
+    const bytes = new Uint8Array(4096).fill(0x2e);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    bytes.set(new TextEncoder().encode(marker), 16);
+    return bytes;
+  };
+  const previewKey = (id: string) => `certificates/${id}/preview-${crypto.randomUUID()}.png`;
+  /** Stores an image in the local R2 bucket and records it for the certificate's current PDF, as the issuer does. */
+  async function addPreview(
+    id: string,
+    bytes: Uint8Array,
+    options: { pdfSha256?: string; bypassGuard?: boolean } = {},
+  ) {
+    const key = previewKey(id);
+    const sha256 = await sha256Hex(bytes);
+    await bucket.put(key, bytes, { sha256, httpMetadata: { contentType: 'image/png' } });
+    const pdfSha256 = options.pdfSha256 ?? ((await record(id)) as { pdf_sha256: string }).pdf_sha256;
+    await owner(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('ims.actor_type', 'System', true)");
+      if (options.bypassGuard) await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO certificate_preview_images (id, certificate_id, pdf_sha256, storage_key, image_sha256,
+           image_size_bytes, created_at) VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())`,
+        [crypto.randomUUID(), id, pdfSha256, key, sha256, bytes.length],
+      );
+      await c.query('COMMIT');
+    });
+    return { key, sha256 };
+  }
+  const verification = async (code: string) =>
+    (await (await api.client().get(`${VERIFY}?code=${code}`)).json()) as Record<string, unknown>;
+
+  let a: Issued;
+  let unknownImage: Awaited<ReturnType<typeof shape>>;
+  beforeAll(async () => {
+    a = await issued();
+    unknownImage = await shape(await api.client().get(`${IMAGE}?code=${'0'.repeat(26)}`));
+  });
+
+  it('an unknown code: a neutral 404, no-store, nothing about any certificate', () => {
+    expect(unknownImage.status).toBe(404);
+    for (const [header, value] of Object.entries(CERTIFICATE_NO_STORE)) {
+      expect(unknownImage.headers[header.toLowerCase()], header).toBe(value);
+    }
+    expect(JSON.stringify(unknownImage.body)).not.toMatch(/certificates\/|preview|[0-9a-f]{64}/);
+  });
+
+  it('Public and Valid without a recorded image: the flag is false and the image is the same 404 as an unknown code', async () => {
+    expect((await setVisibility(a.trainee.client, a.id, 'Public')).status).toBe(200);
+    expect(await verification(a.code)).toMatchObject({ state: 'valid', preview: false });
+    expect(await shape(await api.client().get(`${IMAGE}?code=${a.code}`))).toEqual(unknownImage);
+  });
+
+  it('Public and Valid with an image of its current PDF: the exact PNG, never stored, sandboxed; the flag is true', async () => {
+    const bytes = png('CURRENT-PREVIEW');
+    const { key, sha256 } = await addPreview(a.id, bytes);
+    const body = await verification(a.code);
+    expect(body).toMatchObject({ state: 'valid', preview: true });
+    expect(JSON.stringify(body)).not.toContain(key);
+    for (const client of [api.client(), admin.client, a.hr.client, a.trainee.client]) {
+      const response = await client.get(`${IMAGE}?code=${a.code}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('image/png');
+      expect(response.headers.get('content-length')).toBe(String(bytes.length));
+      for (const [header, value] of Object.entries(CERTIFICATE_NO_STORE)) {
+        expect(response.headers.get(header), header).toBe(value);
+      }
+      expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('etag')).toBeNull();
+      expect(response.headers.get('last-modified')).toBeNull();
+      expect(response.headers.get('content-disposition')).toBeNull();
+      expect([...response.headers].map(([, v]) => v).join(' ')).not.toContain(key);
+      expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(sha256);
+    }
+    // Lower case is the same code; query parameters cannot select another object.
+    const lower = await api
+      .client()
+      .get(`${IMAGE}?code=${a.code.toLowerCase()}&key=${encodeURIComponent(previewKey(a.id))}`);
+    expect(await sha256Hex(new Uint8Array(await lower.arrayBuffer()))).toBe(sha256);
+  });
+
+  it('the newest image of the current PDF wins', async () => {
+    const { sha256 } = await addPreview(a.id, png('NEWER-PREVIEW'));
+    const response = await api.client().get(`${IMAGE}?code=${a.code}`);
+    expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(sha256);
+  });
+
+  it('malformed codes: the same 404 as an unknown code', async () => {
+    for (const code of ['', 'x', 'I'.repeat(26), 'A'.repeat(200), `${a.code}0`]) {
+      expect(await shape(await api.client().get(`${IMAGE}?code=${encodeURIComponent(code)}`))).toEqual(unknownImage);
+    }
+    expect(await shape(await api.client().get(IMAGE))).toEqual(unknownImage);
+  });
+
+  it('Public → Private: the very next request is the same 404 as an unknown code, for everyone', async () => {
+    expect((await setVisibility(a.trainee.client, a.id, 'Private')).status).toBe(200);
+    expect(await verification(a.code)).toEqual({ state: 'unavailable' });
+    for (const client of [api.client(), admin.client, a.hr.client, a.trainee.client]) {
+      expect(await shape(await client.get(`${IMAGE}?code=${a.code}`))).toEqual(unknownImage);
+    }
+    expect((await setVisibility(a.trainee.client, a.id, 'Public')).status).toBe(200);
+    expect((await api.client().get(`${IMAGE}?code=${a.code}`)).status).toBe(200);
+  });
+
+  it('a missing, resized or altered stored image is never served', async () => {
+    const cases: [string, (key: string) => Promise<unknown>][] = [
+      ['missing', (key) => bucket.delete(key)], // only the local test bucket; Production objects are never deleted
+      ['altered', (key) => bucket.put(key, png('TAMPERED-PREVIEW'))],
+      ['resized', (key) => bucket.put(key, new Uint8Array(2048).fill(1))],
+    ];
+    for (const [name, damage] of cases) {
+      const b = await issued();
+      expect((await setVisibility(b.trainee.client, b.id, 'Public')).status).toBe(200);
+      const { key } = await addPreview(b.id, png(`ORIGINAL-${name}`));
+      expect((await api.client().get(`${IMAGE}?code=${b.code}`)).status, name).toBe(200);
+      await damage(key);
+      const response = await shape(await api.client().get(`${IMAGE}?code=${b.code}`));
+      expect(response, name).toEqual(unknownImage);
+      expect(JSON.stringify(response.body)).not.toMatch(/TAMPERED|ORIGINAL|preview-/);
+    }
+  });
+
+  it('an image bound to an earlier PDF of the certificate is never served (stale binding)', async () => {
+    const b = await issued();
+    expect((await setVisibility(b.trainee.client, b.id, 'Public')).status).toBe(200);
+    // The guard refuses such a row; it can only exist from before a correction changed the PDF. Simulated here.
+    await addPreview(b.id, png('EARLIER-PDF-PREVIEW'), { pdfSha256: 'c'.repeat(64), bypassGuard: true });
+    expect(await verification(b.code)).toMatchObject({ state: 'valid', preview: false });
+    expect(await shape(await api.client().get(`${IMAGE}?code=${b.code}`))).toEqual(unknownImage);
+  });
+
+  it('revoked (Invalid): the verification says invalid without the flag, and the image is the same 404', async () => {
+    const b = await issued();
+    expect((await setVisibility(b.trainee.client, b.id, 'Public')).status).toBe(200);
+    await addPreview(b.id, png('REVOKED-PREVIEW'));
+    expect((await api.client().get(`${IMAGE}?code=${b.code}`)).status).toBe(200);
+    const revoked = await b.hr.client.post(`/api/hr/certificates/${b.id}/revoke`, {
+      reason: 'Synthetic error in the certificate',
+    });
+    expect(revoked.status).toBe(200);
+    const body = await verification(b.code);
+    expect(body['state']).toBe('invalid');
+    expect(body).not.toHaveProperty('preview');
+    expect(await shape(await api.client().get(`${IMAGE}?code=${b.code}`))).toEqual(unknownImage);
+  });
+
+  it('ims_app may record and read images but never change one; the API changed nothing of the certificate', async () => {
+    const before = await record(a.id);
+    await api
+      .client()
+      .get(`${IMAGE}?code=${a.code}`)
+      .then((r) => r.arrayBuffer());
+    expect(await record(a.id)).toEqual(before);
+    expect(
+      await attempt(
+        isolated.appUrl,
+        'UPDATE certificate_preview_images SET image_size_bytes = 2048 WHERE certificate_id = $1',
+        [a.id],
+      ),
+    ).toMatch(/^(42501|23001)/);
+    expect(
+      await attempt(isolated.appUrl, 'DELETE FROM certificate_preview_images WHERE certificate_id = $1', [a.id]),
+    ).toMatch(/^(42501|23001|P0001)/);
   });
 });
 

@@ -7,7 +7,13 @@ import {
 } from '../activation';
 import { BUNDLED_CERTIFICATE_ASSETS } from '../pdf/assets';
 import { correctNextCertificate, type CorrectionResult } from './correct';
-import { issueNextCertificate, type IssuanceResult } from './issue';
+import {
+  generateAndRecordPreview,
+  type PreviewBrowser,
+  type PreviewDependencies,
+  type PreviewOutcome,
+} from '../pdf/previewImage';
+import { issueNextCertificate, type IssuanceResult, type IssuedArtifact } from './issue';
 
 /**
  * The operational entry point of the certificate issuance and of the correction with a new PDF (Certificates
@@ -32,7 +38,32 @@ import { issueNextCertificate, type IssuanceResult } from './issue';
  */
 export type CertificateOperationsRun =
   | { outcome: 'disabled'; missing: CertificateOperationPrerequisite[] }
-  | { outcome: 'done'; issuance: IssuanceResult; correction: CorrectionResult };
+  | { outcome: 'done'; issuance: IssuanceResult; correction: CorrectionResult; previews: PreviewOutcome[] };
+
+/**
+ * The preview images of the PDFs issued in this run, one after the other: each Browser Run request waits until 11 s after
+ * the latest one (the PDFs' and the previous preview's), so the Free Quick Action spacing holds. Never throws; every
+ * outcome is a code, and a failed preview leaves the certificate as issued (its link preview stays the generic one).
+ */
+export async function makePreviews(deps: PreviewDependencies, artifacts: IssuedArtifact[]): Promise<PreviewOutcome[]> {
+  const outcomes: PreviewOutcome[] = [];
+  let last = artifacts.reduce((t, a) => Math.max(t, a.renderedAt.getTime()), 0);
+  for (const artifact of artifacts) {
+    outcomes.push(
+      await generateAndRecordPreview(deps, {
+        certificateId: artifact.certificateId,
+        pdfSha256: artifact.pdfSha256,
+        html: artifact.html,
+        orientation: artifact.orientation,
+        pdfRenderedAt: new Date(last),
+      }),
+    );
+    last = deps.now().getTime();
+  }
+  return outcomes;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function runCertificateOperations(
   env: CertificateOperationsEnv,
@@ -45,7 +76,18 @@ export async function runCertificateOperations(
   const db = new Database(settings.databaseUrl);
   const issuerDb = new Database(env.ISSUER_DATABASE_URL!.trim());
   try {
-    const shared = { db, issuerDb, browser: env.BROWSER!, bucket: env.FILES!, assets: BUNDLED_CERTIFICATE_ASSETS, now };
+    // LinkedIn preview images (owner decision 2026-12-12): told about each PDF issued or reactivated in this run, then
+    // made after both operations, so they never sit between the two operations' rendering-slot checks.
+    const artifacts: IssuedArtifact[] = [];
+    const shared = {
+      db,
+      issuerDb,
+      browser: env.BROWSER!,
+      bucket: env.FILES!,
+      assets: BUNDLED_CERTIFICATE_ASSETS,
+      now,
+      issued: (artifact: IssuedArtifact) => void artifacts.push(artifact),
+    };
     const correction = await correctNextCertificate({
       ...shared,
       activation: { ownerDecisions: ['hrSignature', 'reactivationEmail'] },
@@ -54,7 +96,11 @@ export async function runCertificateOperations(
       ...shared,
       activation: { ownerDecisions: ['hrSignature', 'certificateReadyEmail'] },
     });
-    return { outcome: 'done', issuance, correction };
+    const previews = await makePreviews(
+      { browser: env.BROWSER! as unknown as PreviewBrowser, bucket: env.FILES!, db, now, sleep },
+      artifacts,
+    );
+    return { outcome: 'done', issuance, correction, previews };
   } finally {
     await Promise.allSettled([db.close(), issuerDb.close()]);
   }

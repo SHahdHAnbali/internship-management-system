@@ -224,6 +224,26 @@ unset CATCH_UP_DATABASE
 - **Not recorded in this file:** the frontend table and audit-log releases between 2026-12-05 and 2026-12-07 (`2f7f615`,
   `e473fd1`, `8156ce7`).
 
+- **Pages-only releases on 2026-12-12 after the row above** (Worker unchanged at `6d6f10fc`): R33 «Share on LinkedIn»
+  (`a945594`, Pages `af442029`) and the generic Open Graph preview of `/c/:code` (`887d700`, Pages `d16bc842`, the
+  active Pages deployment). Production verification of both: partial.
+
+### Prepared, NOT deployed: the actual certificate image as the LinkedIn preview (owner decision 2026-12-12)
+
+Implemented and tested locally only (decisions.md AD-75 C22; certificate-lifecycle.md «Social previews»). No migration,
+grant, binding, secret, variable or Cron change has been made for it. **Order, when authorized:**
+1. Neon: migration `CertificatePreviewImages` (new insert-only table `certificate_preview_images`, its guard trigger and
+   `ims_protect_table`), then the two new lines of `backend-workers/scripts/ims-app-grants.sql` (`SELECT` and column
+   `INSERT` for `ims_app`). Additive: the deployed Worker and site never read the table.
+2. `ims-api` (the image endpoint and the `preview` flag; it reads the table, so never before step 1), and the issuer
+   Worker `ims-certificate-issuer` with the same code, whenever the issuance itself is activated (it is not yet; it
+   already has the `BROWSER` and `FILES` bindings, nothing new is needed).
+3. Pages (`frontend/`): `og:image` points at the image endpoint only when the API says `preview: true`.
+
+**Rollback:** Pages first (back to `d16bc842`: generic image for everyone), then `ims-api` to its previous version (the
+endpoint and flag disappear); the issuer version without previews simply stops making them. The table, its rows and the
+R2 objects stay (never deleted, never run the migration's `Down` in production); unreferenced objects are never served.
+
 ### Previous deployment (2026-12-05, release C: certificates infrastructure, issuance NOT activated)
 - **Status: DEPLOYED TO PRODUCTION — 2026-12-05 (Phase 4B), certificate issuance and certificate e-mails OFF.**
   - **Deployed:** certificate migrations 22–29 and their `ims_app` grants; the certificate code paths of `ims-api`

@@ -48,6 +48,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<CertificatePdfAttempt> CertificatePdfAttempts => Set<CertificatePdfAttempt>();
 
+    public DbSet<CertificatePreviewImage> CertificatePreviewImages => Set<CertificatePreviewImage>();
+
     public DbSet<CertificateLifecycleEvent> CertificateLifecycleEvents => Set<CertificateLifecycleEvent>();
 
     public DbSet<CertificateCorrection> CertificateCorrections => Set<CertificateCorrection>();

@@ -25,6 +25,9 @@ import type { BrowserRunBinding, CertificatePdfRequest } from '../src/features/c
 import { imageSize } from '../src/features/certificates/pdf/imageSize';
 import { decodePng } from '../src/features/certificates/pdf/pngPixels';
 import { buildPdf, type PdfImage } from './pdf-fixtures';
+import { makePreviews } from '../src/features/certificates/issuance/operations';
+import type { IssuedArtifact } from '../src/features/certificates/issuance/issue';
+import { PREVIEW_SPACING_MS, type PreviewDependencies } from '../src/features/certificates/pdf/previewImage';
 import { CORRECTION_OPEN_DECISIONS, correctNextCertificate } from '../src/features/certificates/issuance/correct';
 import { resetCertificateAssetCache } from '../src/features/certificates/pdf/html';
 import { CERTIFICATE_PDF_PREFIX, sha256Hex } from '../src/features/certificates/pdf/storage';
@@ -2368,5 +2371,269 @@ describe('correction with a new PDF (Phase 2H; implemented, disabled unless acti
     expect(HR_SIGNATURE_IMPLEMENTED).toBe(true);
     expect(ISSUANCE_OPEN_DECISIONS).toContain('hrSignature');
     expect(CORRECTION_OPEN_DECISIONS).toEqual(['hrSignature', 'reactivationEmail']);
+  });
+});
+
+/**
+ * The LinkedIn preview image (owner decision 2026-12-12): made after the PDF is issued, from the same HTML, framed
+ * 1200 × 627; stored privately and recorded only for the certificate's current PDF; never able to fail the certificate.
+ */
+describe('the LinkedIn preview image of an issued certificate', () => {
+  /** A real 1200 × 627 grey PNG (patterned rows, so it is more than a few hundred bytes). */
+  async function previewPng(width = 1200, height = 627): Promise<Uint8Array> {
+    const row = 1 + width;
+    const raw = new Uint8Array(row * height);
+    for (let i = 0; i < raw.length; i++) raw[i] = i % row === 0 ? 0 : (i * 31 + (i >> 7)) & 0xff;
+    return buildPng({ width, height, colorType: 0, raw });
+  }
+  type Shot = { action: string; options: Record<string, unknown> };
+  function screenshots(respond: (o: Record<string, unknown>) => Response | Promise<Response>) {
+    const calls: Shot[] = [];
+    return {
+      calls,
+      async quickAction(action: string, options: Record<string, unknown>) {
+        calls.push({ action, options });
+        return respond(options);
+      },
+    };
+  }
+  const owner = <T>(sql: string, params: unknown[] = []) =>
+    withDb((c) => c.query(sql, params), isolated.ownerUrl).then((r) => r.rows as T[]);
+  const previewsOf = (id: string) =>
+    owner<{ pdf_sha256: string; storage_key: string; image_sha256: string; image_size_bytes: number }>(
+      'SELECT pdf_sha256, storage_key, image_sha256, image_size_bytes FROM certificate_preview_images WHERE certificate_id = $1 ORDER BY created_at',
+      [id],
+    );
+  const current = (id: string) =>
+    owner<{ status: string; pdf_sha256: string; pdf_storage_key: string }>(
+      'SELECT status, pdf_sha256, pdf_storage_key FROM certificates WHERE id = $1',
+      [id],
+    ).then((r) => r[0]!);
+
+  /** A certificate issued by the real pipeline, with the artifact the preview is made from. */
+  async function issuedWithArtifact(): Promise<IssuedArtifact> {
+    const t = await training();
+    await submitted(t, [5]);
+    const told: IssuedArtifact[] = [];
+    const result = await run({ issued: (a) => void told.push(a) });
+    expect(result.outcome).toBe('issued');
+    expect(told).toHaveLength(1);
+    return told[0]!;
+  }
+  function previewDeps(browser: ReturnType<typeof screenshots>, overrides: Partial<PreviewDependencies> = {}) {
+    const db = new Database(isolated.appUrl);
+    const slept: number[] = [];
+    return {
+      slept,
+      db,
+      deps: {
+        browser: browser as unknown as PreviewDependencies['browser'],
+        bucket,
+        db,
+        now: () => new Date(),
+        sleep: async (ms: number) => void slept.push(ms),
+        ...overrides,
+      } satisfies PreviewDependencies,
+    };
+  }
+
+  it('renders the same HTML as the PDF, framed 1200 × 627 (RTL-safe), stores it privately and records it for that PDF', async () => {
+    const artifact = await issuedWithArtifact();
+    const before = await current(artifact.certificateId);
+    expect(artifact.pdfSha256).toBe(before.pdf_sha256);
+    const png = await previewPng();
+    const b = screenshots(() => new Response(png, { headers: { 'content-type': 'image/png' } }));
+    const { deps: d, db, slept } = previewDeps(b);
+    try {
+      expect(await makePreviews(d, [{ ...artifact, renderedAt: new Date() }])).toEqual(['stored']);
+    } finally {
+      await db.close();
+    }
+    // One screenshot, of the PDF's own HTML, after the Quick Action spacing.
+    expect(b.calls).toHaveLength(1);
+    expect(b.calls[0]!.action).toBe('screenshot');
+    const o = b.calls[0]!.options;
+    expect(o['html']).toBe(artifact.html);
+    expect(o).toMatchObject({
+      viewport: { width: 1200, height: 627, deviceScaleFactor: 1 },
+      emulateMediaType: 'print',
+      waitForSelector: { selector: 'body[data-ready], body[data-render-failed]' },
+      screenshotOptions: { type: 'png' },
+      cacheTTL: 0,
+    });
+    const css = (o['addStyleTag'] as { content: string }[])[0]!.content;
+    expect(css).toContain('position:absolute!important;left:0!important;top:0!important'); // the RTL fix
+    expect(slept).toHaveLength(1);
+    expect(slept[0]!).toBeGreaterThan(10_000);
+    expect(slept[0]!).toBeLessThanOrEqual(PREVIEW_SPACING_MS);
+    // Recorded once, bound to the PDF; the object is private, intact, a PNG.
+    const rows = await previewsOf(artifact.certificateId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      pdf_sha256: before.pdf_sha256,
+      image_size_bytes: png.length,
+      image_sha256: await sha256Hex(png),
+    });
+    expect(rows[0]!.storage_key).toMatch(
+      new RegExp(`^certificates/${artifact.certificateId}/preview-[0-9a-f-]{36}\\.png$`),
+    );
+    const object = await bucket.get(rows[0]!.storage_key);
+    expect(object?.httpMetadata?.contentType).toBe('image/png');
+    expect(new Uint8Array(await object!.arrayBuffer())).toEqual(png);
+    // The certificate itself is exactly as issued.
+    expect(await current(artifact.certificateId)).toEqual(before);
+  });
+
+  it.each([
+    ['429 (the Quick Action rate)', () => new Response('Rate limit exceeded', { status: 429 }), 'browser.rate_limited'],
+    [
+      '429 (the daily browser time)',
+      () => new Response('Browser time limit exceeded for today', { status: 429 }),
+      'browser.quota_exhausted',
+    ],
+    ['a 500', () => new Response('x', { status: 500 }), 'browser.unavailable'],
+    ['a 400', () => new Response('x', { status: 400 }), 'render.failed'],
+    [
+      'no screenshot (JSON)',
+      () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+      'image.invalid',
+    ],
+    [
+      'a malformed PNG',
+      () => new Response(new Uint8Array(2048), { headers: { 'content-type': 'image/png' } }),
+      'image.invalid',
+    ],
+    [
+      'a timeout (the binding throws)',
+      () => {
+        throw new Error('timeout');
+      },
+      'browser.unavailable',
+    ],
+  ] as const)('%s: no image, and the issued certificate is untouched', async (_name, respond, outcome) => {
+    const artifact = await issuedWithArtifact();
+    const before = await current(artifact.certificateId);
+    const objects = (await objectsOf(artifact.certificateId)).length;
+    const { deps: d, db } = previewDeps(screenshots(respond as never));
+    try {
+      expect(await makePreviews(d, [artifact])).toEqual([outcome]);
+    } finally {
+      await db.close();
+    }
+    expect(await previewsOf(artifact.certificateId)).toEqual([]);
+    expect((await objectsOf(artifact.certificateId)).length).toBe(objects); // nothing stored
+    expect(await current(artifact.certificateId)).toEqual(before);
+  });
+
+  it('a wrong size, a storage failure or a refused record: no served image, the certificate untouched', async () => {
+    const artifact = await issuedWithArtifact();
+    const before = await current(artifact.certificateId);
+    const png = await previewPng();
+    const ok = () => new Response(png, { headers: { 'content-type': 'image/png' } });
+    const run1 = async (
+      b: ReturnType<typeof screenshots>,
+      overrides: Partial<PreviewDependencies> = {},
+      which: IssuedArtifact = artifact,
+    ) => {
+      const { deps: d, db } = previewDeps(b, overrides);
+      try {
+        return await makePreviews(d, [which]);
+      } finally {
+        await db.close();
+      }
+    };
+    const wrongSize = await previewPng(1200, 630);
+    expect(
+      await run1(screenshots(() => new Response(wrongSize, { headers: { 'content-type': 'image/png' } }))),
+    ).toEqual(['image.invalid']);
+    const failing = {
+      put: () => Promise.reject(new Error('R2 down')),
+      head: () => Promise.resolve(null),
+    } as unknown as R2Bucket;
+    expect(await run1(screenshots(ok), { bucket: failing })).toEqual(['storage.failed']);
+    const lying = {
+      put: () => Promise.resolve({}),
+      head: () => Promise.resolve({ size: 1, checksums: {} }),
+    } as unknown as R2Bucket;
+    expect(await run1(screenshots(ok), { bucket: lying })).toEqual(['storage.integrity_failed']);
+    // The PDF changed meanwhile (here: an image for another PDF): the guard refuses the record.
+    expect(await run1(screenshots(ok), {}, { ...artifact, pdfSha256: 'a'.repeat(64) })).toEqual(['record.refused']);
+    const unreachable = { transaction: () => Promise.reject(new Error('database unreachable')) };
+    expect(await run1(screenshots(ok), { db: unreachable })).toEqual(['record.failed']);
+    expect((await previewsOf(artifact.certificateId)).every((r) => r.pdf_sha256 === before.pdf_sha256)).toBe(true);
+    expect(await current(artifact.certificateId)).toEqual(before);
+  });
+
+  it('waits only what the Quick Action spacing needs, and spaces two previews of one run', async () => {
+    const a = await issuedWithArtifact();
+    const png = await previewPng();
+    const b = screenshots(() => new Response(png, { headers: { 'content-type': 'image/png' } }));
+    let t = Date.now();
+    const { deps: d, db, slept } = previewDeps(b, { now: () => new Date(t) });
+    try {
+      // The PDF ended 20 s ago: no wait; then a second preview right after the first: a full wait.
+      expect(await makePreviews(d, [{ ...a, renderedAt: new Date(t - 20_000) }])).toEqual(['stored']);
+      expect(slept).toEqual([]);
+      t += 1_000;
+      expect(
+        await makePreviews({ ...d, sleep: async (ms) => void slept.push(ms) }, [
+          { ...a, renderedAt: new Date(t - 1_000) },
+        ]),
+      ).toEqual(['stored']);
+      expect(slept).toEqual([PREVIEW_SPACING_MS - 1_000]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('a failing preview hook never changes the issuance', async () => {
+    const t = await training();
+    await submitted(t, [5]);
+    const result = await run({
+      issued: () => {
+        throw new Error('hook failure');
+      },
+    });
+    expect(result.outcome).toBe('issued');
+  });
+
+  it('the database keeps preview rows insert-only and bound to the current PDF of a Valid certificate', async () => {
+    const artifact = await issuedWithArtifact();
+    const png = await previewPng();
+    const { deps: d, db } = previewDeps(
+      screenshots(() => new Response(png, { headers: { 'content-type': 'image/png' } })),
+    );
+    try {
+      expect(await makePreviews(d, [artifact])).toEqual(['stored']);
+    } finally {
+      await db.close();
+    }
+    const [row] = await previewsOf(artifact.certificateId);
+    // As the Worker role: no UPDATE, no DELETE (privileges), and the guard refuses any UPDATE even for the owner.
+    await expect(
+      asWorker((q) => q.query('UPDATE certificate_preview_images SET image_size_bytes = 2000')),
+    ).rejects.toThrow();
+    await expect(asWorker((q) => q.query('DELETE FROM certificate_preview_images'))).rejects.toThrow();
+    await expect(
+      owner('UPDATE certificate_preview_images SET image_size_bytes = 2000 WHERE storage_key = $1', [row!.storage_key]),
+    ).rejects.toThrow(/never changed/);
+    await expect(
+      owner('DELETE FROM certificate_preview_images WHERE storage_key = $1', [row!.storage_key]),
+    ).rejects.toThrow();
+    // A row for a Preparing certificate is refused.
+    const t = await training();
+    await submitted(t, [5]);
+    const [preparing] = await owner<{ id: string }>('SELECT id FROM certificates WHERE application_id = $1', [
+      t.applicationId,
+    ]);
+    await expect(
+      asWorker((q) =>
+        q.query(
+          `INSERT INTO certificate_preview_images (id, certificate_id, pdf_sha256, storage_key, image_sha256, image_size_bytes, created_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, $2, 2048, now())`,
+          [preparing!.id, 'b'.repeat(64), `certificates/${preparing!.id}/preview-${crypto.randomUUID()}.png`],
+        ),
+      ),
+    ).rejects.toThrow(/current PDF of a Valid certificate/);
   });
 });

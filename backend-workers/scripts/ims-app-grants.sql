@@ -175,3 +175,9 @@ REVOKE SELECT ON hr_signatures FROM ims_app;
 GRANT SELECT (id, employee_id, content_type, sha256, size_bytes, width, height, uploaded_at) ON hr_signatures TO ims_app;
 GRANT EXECUTE ON FUNCTION ims_hr_signature_own_image() TO ims_app;
 GRANT INSERT (id, employee_id, image, content_type, sha256, size_bytes, width, height, uploaded_at) ON hr_signatures TO ims_app;
+-- Certificate LinkedIn preview images (owner decision 2026-12-12; migration CertificatePreviewImages; local only, NOT
+-- applied to production): the issuer Worker (its `ims_app` connection) records each stored 1200 × 627 PNG once;
+-- ims-api reads them for the public image endpoint. INSERT only (the guard accepts a row only for the current PDF of a
+-- Valid certificate and refuses any UPDATE; ims_protect_table refuses DELETE and TRUNCATE); no UPDATE grant at all.
+GRANT SELECT ON certificate_preview_images TO ims_app;
+GRANT INSERT (id, certificate_id, pdf_sha256, storage_key, image_sha256, image_size_bytes, created_at) ON certificate_preview_images TO ims_app;

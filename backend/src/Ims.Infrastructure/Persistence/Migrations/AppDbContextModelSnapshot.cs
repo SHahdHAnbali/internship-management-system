@@ -849,6 +849,70 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificatePreviewImage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CertificateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("certificate_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("ImageSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("image_sha256");
+
+                    b.Property<int>("ImageSizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("image_size_bytes");
+
+                    b.Property<string>("PdfSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("pdf_sha256");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("storage_key");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_certificate_preview_images");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_certificate_preview_images_storage_key");
+
+                    b.HasIndex("CertificateId", "PdfSha256", "CreatedAt")
+                        .HasDatabaseName("ix_certificate_preview_images_certificate_id_pdf_sha256_created_at");
+
+                    b.ToTable("certificate_preview_images", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_certificate_preview_images_image_sha256", "image_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_certificate_preview_images_image_size_bytes", "image_size_bytes BETWEEN 1024 AND 5242880");
+
+                            t.HasCheckConstraint("ck_certificate_preview_images_pdf_sha256", "pdf_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_certificate_preview_images_storage_key", "storage_key ~ ('^certificates/' || certificate_id::text || '/preview-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.png$')");
+                        });
+                });
+
             modelBuilder.Entity("Ims.Domain.Certificates.CertificateTemplate", b =>
                 {
                     b.Property<int>("Id")
@@ -2402,6 +2466,16 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_certificate_pdf_attempts_certificates_certificate_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Certificates.CertificatePreviewImage", b =>
+                {
+                    b.HasOne("Ims.Domain.Certificates.Certificate", null)
+                        .WithMany()
+                        .HasForeignKey("CertificateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_certificate_preview_images_certificates_certificate_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Evaluations.Evaluation", b =>

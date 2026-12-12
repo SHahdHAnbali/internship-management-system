@@ -192,7 +192,8 @@ describe('no direct issuance (Phase 2C, issue 1; Phase 2F: only through ims_issu
         `SELECT proname FROM pg_proc WHERE proname ILIKE '%certificate%'
           AND proname NOT IN ('ims_certificates_guard', 'ims_certificate_pdf_attempts_guard',
                               'ims_certificate_lifecycle_events_guard', 'ims_certificate_corrections_guard',
-                              'ims_certificate_notifications_guard') ORDER BY 1`,
+                              'ims_certificate_notifications_guard', 'ims_certificate_preview_images_guard')
+          ORDER BY 1`,
       ),
     );
     // Phase 2G adds the trainee's visibility switch (never a status); Phase 2H the lifecycle functions (Valid ⇄ Invalid

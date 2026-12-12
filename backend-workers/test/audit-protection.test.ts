@@ -15,6 +15,7 @@ const BUSINESS_TABLES = [
   'certificate_lifecycle_events',
   'certificate_notifications',
   'certificate_pdf_attempts',
+  'certificate_preview_images',
   'certificate_templates',
   'certificates',
   'contact_logs',
@@ -236,6 +237,18 @@ const EXTRA_TRIGGERS: Record<string, object[]> = {
       level: 'ROW',
       events: ['INSERT', 'UPDATE'],
       fn: 'ims_certificate_pdf_attempts_guard',
+    },
+  ],
+  // The LinkedIn preview image of a Valid certificate: insert-only, and only for its current PDF
+  // (migration CertificatePreviewImages).
+  certificate_preview_images: [
+    {
+      name: 'certificate_preview_images_guard',
+      enabled: true,
+      timing: 'BEFORE',
+      level: 'ROW',
+      events: ['INSERT', 'UPDATE'],
+      fn: 'ims_certificate_preview_images_guard',
     },
   ],
   evaluation_reminders: [

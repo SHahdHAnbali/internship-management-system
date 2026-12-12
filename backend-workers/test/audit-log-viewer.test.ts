@@ -176,6 +176,7 @@ describe('audit log viewer: what it returns', () => {
       'evaluation_reminder_attempts',
       'certificates',
       'certificate_pdf_attempts',
+      'certificate_preview_images',
       'certificate_corrections',
       'certificate_notifications',
       'hr_signatures',

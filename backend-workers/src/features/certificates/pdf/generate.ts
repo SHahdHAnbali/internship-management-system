@@ -23,11 +23,22 @@ export type PdfGenerationResult =
   | { ok: true; pdf: StoredPdf; browserMs: number | null }
   | { ok: false; error: { code: CertificatePdfErrorCode; retryable: boolean; retryAfterSeconds: number | null } };
 
-/** `options.key`: the R2 key reserved for this PDF (Phase 2F issuance); a new one otherwise. */
+/** What the LinkedIn preview image is rendered from (previewImage.ts): the PDF's own HTML, never returned or logged. */
+export interface RenderedSource {
+  html: string;
+  orientation: 'landscape' | 'portrait';
+  /** When the PDF's Browser Run request ended (the Quick Action spacing is counted from it). */
+  renderedAt: Date;
+}
+
+/**
+ * `options.key`: the R2 key reserved for this PDF (Phase 2F issuance); a new one otherwise. `options.rendered`: given the
+ * HTML the stored PDF was rendered from (for its preview image, made only once the PDF is issued).
+ */
 export async function generateCertificatePdf(
   deps: PdfGenerationDependencies,
   snapshot: CertificateSnapshot,
-  options: { key?: string } = {},
+  options: { key?: string; rendered?: (source: RenderedSource) => void } = {},
 ): Promise<PdfGenerationResult> {
   try {
     const settings = validateSnapshot(snapshot);
@@ -36,7 +47,9 @@ export async function generateCertificatePdf(
     const rendered = await renderPdf(deps.browser, html, settings.layout.orientation, deps.now(), {
       signature: snapshot.signature!,
     });
+    const renderedAt = deps.now();
     const pdf = await storeCertificatePdf(deps.bucket, snapshot.certificateId, rendered.bytes, deps.now(), options.key);
+    options.rendered?.({ html, orientation: settings.layout.orientation, renderedAt });
     return { ok: true, pdf, browserMs: rendered.browserMs };
   } catch (error) {
     if (error instanceof CertificatePdfError) {

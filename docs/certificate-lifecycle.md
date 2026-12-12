@@ -358,12 +358,24 @@ status and code only.
 
 **Social previews.** *Until 2026-12-12* none was generated (the site had no Open Graph tags). This paragraph then called
 a preview of the actual certificate (a Browser Run screenshot) "approved"; **no owner decision recorded that**, and the
-owner confirmed it is not a requirement (OG-6, 2026-12-12). *Now (owner decisions OG-1 to OG-6, AD-75 C22; implemented
-locally, NOT committed, NOT pushed, NOT deployed):* the Pages Function `functions/c/[code].ts` adds a **generic** preview
+owner confirmed it is not a requirement (OG-6, 2026-12-12). *Now (owner decisions OG-1 to OG-6, AD-75 C22; deployed to
+Pages 2026-12-12, `887d700`):* the Pages Function `functions/c/[code].ts` adds a **generic** preview
 (fixed texts in the certificate's language, the canonical URL, one shared branded image `/brand/certificate-og.png`,
 1200 × 627) only when the public verification API answers `valid` for that exact code; every other case (Invalid,
 Private, unknown, malformed, any failure or timeout) gets the page's HTML unchanged. The page HTML is `no-store`;
 previews already fetched by third parties (e.g. LinkedIn) and published posts are outside IMS's control (OG-5).
+
+**Actual certificate image** (owner decision of 2026-12-12, superseding OG-2 and OG-6 for a Public and Valid
+certificate that has an image; implemented locally, NOT committed, NOT deployed; details in decisions.md AD-75 C22). After
+the issuer stores a newly issued or reactivated PDF, the same scheduled run takes one Browser Run screenshot of the same
+HTML (1200 × 627, at least 11 s after the PDF render), stores it privately in R2 and records it in the insert-only
+`certificate_preview_images`, bound to the PDF's `pdf_sha256` (a database guard accepts a row only for the current PDF of
+a Valid certificate and refuses every change). Any failure is reported in the run result (`previews`) and nothing else:
+the PDF stays issued, nothing is retried, no status changes; such a certificate keeps the generic image. The public
+`GET /api/public/certificate-verification/image?code=` serves it only for a Public and Valid certificate whose recorded
+image matches the current PDF and whose object still has the recorded size and SHA-256; everything else is the same 404
+as an unknown code. Certificates issued before this have no image (no backfill) and keep the generic image. An object
+stored but not recorded is never served and, like any unreferenced object, never deleted.
 
 **Frontend.** `/c/:code` (public, signed in or not): loading, valid (status, code, date, language, "view PDF" and
 "download PDF" links; the PDF is linked, not embedded, because the site CSP allows no frames or objects), invalid,
@@ -374,7 +386,8 @@ badge, the visibility switch (`role="switch"`) with what each choice means, the 
 **Activation requirements** (none done): apply migrations `CertificateIssuance` and `CertificateVisibility` and the grants
 on Neon **before** deploying a Worker with these routes (they read the new columns); everything listed for the issuance
 above; the Admin audit entry for publication (C23). (The per-certificate social preview once listed here is not a
-requirement: OG-6; the generic preview above replaces it.)
+requirement: OG-6; the generic preview above replaces it.) For the actual certificate image: migration
+`CertificatePreviewImages` and its `ims_app` grants on Neon before the issuer and `ims-api` that use the table.
 
 ## Phase 2H: revocation, correction and reactivation (deployed 2026-12-05, release C; reactivation and corrected PDFs gated)
 
