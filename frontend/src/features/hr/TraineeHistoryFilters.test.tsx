@@ -18,8 +18,10 @@ const trainees = [
   { id: 't-none', email: 'sara@trainee.example', fullName: 'Sara Khalil' }, // accepted, no training yet
 ];
 
+const MENTOR_IDS: Record<string, string> = { 'Mentor One': 'e1', 'Mentor Two': 'e2' };
 const assignment = (id: string, mentor: string, start: string, end: string) => ({
   id,
+  employeeId: MENTOR_IDS[mentor]!,
   employeeName: mentor,
   status: 'Completed',
   startDate: start,
@@ -65,8 +67,12 @@ function historyFor(url: string) {
   const from = query.get('from') ?? '';
   const to = query.get('to') ?? '';
   const fieldId = query.get('fieldId') ?? '';
+  const employeeId = query.get('employeeId') ?? '';
   const keep = (fid: string, s: ReturnType<typeof assignment>) =>
-    (!fieldId || fid === fieldId) && (!from || s.endDate >= from) && (!to || s.startDate <= to);
+    (!fieldId || fid === fieldId) &&
+    (!employeeId || s.employeeId === employeeId) &&
+    (!from || s.endDate >= from) &&
+    (!to || s.startDate <= to);
   const qa =
     traineeId === 't-none' ? [] : [assignment('s1', 'Mentor One', '2031-01-01', '2031-01-31')];
   const backend =
@@ -74,6 +80,8 @@ function historyFor(url: string) {
   const trainee = trainees.find((t) => t.id === traineeId) ?? trainees[0]!;
   return {
     totalTrainings: qa.length + backend.length,
+    // Every mentor of the trainee, whatever the filters (NEW-14).
+    mentors: [...qa, ...backend].map((s) => ({ id: s.employeeId, fullName: s.employeeName })),
     trainee: { ...trainee, phone: null },
     applications: [
       application(
@@ -249,6 +257,7 @@ describe('trainee history filters: shown only from two trainings on', () => {
     screen.queryByLabelText('hr.reports.traineeHistory.from'),
     screen.queryByLabelText('hr.reports.traineeHistory.to'),
     screen.queryByLabelText('training.fields.field'),
+    screen.queryByLabelText('hr.reports.traineeHistory.employee'),
   ];
   const filtersShown = () => filterInputs().every(Boolean);
   const filtersHidden = () =>
@@ -297,7 +306,9 @@ describe('trainee history filters: shown only from two trainings on', () => {
 
   it('switching trainees resets the filters: dropped for one training, empty for several', async () => {
     const fetchMock = api();
-    const { router } = open('/hr/reports/trainee-history?trainee=t1&field=f-qa&from=2031-01-01');
+    const { router } = open(
+      '/hr/reports/trainee-history?trainee=t1&field=f-qa&from=2031-01-01&employee=e1',
+    );
     const user = userEvent.setup();
     await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One']));
     const trainee = screen.getByLabelText('hr.reports.traineeHistory.trainee');
@@ -313,12 +324,15 @@ describe('trainee history filters: shown only from two trainings on', () => {
     expect(filtersShown()).toBe(true);
     expect(screen.getByLabelText('training.fields.field')).toHaveValue('');
     expect(screen.getByLabelText('hr.reports.traineeHistory.from')).toHaveValue('');
+    expect(screen.getByLabelText('hr.reports.traineeHistory.employee')).toHaveValue('');
     expect(historyCalls(fetchMock).at(-1)).toBe('/api/hr/trainees/t1/history');
   });
 
   it('drops filters given in the address for a trainee with fewer than two trainings, asking for all', async () => {
     const fetchMock = api();
-    const { router } = open('/hr/reports/trainee-history?trainee=t-one&from=2031-06-01&field=f-be');
+    const { router } = open(
+      '/hr/reports/trainee-history?trainee=t-one&from=2031-06-01&field=f-be&employee=e2',
+    );
     // The filtered answer would be empty; the filters are removed and every training is shown.
     await waitFor(() => expect(router.state.location.search).toBe('?trainee=t-one'));
     await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One']));
@@ -370,5 +384,138 @@ describe('trainee history filters: shown only from two trainings on', () => {
     open('/hr/reports/trainee-history?trainee=t-none', i18n);
     expect(await screen.findByText(none)).toBeInTheDocument();
     expect(screen.queryByLabelText(fromLabel)).not.toBeInTheDocument();
+  });
+});
+
+describe('trainee history: the employee filter (NEW-14)', () => {
+  const employee = () => screen.getByLabelText('hr.reports.traineeHistory.employee');
+  const choices = () =>
+    within(employee())
+      .getAllByRole('option')
+      .map((o) => [o.getAttribute('value'), o.textContent]);
+
+  it('offers every mentor of the trainee, narrows the assignment segments only, and keeps the contact notes', async () => {
+    const fetchMock = api();
+    const { router } = open();
+    const user = userEvent.setup();
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One', 'Mentor Two']));
+    expect(employee()).toHaveValue('');
+    expect(choices()).toEqual([
+      ['', 'hr.reports.traineeHistory.allEmployees'],
+      ['e1', 'Mentor One'],
+      ['e2', 'Mentor Two'],
+    ]);
+    expect(
+      screen.getByRole('search', { name: 'hr.reports.traineeHistory.filters' }),
+    ).toHaveAccessibleDescription('hr.reports.traineeHistory.filtersHint');
+
+    await user.selectOptions(employee(), 'e2');
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor Two']));
+    expect(historyCalls(fetchMock).at(-1)).toBe('/api/hr/trainees/t1/history?employeeId=e2');
+    expect(router.state.location.search).toBe('?trainee=t1&employee=e2');
+    expect(noteSummaries()).toEqual(['Second call.', 'First call.']); // B1: never filtered
+    expect(choices()).toHaveLength(3); // the other (historical) mentor stays a choice
+
+    // With the field: Mentor Two never trained in QA.
+    await user.selectOptions(screen.getByLabelText('training.fields.field'), 'f-qa');
+    expect(
+      await screen.findByText('hr.reports.traineeHistory.noMatchingTrainings'),
+    ).toBeInTheDocument();
+    expect(historyCalls(fetchMock).at(-1)).toBe(
+      '/api/hr/trainees/t1/history?fieldId=f-qa&employeeId=e2',
+    );
+    expect(noteSummaries()).toEqual(['Second call.', 'First call.']);
+
+    // Back to all employees: the field alone.
+    await user.selectOptions(employee(), '');
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One']));
+    expect(router.state.location.search).toBe('?trainee=t1&field=f-qa');
+
+    // Back and Forward follow the address.
+    await act(() => router.navigate('/hr/reports/trainee-history?trainee=t1&employee=e1'));
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One']));
+    expect(employee()).toHaveValue('e1');
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(employee()).toHaveValue(''));
+    await act(() => router.navigate(1));
+    await waitFor(() => expect(employee()).toHaveValue('e1'));
+  });
+
+  it('tells two mentors of the same name apart by id', async () => {
+    const fetchMock = api((url) => {
+      const data = historyFor(url);
+      const same = (id: string) => ({ id, fullName: 'Mentor Same' });
+      data.mentors = [same('e7'), same('e8')];
+      return [200, data];
+    });
+    open();
+    const user = userEvent.setup();
+    await waitFor(() => expect(choices()).toHaveLength(3));
+    expect(choices().slice(1)).toEqual([
+      ['e7', 'Mentor Same'],
+      ['e8', 'Mentor Same'],
+    ]);
+    await user.selectOptions(employee(), 'e8');
+    await waitFor(() =>
+      expect(historyCalls(fetchMock).at(-1)).toBe('/api/hr/trainees/t1/history?employeeId=e8'),
+    );
+  });
+
+  it('shows an employee from the address who never mentored the trainee as "—", matching nothing', async () => {
+    const fetchMock = api();
+    open('/hr/reports/trainee-history?trainee=t1&employee=e9');
+    expect(
+      await screen.findByText('hr.reports.traineeHistory.noMatchingTrainings'),
+    ).toBeInTheDocument();
+    expect(historyCalls(fetchMock)).toEqual(['/api/hr/trainees/t1/history?employeeId=e9']);
+    expect(employee()).toHaveValue('e9');
+    expect(choices()).toContainEqual(['e9', '—']);
+    expect(noteSummaries()).toEqual(['Second call.', 'First call.']);
+  });
+
+  it('while another employee loads, never shows the previous rows; a late answer never replaces a newer one', async () => {
+    const inner = api();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('employeeId=e2')) await gate;
+        return inner(url, init);
+      }),
+    );
+    open();
+    const user = userEvent.setup();
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One', 'Mentor Two']));
+    await user.selectOptions(employee(), 'e2');
+    expect(await screen.findByRole('status')).toHaveTextContent('common.loading');
+    await user.selectOptions(employee(), 'e1');
+    await waitFor(() => expect(trainingMentors()).toEqual(['Mentor One']));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(trainingMentors()).toEqual(['Mentor One']);
+  });
+
+  it.each([
+    [
+      'ar',
+      arMessages,
+      'الموظف',
+      'جميع الموظفين',
+      'التصفية تنطبق على تعيينات التدريب فقط؛ ملاحظات التواصل تبقى دائماً كاملة.',
+    ],
+    [
+      'en',
+      enMessages,
+      'Employee',
+      'All employees',
+      'Filters apply to training assignments only; contact notes always remain complete.',
+    ],
+  ] as const)('reads in %s', async (language, raw, label, all, hint) => {
+    api();
+    open('/hr/reports/trainee-history?trainee=t1', testI18n(JSON.parse(raw), language));
+    const select = await screen.findByLabelText(label);
+    expect(within(select).getAllByRole('option')[0]).toHaveTextContent(all);
+    expect(screen.getByText(hint)).toBeInTheDocument();
   });
 });

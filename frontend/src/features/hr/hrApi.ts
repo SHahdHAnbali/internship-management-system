@@ -106,7 +106,7 @@ export const hrApi = {
       { employeeId, startDate, endDate },
     ),
   trainees: () => apiRequest<HrTrainee[]>('GET', '/hr/trainees'),
-  /** One trainee's history; the optional filters narrow its trainings only (period overlap, field). */
+  /** One trainee's history; the optional filters narrow its trainings only (period overlap, field, mentor). */
   traineeHistory: (
     id: string,
     filters: TraineeHistoryFilters = { from: '', to: '', fieldId: '' },

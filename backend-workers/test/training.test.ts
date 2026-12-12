@@ -1314,6 +1314,7 @@ describe('HR: trainee history (PDF §6)', () => {
     expect(accepted!.assignments).toEqual([
       {
         id: assignmentId,
+        employeeId: employee.user.id, // NEW-14: the segment's own mentor, by id
         employeeName: expect.any(String),
         status: 'Active',
         startDate: '2027-02-01',

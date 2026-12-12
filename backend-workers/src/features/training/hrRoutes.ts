@@ -901,8 +901,11 @@ export const hrRoutes: Route[] = [
     // The data of the HR report "trainee history" (PDF §6 «سجل المتدرب»: every training of one trainee and the contact
     // notes kept with them). Read-only, as recorded: each application with its assignments and contact-log entries.
     // Optional filters on the trainings only (PDF §6 "filtered by period and field"): `from` / `to` keep the assignments
-    // whose recorded dates overlap that period (inclusive), `fieldId` those of applications in that field. Applications
-    // and their contact notes are always all returned.
+    // whose recorded dates overlap that period (inclusive), `fieldId` those of applications in that field, `employeeId`
+    // (NEW-14, owner 2026-12-12) those whose own mentor is that employee: each assignment segment on its own (an original,
+    // intermediate or final mentor of a transfer chain alike), never the period's final mentor. Applications and their
+    // contact notes are always all returned (never filtered by the employee, nor by the notes' author); `mentors` lists
+    // every mentor of the trainee's assignments, whatever the filters (the employee choices).
     method: 'GET',
     path: '/api/hr/trainees/:id/history',
     policy: 'HR',
@@ -940,6 +943,7 @@ export const hrRoutes: Route[] = [
         rejection_reason: string | null;
         assignments: {
           id: string;
+          employeeId: string;
           employeeName: string;
           status: string;
           startDate: string;
@@ -958,7 +962,8 @@ export const hrRoutes: Route[] = [
         `SELECT a.id, a.status, f.id AS field_id, f.name AS field_name, a.available_from::text, a.available_to::text,
                 a.hours,
                 a.submitted_at, a.decided_at, a.rejection_reason,
-                coalesce((SELECT json_agg(json_build_object('id', s.id, 'employeeName', e.full_name, 'status', s.status,
+                coalesce((SELECT json_agg(json_build_object('id', s.id, 'employeeId', s.employee_id,
+                                                            'employeeName', e.full_name, 'status', s.status,
                                                             'startDate', s.start_date, 'endDate', s.end_date,
                                                             'endReason', s.end_reason)
                                           ORDER BY s.start_date, s.created_at)
@@ -966,7 +971,8 @@ export const hrRoutes: Route[] = [
                            WHERE s.application_id = a.id
                              AND ($2::date IS NULL OR s.end_date >= $2::date)
                              AND ($3::date IS NULL OR s.start_date <= $3::date)
-                             AND ($4::uuid IS NULL OR a.field_id = $4)), '[]') AS assignments,
+                             AND ($4::uuid IS NULL OR a.field_id = $4)
+                             AND ($5::uuid IS NULL OR s.employee_id = $5)), '[]') AS assignments,
                 coalesce((SELECT json_agg(json_build_object('id', l.id, 'contactDate', l.contact_date,
                                                             'method', l.method, 'summary', l.summary,
                                                             'recordedAt', l.recorded_at, 'authorName', e.full_name)
@@ -976,7 +982,7 @@ export const hrRoutes: Route[] = [
            FROM training_applications a JOIN fields f ON f.id = a.field_id
           WHERE a.trainee_id = $1
           ORDER BY a.submitted_at`,
-        [t.id, filters.from, filters.to, filters.fieldId],
+        [t.id, filters.from, filters.to, filters.fieldId, filters.employeeId],
       );
       // How many trainings the trainee has in all, whatever the filters (the page offers filters only from two on).
       const { rows: total } = await c.var.db.query<{ n: number }>(
@@ -984,8 +990,18 @@ export const hrRoutes: Route[] = [
           WHERE a.trainee_id = $1`,
         [t.id],
       );
+      // Every mentor of the trainee's assignments, whatever the filters: the employee choices (NEW-14).
+      const { rows: mentors } = await c.var.db.query<{ id: string; full_name: string }>(
+        `SELECT DISTINCT e.id, e.full_name
+           FROM assignments s JOIN training_applications a ON a.id = s.application_id
+           JOIN employees e ON e.id = s.employee_id
+          WHERE a.trainee_id = $1
+          ORDER BY e.full_name, e.id`,
+        [t.id],
+      );
       return json({
         totalTrainings: total[0]!.n,
+        mentors: mentors.map((m) => ({ id: m.id, fullName: m.full_name })),
         trainee: {
           id: t.id,
           email: t.email,
@@ -1026,10 +1042,13 @@ function historyFilters(c: Context<AppEnv>) {
   const from = date('from');
   const to = date('to');
   if (from && to && to < from) throw new DomainError('validation.period', 'The period must end on or after its start.');
-  const field = c.req.query('fieldId');
-  const fieldId = field ? parseGuid(field) : null;
-  if (field && !fieldId) throw new DomainError('validation.invalid', 'fieldId is not a valid id.');
-  return { from, to, fieldId };
+  const id = (name: string) => {
+    const value = c.req.query(name);
+    const parsed = value ? parseGuid(value) : null;
+    if (value && !parsed) throw new DomainError('validation.invalid', `${name} is not a valid id.`);
+    return parsed;
+  };
+  return { from, to, fieldId: id('fieldId'), employeeId: id('employeeId') };
 }
 
 const MENTOR_REQUEST_SELECT = `

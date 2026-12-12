@@ -691,6 +691,7 @@ describe('HR report: trainee history (PDF §6, read-only)', () => {
   ];
   const history = {
     totalTrainings: 1,
+    mentors: [{ id: 'e1', fullName: 'Mentor One' }],
     trainee: {
       id: 't1',
       email: 'lina@trainee.example',
@@ -736,6 +737,7 @@ describe('HR report: trainee history (PDF §6, read-only)', () => {
         assignments: [
           {
             id: 's1',
+            employeeId: 'e1',
             employeeName: 'Mentor One',
             status: 'Active',
             startDate: '2027-06-01',

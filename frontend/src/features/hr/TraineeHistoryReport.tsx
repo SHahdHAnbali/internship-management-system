@@ -69,28 +69,32 @@ export function TraineeHistoryReport() {
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** The trainings filters kept in the address (the trainee itself is chosen above them). */
+const FILTERS = ['from', 'to', 'field', 'employee'] as const;
 
 function Report({ traineeId }: { traineeId: string }) {
   const { t, language } = useI18n();
   const id = useId();
   const [params, setParams] = useSearchParams();
-  // The trainings filters (PDF §6 "filtered by period and field"), kept in the address. Malformed values are ignored.
+  // The trainings filters (PDF §6 "filtered by period, field and employee"), kept in the address. Malformed dates are
+  // ignored. The employee (NEW-14) is the mentor of each assignment segment, never the contact notes' author.
   const from = DATE.test(params.get('from') ?? '') ? params.get('from')! : '';
   const to = DATE.test(params.get('to') ?? '') ? params.get('to')! : '';
   const fieldId = params.get('field') ?? '';
+  const employeeId = params.get('employee') ?? '';
   const periodInvalid = Boolean(from && to && to < from);
   const until = periodInvalid ? '' : to; // an end before the start is flagged and not applied
-  const filtered = Boolean(from || until || fieldId);
-  const key = `${traineeId}|${from}|${until}|${fieldId}`;
+  const filtered = Boolean(from || until || fieldId || employeeId);
+  const key = `${traineeId}|${from}|${until}|${fieldId}|${employeeId}`;
 
-  // The latest answer and the filters it was for. Contact notes and the field choices never depend on the filters, so
-  // they stay shown while the trainings of new filters load.
+  // The latest answer and the filters it was for. Contact notes and the field and employee choices never depend on the
+  // filters, so they stay shown while the trainings of new filters load.
   const [history, setHistory] = useState<{ key: string; data: TraineeHistory } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
-    hrApi.traineeHistory(traineeId, { from, to: until, fieldId }).then(
+    hrApi.traineeHistory(traineeId, { from, to: until, fieldId, employeeId }).then(
       (data) => {
         if (!current) return;
         setHistory({ key, data });
@@ -107,24 +111,24 @@ function Report({ traineeId }: { traineeId: string }) {
     return () => {
       current = false;
     };
-  }, [traineeId, from, until, fieldId, key]);
+  }, [traineeId, from, until, fieldId, employeeId, key]);
 
   // Filters are offered only when the trainee has two trainings or more in all (the unfiltered total from the API, so
   // narrowing them down never hides the filters). With fewer, any filters in the address are dropped so that every
   // training is shown.
   const fewTrainings = history ? history.data.totalTrainings < 2 : false;
-  const filtersInAddress = ['from', 'to', 'field'].some((name) => params.has(name));
+  const filtersInAddress = FILTERS.some((name) => params.has(name));
   useEffect(() => {
     if (!fewTrainings || !filtersInAddress) return;
     const next = new URLSearchParams(params);
-    for (const name of ['from', 'to', 'field']) next.delete(name);
+    for (const name of FILTERS) next.delete(name);
     setParams(next, { replace: true });
   }, [fewTrainings, filtersInAddress, params, setParams]);
 
   if (error) return <p className="ims-state">{t(error)}</p>;
   if (!history) return null;
 
-  const setFilter = (name: 'from' | 'to' | 'field', value: string) => {
+  const setFilter = (name: (typeof FILTERS)[number], value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
     else next.delete(name);
@@ -133,6 +137,8 @@ function Report({ traineeId }: { traineeId: string }) {
   const fields = [
     ...new Map(history.data.applications.map((a) => [a.fieldId, a.fieldName])).entries(),
   ];
+  const mentors = history.data.mentors;
+  const employeeName = mentors.find((m) => m.id === employeeId)?.fullName;
   const trainingsShown = history.key === key && !(fewTrainings && filtersInAddress);
 
   const date = (value: string) => new Date(value).toLocaleDateString(language);
@@ -159,6 +165,9 @@ function Report({ traineeId }: { traineeId: string }) {
     if (from) details.push(`${t('hr.reports.traineeHistory.from')}: ${date(from)}`);
     if (until) details.push(`${t('hr.reports.traineeHistory.to')}: ${date(until)}`);
     if (fieldName) details.push(`${t('training.fields.field')}: ${fieldName}`);
+    if (employeeId) {
+      details.push(`${t('hr.reports.traineeHistory.employee')}: ${employeeName ?? '—'}`);
+    }
     if (filtered) details.push(t('hr.reports.traineeHistory.filtersHint'));
     return {
       title: t('hr.reports.traineeHistory.title'),
@@ -231,7 +240,7 @@ function Report({ traineeId }: { traineeId: string }) {
               role="search"
               aria-label={t('hr.reports.traineeHistory.filters')}
               aria-describedby={`${id}-filters-hint`}
-              className="mb-2 grid gap-4 sm:grid-cols-3"
+              className="mb-2 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
               onSubmit={(event) => event.preventDefault()}
             >
               <div className="flex flex-col gap-1">
@@ -282,6 +291,26 @@ function Report({ traineeId }: { traineeId: string }) {
                       {name}
                     </option>
                   ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="ims-label" htmlFor={`${id}-employee`}>
+                  {t('hr.reports.traineeHistory.employee')}
+                </label>
+                <select
+                  id={`${id}-employee`}
+                  className="ims-input"
+                  value={employeeId}
+                  onChange={(e) => setFilter('employee', e.target.value)}
+                >
+                  <option value="">{t('hr.reports.traineeHistory.allEmployees')}</option>
+                  {mentors.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fullName}
+                    </option>
+                  ))}
+                  {/* An employee from the address who never mentored this trainee: kept and shown, never hidden. */}
+                  {employeeId && !employeeName && <option value={employeeId}>—</option>}
                 </select>
               </div>
             </form>

@@ -12,13 +12,21 @@ const api = createTestApi();
 
 interface History {
   totalTrainings: number;
+  mentors: { id: string; fullName: string }[];
   trainee: { id: string };
   applications: {
     id: string;
     status: string;
     fieldId: string;
     fieldName: string;
-    assignments: { id: string; startDate: string; endDate: string; status: string }[];
+    assignments: {
+      id: string;
+      employeeId: string;
+      employeeName: string;
+      startDate: string;
+      endDate: string;
+      status: string;
+    }[];
     contactLogs: { id: string; summary: string }[];
   }[];
 }
@@ -156,6 +164,9 @@ describe('trainee history: filters on the trainings (PDF §6)', () => {
       '?to=31-01-2031',
       '?from=x',
       '?fieldId=nope',
+      '?employeeId=nope',
+      "?employeeId=' OR 1=1 --",
+      `?employeeId=${h.employee.user.id}x`,
       '?from=2031-03-01&to=2031-02-01',
     ]) {
       const response = await h.hr.client.get(`/api/hr/trainees/${h.trainee.user.id}/history${query}`);
@@ -177,7 +188,7 @@ describe('trainee history: filters on the trainings (PDF §6)', () => {
     expect(listed.map((t) => t.id)).toContain(h.trainee.user.id);
     expect(listed.map((t) => t.id)).not.toContain(waiting.user.id);
 
-    const path = `/api/hr/trainees/${h.trainee.user.id}/history?fieldId=${field}&from=2031-01-01`;
+    const path = `/api/hr/trainees/${h.trainee.user.id}/history?fieldId=${field}&from=2031-01-01&employeeId=${h.employee.user.id}`;
     for (const client of [h.admin.client, h.employee.client, h.trainee.client] as TestClient[]) {
       expect((await client.get(path)).status).toBe(403);
     }
@@ -202,6 +213,186 @@ describe('trainee history: filters on the trainings (PDF §6)', () => {
     const before = await snapshot();
     expect(before.rows).toHaveLength(ids.length);
     await h.read(`?fieldId=${h.fieldA.id}&from=2031-01-01&to=2031-02-15`);
+    await h.read(`?employeeId=${h.employee.user.id}`);
     expect(await snapshot()).toEqual(before);
+  });
+});
+
+/**
+ * NEW-14 (owner 2026-12-12, A1/B1/C1): the employee filter keeps the assignment segments whose own mentor is that
+ * employee (an original, intermediate or final mentor of a transfer chain alike, never the period's final mentor); it
+ * never filters the applications or the contact notes (written by HR), and works inside one trainee's history only.
+ */
+describe('trainee history: the employee filter (NEW-14)', () => {
+  const owner = (work: (db: import('pg').Client) => Promise<unknown>) =>
+    withDb(async (db) => {
+      await db.query('BEGIN');
+      await db.query("SELECT set_config('ims.actor_type', 'System', true)");
+      await work(db);
+      await db.query('COMMIT');
+    });
+  /** An executed transfer from one assignment to the next (AD-65), as the transfer feature records it. */
+  const link = (applicationId: string, from: string, to: string, incoming: string, effective: string) =>
+    owner((db) =>
+      db.query(
+        `WITH d AS (
+           INSERT INTO transfer_decisions (id, application_id, from_assignment_id, incoming_employee_id, effective_date,
+                                           reason, decided_by_id, decided_at, status, resolved_at)
+           VALUES (gen_random_uuid(), $1, $2, $3, $4, 'Synthetic transfer', $3, now(), 'Executed', now()) RETURNING id)
+         INSERT INTO assignment_transfers (id, from_assignment_id, to_assignment_id, transferred_by_id, transferred_at,
+                                           decision_id)
+         SELECT gen_random_uuid(), $2, $5, $3, now(), d.id FROM d`,
+        [applicationId, from, incoming, effective, to],
+      ),
+    );
+
+  /**
+   * One trainee: in field A a period moved A → B → C (Completed) and a Withdrawn one with A; in field B one with B that
+   * ended early and an accepted application never assigned; contact notes by two HR users.
+   */
+  async function chain() {
+    const admin = await signInStaff(api, 'Admin');
+    const hr = await signInStaff(api, 'HR');
+    const otherHr = await signInStaff(api, 'HR');
+    const [a, b, c] = [
+      await signInStaff(api, 'Employee'),
+      await signInStaff(api, 'Employee'),
+      await signInStaff(api, 'Employee'),
+    ];
+    await owner(async (db) => {
+      for (const [id, name] of [
+        [a.user.id, 'Mentor A'],
+        [b.user.id, 'Mentor B'],
+        [c.user.id, 'Mentor C'],
+      ]) {
+        await db.query('UPDATE employees SET full_name = $2 WHERE id = $1', [id, name]);
+      }
+    });
+    const fieldA = await newField(admin.client);
+    const fieldB = await newField(admin.client);
+    const trainee = await signInTrainee(api);
+    const apps: string[] = [];
+    for (const field of [fieldA, fieldB, fieldA, fieldB]) {
+      const id = await submitApplication(trainee.client, field.id, 'Chain Trainee');
+      expect((await hr.client.post(`/api/hr/applications/${id}/accept`)).status).toBe(200);
+      apps.push(id);
+    }
+    const [moved, endedEarly, withdrawn, unassigned] = apps as [string, string, string, string];
+    const segA = await seedAssignment(moved, a.user.id, '2031-01-01', '2031-01-31', 'Transferred');
+    const segB = await seedAssignment(moved, b.user.id, '2031-02-01', '2031-02-28', 'Transferred');
+    const segC = await seedAssignment(moved, c.user.id, '2031-03-01', '2031-03-31', 'Completed');
+    await link(moved, segA, segB, b.user.id, '2031-02-01');
+    await link(moved, segB, segC, c.user.id, '2031-03-01');
+    const early = await seedAssignment(endedEarly, b.user.id, '2031-05-01', '2031-05-20', 'EndedEarly');
+    const gone = await seedAssignment(withdrawn, a.user.id, '2031-07-01', '2031-07-10', 'Withdrawn');
+
+    const notes: string[] = [];
+    for (const [author, applicationId] of [
+      [hr, moved],
+      [otherHr, unassigned],
+      [hr, endedEarly],
+    ] as const) {
+      const added = await author.client.post(`/api/hr/applications/${applicationId}/contact-logs`, {
+        contactDate: '2030-12-20',
+        method: 'Phone',
+        summary: 'Synthetic note',
+      });
+      expect(added.status).toBe(201);
+      notes.push((await body<{ id: string }>(added)).id);
+    }
+    const read = async (client: TestClient, query = '') => {
+      const response = await client.get(`/api/hr/trainees/${trainee.user.id}/history${query}`);
+      expect(response.status, query).toBe(200);
+      return body<History>(response);
+    };
+    return {
+      admin,
+      hr,
+      otherHr,
+      a,
+      b,
+      c,
+      fieldA,
+      fieldB,
+      trainee,
+      apps,
+      notes,
+      read,
+      segments: { segA, segB, segC, early, gone },
+    };
+  }
+
+  it('keeps each assignment segment of the chosen mentor, never the period or its final mentor; notes stay complete', async () => {
+    const h = await chain();
+    const { segA, segB, segC, early, gone } = h.segments;
+    const all = await h.read(h.hr.client);
+    expect(trainings(all)).toEqual([segA, segB, segC, early, gone]);
+    // Each segment names its own mentor, by id.
+    expect(all.applications.flatMap((x) => x.assignments.map((s) => [s.id, s.employeeId, s.status]))).toEqual([
+      [segA, h.a.user.id, 'Transferred'],
+      [segB, h.b.user.id, 'Transferred'],
+      [segC, h.c.user.id, 'Completed'],
+      [early, h.b.user.id, 'EndedEarly'],
+      [gone, h.a.user.id, 'Withdrawn'],
+    ]);
+    // The choices: every mentor of the trainee's history, once, by name.
+    expect(all.mentors).toEqual([
+      { id: h.a.user.id, fullName: 'Mentor A' },
+      { id: h.b.user.id, fullName: 'Mentor B' },
+      { id: h.c.user.id, fullName: 'Mentor C' },
+    ]);
+    expect(contactNotes(all)).toEqual([...h.notes].sort());
+
+    const unknown = '01a2c000-0000-7000-8000-000000000999';
+    const cases: [string, string[]][] = [
+      [`?employeeId=${h.a.user.id}`, [segA, gone]], // the original mentor, and a Withdrawn period
+      [`?employeeId=${h.b.user.id}`, [segB, early]], // the intermediate segment only, not C's
+      [`?employeeId=${h.c.user.id}`, [segC]], // the final mentor: their own segment only
+      [`?employeeId=${h.b.user.id}&fieldId=${h.fieldA.id}`, [segB]],
+      [`?employeeId=${h.b.user.id}&from=2031-04-01`, [early]],
+      [`?employeeId=${h.a.user.id}&fieldId=${h.fieldA.id}&from=2031-06-01&to=2031-12-31`, [gone]],
+      [`?employeeId=${h.c.user.id}&fieldId=${h.fieldB.id}`, []],
+      [`?employeeId=${unknown}`, []], // a valid id of nobody: nothing matches
+      ['?employeeId=', [segA, segB, segC, early, gone]], // empty: no filter
+    ];
+    for (const [query, expected] of cases) {
+      const filtered = await h.read(h.hr.client, query);
+      expect(trainings(filtered), query).toEqual(expected);
+      expect(
+        filtered.applications.map((x) => x.id),
+        query,
+      ).toEqual(all.applications.map((x) => x.id));
+      expect(contactNotes(filtered), query).toEqual(contactNotes(all)); // B1: never filtered
+      expect(filtered.totalTrainings, query).toBe(5);
+      expect(filtered.mentors, query).toEqual(all.mentors);
+    }
+    // The application never assigned is listed, with no training, whatever the filter.
+    const withB = await h.read(h.hr.client, `?employeeId=${h.b.user.id}`);
+    expect(withB.applications.find((x) => x.id === h.apps[3])!.assignments).toEqual([]);
+    // Another HR user reads the same history (HR-wide report, unchanged).
+    expect(await h.read(h.otherHr.client, `?employeeId=${h.b.user.id}`)).toEqual(withB);
+  });
+
+  it('one assignment: the matching employee keeps it, another gives none', async () => {
+    const admin = await signInStaff(api, 'Admin');
+    const hr = await signInStaff(api, 'HR');
+    const [mentor, other] = [await signInStaff(api, 'Employee'), await signInStaff(api, 'Employee')];
+    const field = await newField(admin.client);
+    const trainee = await signInTrainee(api);
+    const applicationId = await submitApplication(trainee.client, field.id);
+    expect((await hr.client.post(`/api/hr/applications/${applicationId}/accept`)).status).toBe(200);
+    const only = await seedAssignment(applicationId, mentor.user.id, '2031-01-01', '2031-03-31', 'Active');
+    const read = async (employeeId: string) =>
+      body<History>(await hr.client.get(`/api/hr/trainees/${trainee.user.id}/history?employeeId=${employeeId}`));
+    expect(trainings(await read(mentor.user.id))).toEqual([only]);
+    expect(trainings(await read(other.user.id))).toEqual([]);
+    expect((await read(other.user.id)).totalTrainings).toBe(1);
+  });
+
+  it("leaves the trainee list (the report's first choice) unchanged (C1)", async () => {
+    const h = await chain();
+    const plain = await h.hr.client.get('/api/hr/trainees');
+    const asked = await h.hr.client.get(`/api/hr/trainees?employeeId=${h.c.user.id}`);
+    expect(await body(asked)).toEqual(await body(plain));
   });
 });

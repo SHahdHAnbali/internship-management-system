@@ -458,9 +458,10 @@ describe('trainee history export (HR)', () => {
     assignments,
     contactLogs,
   });
-  const assignment = (id: string, mentor: string, start: string, end: string) => ({
+  const assignment = (id: string, mentor: [string, string], start: string, end: string) => ({
     id,
-    employeeName: mentor,
+    employeeId: mentor[0],
+    employeeName: mentor[1],
     status: 'Completed',
     startDate: start,
     endDate: end,
@@ -474,15 +475,26 @@ describe('trainee history export (HR)', () => {
     recordedAt: '2031-02-15T10:00:00Z',
     authorName: 'HR Person',
   });
-
-  it('exports the trainings as filtered and every contact note, with the filters in use, and no contact details', async () => {
-    const fetchMock = mockFetch((_m, url) => {
+  const ONE: [string, string] = ['e1', 'Mentor One'];
+  const TWO: [string, string] = ['e2', 'Mentor Two'];
+  /** The API: the field and employee filters narrow the assignment segments only. */
+  const server = () =>
+    mockFetch((_m, url) => {
       if (url === '/api/hr/trainees') return [200, trainees];
-      const onlyBackend = url.includes('fieldId=f-be');
+      const q = new URLSearchParams(url.split('?')[1] ?? '');
+      const keep = (fieldId: string, s: ReturnType<typeof assignment>) =>
+        (!q.get('fieldId') || q.get('fieldId') === fieldId) &&
+        (!q.get('employeeId') || q.get('employeeId') === s.employeeId);
+      const qa = [assignment('s1', ONE, '2031-01-01', '2031-01-31')];
+      const backend = [assignment('s2', TWO, '2031-03-01', '2031-03-31')];
       return [
         200,
         {
           totalTrainings: 2,
+          mentors: [
+            { id: 'e1', fullName: 'Mentor One' },
+            { id: 'e2', fullName: 'Mentor Two' },
+          ],
           trainee: {
             id: 't1',
             email: 'synthetic@trainee.example',
@@ -494,20 +506,28 @@ describe('trainee history export (HR)', () => {
               'a1',
               'f-qa',
               'QA',
-              onlyBackend ? [] : [assignment('s1', 'Mentor One', '2031-01-01', '2031-01-31')],
+              qa.filter((s) => keep('f-qa', s)),
               [note('c1', 'First call.')],
             ),
             application(
               'a2',
               'f-be',
               'Backend',
-              [assignment('s2', 'Mentor Two', '2031-03-01', '2031-03-31')],
+              backend.filter((s) => keep('f-be', s)),
               [note('c2', 'Second call.')],
             ),
           ],
         },
       ];
     });
+  const openAt = (query: string, i18n = en()) =>
+    renderRoutes([{ path: '/hr/reports/trainee-history', element: <TraineeHistoryReport /> }], {
+      url: `/hr/reports/trainee-history${query}`,
+      i18n,
+    });
+
+  it('exports the trainings as filtered and every contact note, with the filters in use, and no contact details', async () => {
+    const fetchMock = server();
     renderRoutes([{ path: '/hr/reports/trainee-history', element: <TraineeHistoryReport /> }], {
       url: '/hr/reports/trainee-history?trainee=t1&field=f-be',
       i18n: en(),
@@ -540,6 +560,72 @@ describe('trainee history export (HR)', () => {
     expect(text).not.toContain('synthetic@trainee.example');
     expect(text).not.toContain('+000-SYNTHETIC');
     expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+
+  it.each(['xlsx', 'pdf'] as const)(
+    '%s: the employee filter (NEW-14) narrows the trainings, names the employee, and keeps every note',
+    async (format) => {
+      server();
+      openAt('?trainee=t1&employee=e2');
+      const trainings = await screen.findByRole('region', {
+        name: 'hr.reports.traineeHistory.trainings',
+      });
+      await waitFor(() => expect(within(trainings).getAllByRole('row')).toHaveLength(2));
+      await exportAs(format);
+      expect(lastFormat()).toBe(format);
+      const doc = lastDocument();
+      expect(doc.details).toEqual([
+        'hr.reports.traineeHistory.trainee: Synthetic Trainee',
+        'hr.reports.traineeHistory.employee: Mentor Two',
+        'hr.reports.traineeHistory.filtersHint',
+      ]);
+      expect(doc.sections[0]!.rows.map((r) => r[1])).toEqual(['Mentor Two']);
+      expect(doc.sections[1]!.rows.map((r) => r[2]).sort()).toEqual([
+        'First call.',
+        'Second call.',
+      ]);
+      expect(JSON.stringify(doc)).not.toMatch(/"e2"|"e1"/); // a name, never an id
+    },
+  );
+
+  it('with the field too, an empty selection exports the no-match message and every note', async () => {
+    server();
+    openAt('?trainee=t1&field=f-qa&employee=e2');
+    expect(
+      await screen.findByText('hr.reports.traineeHistory.noMatchingTrainings'),
+    ).toBeInTheDocument();
+    await exportAs('pdf');
+    const doc = lastDocument();
+    expect(doc.details).toEqual(
+      expect.arrayContaining([
+        'training.fields.field: QA',
+        'hr.reports.traineeHistory.employee: Mentor Two',
+      ]),
+    );
+    expect(doc.sections[0]).toMatchObject({
+      rows: [],
+      empty: 'hr.reports.traineeHistory.noMatchingTrainings',
+    });
+    expect(doc.sections[1]!.rows).toHaveLength(2);
+  });
+
+  it.each([
+    ['ar', arMessages, 'الموظف: Mentor Two', 'rtl'],
+    ['en', enMessages, 'Employee: Mentor Two', 'ltr'],
+  ] as const)('exports the employee in %s', async (language, raw, line, direction) => {
+    server();
+    const messages = JSON.parse(raw);
+    openAt('?trainee=t1&employee=e2', testI18n(messages, language));
+    const trainings = await screen.findByRole('region', {
+      name: messages.hr.reports.traineeHistory.trainings as string,
+    });
+    await waitFor(() => expect(within(trainings).getAllByRole('row')).toHaveLength(2));
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: messages.reports.export.xlsx as string }));
+    await waitFor(() => expect(files.saveFile).toHaveBeenCalled());
+    expect(lastDocument().details).toContain(line);
+    expect(lastDocument().direction).toBe(direction);
   });
 });
 

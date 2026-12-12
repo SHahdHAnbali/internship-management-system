@@ -134,11 +134,15 @@ export interface TraineeHistoryFilters {
   from: string;
   to: string;
   fieldId: string;
+  /** NEW-14: the mentor of each assignment segment (never the contact notes). */
+  employeeId?: string;
 }
 
 export interface TraineeHistory {
   /** Every training (assignment) of the trainee, whatever the filters. */
   totalTrainings: number;
+  /** Every mentor of the trainee's assignments, whatever the filters: the employee choices (NEW-14). */
+  mentors: { id: string; fullName: string }[];
   trainee: {
     id: string;
     email: string;
@@ -161,6 +165,7 @@ export interface TraineeHistory {
     rejectionReason: string | null;
     assignments: {
       id: string;
+      employeeId: string;
       employeeName: string;
       status: AssignmentStatus;
       startDate: string;
