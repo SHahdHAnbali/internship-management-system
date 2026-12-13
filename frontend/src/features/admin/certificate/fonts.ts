@@ -76,9 +76,12 @@ export function fontStack(pair: { en: EnglishFontId; ar: ArabicFontId }): string
 
 const requested = new Set<string>();
 
+/** The Interactive Admin Demo loads nothing from other origins: certificate previews use the local fallback fonts. */
+const DEMO_MODE: boolean = import.meta.env.MODE === 'demo';
+
 /** Adds the Google Fonts stylesheet of each font not loaded yet (one small stylesheet per family, on demand). */
 export function loadFonts(ids: readonly (EnglishFontId | ArabicFontId)[]): void {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || DEMO_MODE) return;
   for (const id of ids) {
     const font = FONTS[id];
     if (!font || font.preloaded || requested.has(id)) continue;

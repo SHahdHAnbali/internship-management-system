@@ -9,6 +9,8 @@
     "start:preview": "vite --mode admin-preview",
     "build": "tsc -b && vite build",
     "preview": "vite preview --port 4200",
+    "build:demo": "tsc -b && vite build --mode demo && node scripts/check-demo-build.mjs",
+    "preview:demo": "vite preview --mode demo",
     "test": "vitest",
     "lint": "oxlint src",
     "format": "prettier --write src",

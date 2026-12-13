@@ -1,6 +1,9 @@
 /** Base URL of the ASP.NET Core API. In development `/api` is proxied to the backend by Vite (vite.config.ts). */
 export const API_BASE_URL: string = import.meta.env.VITE_API_BASE_URL || '/api';
 
+/** The Interactive Admin Demo build (`vite --mode demo`); a constant `false`, removed, in every other build. */
+const DEMO_MODE: boolean = import.meta.env.MODE === 'demo';
+
 /** An HTTP error from the API. `body` is the RFC 7807 ProblemDetails (with a `code` extension) when available. */
 export class ApiError extends Error {
   readonly status: number;
@@ -58,6 +61,8 @@ export async function apiRequest<T>(method: string, path: string, body?: unknown
     if (response.status >= 400) throw new ApiError(response.status, response.body ?? null);
     return response.body as T;
   }
+  // Interactive Admin Demo: fail closed. A request the synthetic mock does not answer never reaches the network.
+  if (DEMO_MODE) throw new ApiError(503, { code: 'api_unavailable' });
 
   let response: Response;
   try {

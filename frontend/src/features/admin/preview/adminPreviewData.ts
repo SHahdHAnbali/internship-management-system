@@ -1,15 +1,21 @@
 import type { CertificateSettings, CertificateTemplate } from '../certificate/model';
 import type { EvaluationCriterion, Field, NotificationSettings, User } from '../models';
+import { previewRecords, type PreviewRecords } from './adminPreviewRecords';
 
-/** Realistic sample data for Preview Mode only. Never sent to or read from the real API. */
-export function adminPreviewSeed(): {
+/**
+ * Realistic sample data for Preview Mode only. Never sent to or read from the real API. Every person, e-mail address,
+ * university and event is invented; the training records (adminPreviewRecords.ts) are dated relative to `now`, so the
+ * current month's report always has rows.
+ */
+export function adminPreviewSeed(now: Date = new Date()): {
   fields: Field[];
   criteria: EvaluationCriterion[];
   users: User[];
   settings: NotificationSettings;
   certificateTemplate: CertificateTemplate;
-} {
+} & PreviewRecords {
   return {
+    ...previewRecords(now),
     fields: [
       {
         id: 'pv-field-1',
@@ -104,6 +110,13 @@ export function adminPreviewSeed(): {
         email: 'rama.saleh@company.example',
         department: null,
         role: 'Employee',
+      },
+      {
+        id: 'pv-user-6',
+        fullName: 'هبة منصور',
+        email: 'hiba.mansour@company.example',
+        department: 'الموارد البشرية',
+        role: 'HR',
       },
     ],
     settings: {

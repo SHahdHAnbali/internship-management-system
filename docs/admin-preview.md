@@ -27,6 +27,8 @@ The backend does not need to be running: Admin requests never leave the browser 
 2. **Runtime guard.** `previewActive` (`src/preview/mode.ts`) is true only on the dev server in that mode **and** when the page is served from `localhost` / `127.0.0.1`.
 3. **Frontend only.** The mock answers `/api/admin/*` inside the API client (`setApiMock` in `src/lib/api.ts`). The backend, its authentication and its Admin-only authorization are unchanged, and the real API still returns 401/403 without sign-in.
 
+The static **Interactive Admin Demo** (`npm run build:demo`) reuses these pages and mock data in its own `demo` mode, with the network closed: see [admin-demo.md](admin-demo.md).
+
 ## Files
 | File | Role |
 |---|---|
