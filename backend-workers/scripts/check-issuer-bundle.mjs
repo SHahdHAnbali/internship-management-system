@@ -13,9 +13,9 @@
 //    the operator's authorization (nothing runs by default). A copy with one appended test-only `export { … }` line (the
 //    emitted code itself is byte-identical) renders a synthetic certificate to HTML with the bundled renderer.
 // Nothing is deployed, no database or R2 is used, no Browser Run request is made.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -85,6 +85,12 @@ if (Object.keys(names).length === 5) {
   const dir = mkdtempSync(join(tmpdir(), 'ims-issuer-bundle-'));
   try {
     writeFileSync(join(dir, 'issuer.js'), source); // unchanged
+    // The text modules wrangler emits next to the bundle (wrangler.issuer.jsonc `rules`: the two pdf.js build files of
+    // the one-time historical preview), copied unchanged and loaded as Text, as they are uploaded with it.
+    const textModules = readdirSync(dirname(BUNDLE)).filter((name) => /-pdf(\.worker)?\.min\.mjs$/.test(name));
+    if (textModules.length !== 2)
+      fail(`expected the 2 pdf.js text modules next to the bundle, found ${textModules.length}`);
+    for (const name of textModules) copyFileSync(join(dirname(BUNDLE), name), join(dir, name));
     const exported = Object.entries(names)
       .map(([key, name]) => `${name} as __${key}`)
       .join(', ');
@@ -93,10 +99,13 @@ if (Object.keys(names).length === 5) {
     const mf = new Miniflare(
       convertV4MiniflareOptions({
         modulesRoot: dir,
-        modules: ['smoke.js', 'issuer.js', 'issuer-exports.js'].map((name) => ({
-          type: 'ESModule',
-          path: join(dir, name),
-        })),
+        modules: [
+          ...['smoke.js', 'issuer.js', 'issuer-exports.js'].map((name) => ({
+            type: 'ESModule',
+            path: join(dir, name),
+          })),
+          ...textModules.map((name) => ({ type: 'Text', path: join(dir, name) })),
+        ],
         compatibilityDate: config.compatibility_date,
         compatibilityFlags: config.compatibility_flags,
       }),

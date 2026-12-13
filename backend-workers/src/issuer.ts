@@ -1,5 +1,13 @@
+import { Database } from './db';
 import type { CertificateOperationsEnv } from './features/certificates/activation';
 import { runCertificateOperations } from './features/certificates/issuance/operations';
+import {
+  parseBackfillGate,
+  runPreviewBackfill,
+  type BackfillBrowser,
+  type BackfillOutcome,
+  type PdfjsSources,
+} from './features/certificates/pdf/historicalPreview';
 
 /**
  * `ims-certificate-issuer` (owner decision, option A, 2026-11-30): the dedicated Worker of the certificate issuance and
@@ -24,6 +32,48 @@ export interface IssuerEnv extends CertificateOperationsEnv {
   /** Must match `ims-api`'s certificate e-mail activation: the Ready/Reactivated notices must be deliverable. */
   CERTIFICATE_EMAILS?: string;
   EVENT_EMAILS?: string;
+  /**
+   * Temporary, normally absent: `prepare|confirm:<certificateId>:<attempt>` runs that one-time action for the one
+   * certificate issued before preview images existed (historicalPreview.ts). Set and removed by the owner per action.
+   */
+  PREVIEW_BACKFILL?: string;
+}
+
+const loadPdfjs = async (): Promise<PdfjsSources> =>
+  (await import('./features/certificates/pdf/pdfjsSources')).PDFJS_SOURCES;
+
+/**
+ * The one-time historical preview, after this run's ordinary operations: nothing unless PREVIEW_BACKFILL is set (null);
+ * a malformed value does nothing. A `prepare` waits for a run that made no preview image (one quick action per run).
+ * Never throws: the issuance has already run and is not affected.
+ */
+export async function runPreviewBackfillJob(
+  env: IssuerEnv,
+  previewsThisRun: number,
+  now: () => Date,
+  pdfjs: () => Promise<PdfjsSources> = loadPdfjs,
+): Promise<BackfillOutcome | null> {
+  if (!env.PREVIEW_BACKFILL?.trim()) return null;
+  const gate = parseBackfillGate(env.PREVIEW_BACKFILL);
+  if (!gate) return 'backfill.gate_invalid';
+  if (gate.action === 'prepare' && previewsThisRun > 0) return 'backfill.deferred';
+  const db = new Database(env.DATABASE_URL?.trim() ?? '');
+  try {
+    return await runPreviewBackfill(
+      {
+        browser: env.BROWSER as unknown as BackfillBrowser,
+        bucket: env.FILES!,
+        db,
+        now,
+        pdfjs: gate.action === 'prepare' ? await pdfjs() : { library: '', worker: '' },
+      },
+      gate,
+    );
+  } catch {
+    return 'render.failed';
+  } finally {
+    await db.close().catch(() => undefined);
+  }
 }
 
 const enabled = (value: string | undefined) => (value?.trim().toLowerCase() ?? '') === 'enabled';
@@ -56,6 +106,12 @@ export async function runIssuerJob(cron: string, env: IssuerEnv, now: () => Date
             },
       ),
     );
+    if (result.outcome === 'done') {
+      const backfill = await runPreviewBackfillJob(env, result.previews.length, now);
+      // The outcome code only: never the certificate, a key or a hash.
+      if (backfill)
+        console.log(JSON.stringify({ level: 'info', message: 'Certificate preview backfill', cron, backfill }));
+    }
   } catch (error) {
     // The pipelines record every failure on their attempts; an unrecorded claim is resolved after its lease.
     console.error(

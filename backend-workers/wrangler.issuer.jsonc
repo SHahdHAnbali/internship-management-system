@@ -31,4 +31,13 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "ims-files" }],
   // Browser Run (Workers Free allowance; one PDF Quick Action per run, at least 10 s apart).
   "browser": { "binding": "BROWSER" },
+  // The two pdf.js build files as text, for the one-time historical preview only (src/features/certificates/pdf/
+  // pdfjsSources.ts, loaded lazily when PREVIEW_BACKFILL is set). ims-api (wrangler.jsonc) never imports them.
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["pdfjs-dist/build/pdf.min.mjs", "pdfjs-dist/build/pdf.worker.min.mjs"],
+      "fallthrough": false,
+    },
+  ],
 }
