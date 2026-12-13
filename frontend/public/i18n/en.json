@@ -567,10 +567,6 @@
       "actionColumn": "Action"
     }
   },
-  "demo": {
-    "title": "Demo Mode — Synthetic Data Only",
-    "description": "Fictional sample data. Nothing is saved or sent anywhere; reload to start again"
-  },
   "preview": {
     "title": "Preview mode",
     "description": "Local mock data. No changes are saved",
