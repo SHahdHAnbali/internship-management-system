@@ -66,6 +66,11 @@ export interface Bindings {
    * wrangler.jsonc and never changed; empty, missing or invalid: the reminder job does nothing (fail closed).
    */
   PENDING_REMINDERS_ACTIVATED_AT?: string;
+  /**
+   * The HR weekly summary's activation (R48): a UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Missing, empty or invalid: the
+   * summary never runs (fail closed). A Thursday 09:00 Asia/Hebron run acts only when it is at or after this instant.
+   */
+  WEEKLY_SUMMARY_ACTIVATED_AT?: string;
   /** Private R2 bucket for application attachments (CVs, university letters). */
   FILES?: R2Bucket;
   /** Workers Rate Limiting binding for the trainee sign-in endpoints (limit and period are set in wrangler.jsonc). */

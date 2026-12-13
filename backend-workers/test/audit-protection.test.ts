@@ -41,6 +41,7 @@ const BUSINESS_TABLES = [
   'training_ending_notices',
   'transfer_decisions',
   'user_sessions',
+  'weekly_summary_deliveries',
 ];
 
 interface TriggerRow {

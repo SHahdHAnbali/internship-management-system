@@ -120,6 +120,7 @@ export const AUDITED_TABLES = [
   'training_ending_notices',
   'transfer_decisions',
   'user_sessions',
+  'weekly_summary_deliveries',
 ] as const;
 export type AuditedTable = (typeof AUDITED_TABLES)[number];
 

@@ -12,6 +12,7 @@ import {
 } from './features/notifications/pendingRequestReminders';
 import { remindLateEvaluations } from './features/notifications/evaluationReminders';
 import { noticeTrainingEndings } from './features/notifications/trainingEndingNotices';
+import { isWeeklySummaryRun, sendWeeklySummary } from './features/notifications/weeklySummary';
 import { executeDueTransfers } from './features/training/transfers';
 
 /**
@@ -35,6 +36,9 @@ import { executeDueTransfers } from './features/training/transfers';
  *
  * Training ending soon (R47, AD-66): an independent in-app job on the same daily 09:00 Asia/Hebron check
  * (trainingEndingNotices.ts); no e-mail.
+ *
+ * HR weekly summary (R48, AD-62): an independent e-mail job on the same trigger, acting only on the Thursday 09:00
+ * Asia/Hebron run (weeklySummary.ts); off unless WEEKLY_SUMMARY_ACTIVATED_AT is set.
  *
  * Certificate e-mails (Phase 2I, A/B/D): an independent job on **every** run of both existing triggers (no trigger of
  * its own: Workers Free allows only a few), off unless CERTIFICATE_EMAILS=enabled (see runCertificateEmails).
@@ -67,6 +71,7 @@ async function runScheduledJobs(
       runPendingReminders(controller, env, dependencies),
       runEvaluationReminders(controller, env, dependencies),
       runTrainingEndingNotices(controller, env, dependencies),
+      runWeeklySummary(controller, env, dependencies),
       runCertificateEmails(controller, env, dependencies),
     ]);
   }
@@ -304,6 +309,68 @@ async function runTrainingEndingNotices(
       JSON.stringify({
         level: 'error',
         message: 'Training ending notices run failed',
+        cron: controller.cron,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      }),
+    );
+    throw error;
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * The HR weekly summary (R48; AD-62), on the pending-reminder trigger's Thursday 09:00 Asia/Hebron run only (a missed
+ * week is skipped, never caught up: NEW-31). E-mails are awaited inside this run, outside any transaction, so each
+ * outcome is known before it is recorded.
+ */
+async function runWeeklySummary(
+  controller: ScheduledController,
+  env: Bindings,
+  dependencies: ScheduledDependencies,
+): Promise<void> {
+  const now = dependencies.now();
+  if (!isWeeklySummaryRun(now)) return; // not 09:xx Asia/Hebron on a Thursday: nothing read or sent
+  const settings = loadSettings(env);
+  const skip = !settings.eventEmails
+    ? 'event e-mails are disabled'
+    : settings.emailProvider === 'none'
+      ? 'no e-mail provider is configured'
+      : null;
+  if (skip) {
+    // Nothing read, claimed or sent: no attempt is consumed.
+    console.log(JSON.stringify({ level: 'info', message: `Weekly summary skipped: ${skip}`, cron: controller.cron }));
+    return;
+  }
+  const activatedAt = parseActivationCutoff(env.WEEKLY_SUMMARY_ACTIVATED_AT);
+  if (!activatedAt) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        message:
+          'Weekly summary skipped: WEEKLY_SUMMARY_ACTIVATED_AT is missing or invalid (a UTC timestamp such as 2027-01-07T07:00:00Z); nothing was read or sent',
+        cron: controller.cron,
+      }),
+    );
+    return;
+  }
+  const db = new Database(settings.databaseUrl);
+  try {
+    const run = await sendWeeklySummary(db, {
+      now,
+      eventEmails: settings.eventEmails,
+      emailConfigured: settings.emailProvider !== 'none',
+      activatedAt,
+      sender: () => dependencies.emailSender(settings),
+      siteBaseUrl: settings.trainee.signInLinkBaseUrl,
+    });
+    console.log(JSON.stringify({ level: 'info', message: 'Weekly summary run', cron: controller.cron, ...run }));
+  } catch (error) {
+    // The summary or the recipients could not be read: nothing was claimed or sent; the week is skipped (NEW-31).
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        message: 'Weekly summary run failed',
         cron: controller.cron,
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       }),

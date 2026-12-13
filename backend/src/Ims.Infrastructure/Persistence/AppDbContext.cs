@@ -44,6 +44,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<TrainingEndingNotice> TrainingEndingNotices => Set<TrainingEndingNotice>();
 
+    public DbSet<WeeklySummaryDelivery> WeeklySummaryDeliveries => Set<WeeklySummaryDelivery>();
+
     public DbSet<CertificateTemplate> CertificateTemplates => Set<CertificateTemplate>();
 
     public DbSet<Certificate> Certificates => Set<Certificate>();

@@ -2892,3 +2892,29 @@ VALUES ('20261213170816_TrainingEndingNotices', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+CREATE TABLE weekly_summary_deliveries (
+    id uuid NOT NULL,
+    report_date date NOT NULL,
+    recipient_id uuid NOT NULL,
+    attempted_at timestamp with time zone NOT NULL,
+    outcome character varying(32) NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT pk_weekly_summary_deliveries PRIMARY KEY (id),
+    CONSTRAINT ck_weekly_summary_deliveries_outcome CHECK (outcome IN ('Attempting', 'Accepted', 'Failed')),
+    CONSTRAINT ck_weekly_summary_deliveries_result CHECK ((outcome = 'Attempting') = (completed_at IS NULL) AND (completed_at IS NULL OR completed_at >= attempted_at)),
+    CONSTRAINT ck_weekly_summary_deliveries_thursday CHECK (extract(isodow from report_date) = 4),
+    CONSTRAINT fk_weekly_summary_deliveries_employees_recipient_id FOREIGN KEY (recipient_id) REFERENCES employees (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_weekly_summary_deliveries_recipient_id ON weekly_summary_deliveries (recipient_id);
+
+CREATE UNIQUE INDEX ux_weekly_summary_deliveries_report_date_recipient_id ON weekly_summary_deliveries (report_date, recipient_id);
+
+SELECT ims_protect_table('weekly_summary_deliveries');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261213172847_WeeklySummaryDeliveries', '10.0.13');
+
+COMMIT;
+

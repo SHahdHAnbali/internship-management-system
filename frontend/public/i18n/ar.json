@@ -372,6 +372,7 @@
         "transfer_decisions": "قرارات نقل التدريب",
         "pending_reminders": "تذكيرات الطلبات المعلّقة",
         "training_ending_notices": "إشعارات اقتراب نهاية التدريب",
+        "weekly_summary_deliveries": "الملخصات الأسبوعية",
         "certificate_lifecycle_events": "إدارة الشهادات"
       },
       "unknownUser": "مستخدم غير معروف",
@@ -557,6 +558,10 @@
         "training_ending_notices": {
           "created": "تم تسجيل إشعار باقتراب نهاية تدريب",
           "updated": "تم تعديل إشعار باقتراب نهاية تدريب"
+        },
+        "weekly_summary_deliveries": {
+          "created": "تمت محاولة إرسال الملخص الأسبوعي إلى الموارد البشرية",
+          "updated": "تم تسجيل نتيجة إرسال الملخص الأسبوعي"
         },
         "certificateLifecycle": {
           "revoked": "ألغى الموظف المسؤول من الموارد البشرية شهادة",

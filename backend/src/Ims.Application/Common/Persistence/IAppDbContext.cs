@@ -47,6 +47,8 @@ public interface IAppDbContext
 
     DbSet<TrainingEndingNotice> TrainingEndingNotices { get; }
 
+    DbSet<WeeklySummaryDelivery> WeeklySummaryDeliveries { get; }
+
     DbSet<CertificateTemplate> CertificateTemplates { get; }
 
     DbSet<Certificate> Certificates { get; }

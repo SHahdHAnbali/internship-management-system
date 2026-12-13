@@ -72,6 +72,13 @@ GRANT UPDATE (outcome, accepted_count, failed_count, completed_at) ON pending_re
 -- notified, to whom and for which planned end date never changes.
 GRANT SELECT, INSERT ON training_ending_notices TO ims_app;
 
+-- HR weekly summary (R48; AD-62, owner decisions of the R48 Phase 2B approval; migration WeeklySummaryDeliveries): one
+-- delivery per reporting week and HR user, created Attempting; only its outcome and completion time are written
+-- afterwards, once. What was attempted, for whom and for which week never changes (never DELETE or TRUNCATE).
+GRANT SELECT ON weekly_summary_deliveries TO ims_app;
+GRANT INSERT (id, report_date, recipient_id, attempted_at, outcome) ON weekly_summary_deliveries TO ims_app;
+GRANT UPDATE (outcome, completed_at) ON weekly_summary_deliveries TO ims_app;
+
 -- Final evaluation (R27, stage S2.1; owner decision 2026-11-22): read access. Never DELETE or TRUNCATE.
 GRANT SELECT ON evaluations, evaluation_scores, evaluation_corrections TO ims_app;
 -- Stage S2.2, the shared draft (owner decisions 2026-11-22, AD-70): column-level only. A draft is created with its

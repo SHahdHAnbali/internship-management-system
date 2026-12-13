@@ -2015,6 +2015,60 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Ims.Domain.Notifications.WeeklySummaryDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("attempted_at");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recipient_id");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date")
+                        .HasColumnName("report_date");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_weekly_summary_deliveries");
+
+                    b.HasIndex("RecipientId")
+                        .HasDatabaseName("ix_weekly_summary_deliveries_recipient_id");
+
+                    b.HasIndex("ReportDate", "RecipientId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_weekly_summary_deliveries_report_date_recipient_id");
+
+                    b.ToTable("weekly_summary_deliveries", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_weekly_summary_deliveries_outcome", "outcome IN ('Attempting', 'Accepted', 'Failed')");
+
+                            t.HasCheckConstraint("ck_weekly_summary_deliveries_result", "(outcome = 'Attempting') = (completed_at IS NULL) AND (completed_at IS NULL OR completed_at >= attempted_at)");
+
+                            t.HasCheckConstraint("ck_weekly_summary_deliveries_thursday", "extract(isodow from report_date) = 4");
+                        });
+                });
+
             modelBuilder.Entity("Ims.Domain.Roles.Role", b =>
                 {
                     b.Property<string>("Code")
@@ -2829,6 +2883,16 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_training_ending_notices_employees_recipient_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Notifications.WeeklySummaryDelivery", b =>
+                {
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("RecipientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_weekly_summary_deliveries_employees_recipient_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Sessions.UserSession", b =>

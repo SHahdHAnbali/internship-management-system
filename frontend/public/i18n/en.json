@@ -372,6 +372,7 @@
         "transfer_decisions": "Transfer decisions",
         "pending_reminders": "Pending-request reminders",
         "training_ending_notices": "Training ending notices",
+        "weekly_summary_deliveries": "Weekly summaries",
         "certificate_lifecycle_events": "Certificate management"
       },
       "unknownUser": "Unknown user",
@@ -557,6 +558,10 @@
         "training_ending_notices": {
           "created": "A \"training ending soon\" notice was recorded",
           "updated": "A \"training ending soon\" notice was changed"
+        },
+        "weekly_summary_deliveries": {
+          "created": "An HR weekly summary e-mail was attempted",
+          "updated": "The result of an HR weekly summary e-mail was recorded"
         },
         "certificateLifecycle": {
           "revoked": "A certificate was revoked by its responsible HR",
