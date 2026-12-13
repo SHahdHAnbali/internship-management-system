@@ -121,6 +121,77 @@ describe('NotificationsMenu', () => {
     },
   );
 
+  it.each([
+    ['HR', '/hr', '/hr/trainings'],
+    ['Employee', '/employee', '/employee/trainees'],
+  ] as const)(
+    'opens a training ending soon (R47) in the %s trainings list',
+    async (role, area, target) => {
+      mockFetch((method) =>
+        method === 'POST'
+          ? [204]
+          : [
+              200,
+              {
+                unreadCount: 1,
+                notifications: [
+                  { ...note('n1', 'TrainingEndingSoon'), plannedEndDate: '2027-01-20' },
+                ],
+              },
+            ],
+      );
+      const auth = fakeAuth({
+        user: { id: 'u1', name: 'Staff', email: 's@example.com', role },
+      });
+      const { router } = renderRoutes(
+        [
+          { path: area, element: <NotificationsMenu /> },
+          { path: target, element: <p>trainings page</p> },
+        ],
+        { url: area, auth },
+      );
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole('button', { name: 'notifications.button' }));
+      const item = await screen.findByRole('listitem');
+      await user.click(within(item).getByRole('button'));
+      await waitFor(() => expect(router.state.location.pathname).toBe(target));
+    },
+  );
+
+  it.each([
+    ['ar', arMessages, /اقتراب نهاية التدريب: .*Lina Haddad.*QA.*/],
+    [
+      'en',
+      enMessages,
+      /Training ending soon: Lina Haddad's training in QA is scheduled to end on /,
+    ],
+  ] as const)(
+    'reads a training ending soon (R47) in %s, with its planned end date',
+    async (language, raw, text) => {
+      const messages = JSON.parse(raw);
+      expect(messages.notifications.types.TrainingEndingSoon).toMatch(
+        /\{\{trainee\}\}.*\{\{field\}\}.*\{\{date\}\}/,
+      );
+      mockFetch(() => [
+        200,
+        {
+          unreadCount: 1,
+          notifications: [{ ...note('n1', 'TrainingEndingSoon'), plannedEndDate: '2027-01-20' }],
+        },
+      ]);
+      const user = userEvent.setup();
+      renderPage(<NotificationsMenu />, { i18n: testI18n(messages, language) });
+      await user.click(await screen.findByRole('button', { name: /^(الإشعارات|Notifications)/ }));
+      const item = await screen.findByRole('listitem');
+      const expectedDate = new Date('2027-01-20T00:00:00Z').toLocaleDateString(language, {
+        timeZone: 'UTC',
+      });
+      expect(item).toHaveTextContent(text);
+      expect(item).toHaveTextContent(expectedDate);
+      expect(item).not.toHaveTextContent('{{');
+    },
+  );
+
   it('says when there are none, and shows a load error without details', async () => {
     mockFetch(() => [200, { unreadCount: 0, notifications: [] }]);
     const user = userEvent.setup();

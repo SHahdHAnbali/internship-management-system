@@ -1837,7 +1837,7 @@ namespace Ims.Infrastructure.Persistence.Migrations
 
                     b.ToTable("notifications", null, t =>
                         {
-                            t.HasCheckConstraint("ck_notifications_type", "type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested')");
+                            t.HasCheckConstraint("ck_notifications_type", "type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested', 'TrainingEndingSoon')");
                         });
                 });
 
@@ -1953,6 +1953,65 @@ namespace Ims.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_pending_reminders_result", "(outcome = 'Attempting') = (completed_at IS NULL) AND (outcome = 'Attempting') = (accepted_count IS NULL AND failed_count IS NULL) AND (outcome = 'Attempting' OR accepted_count + failed_count = recipient_count)");
 
                             t.HasCheckConstraint("ck_pending_reminders_target", "(kind = 'TrainingApplication' AND application_id IS NOT NULL AND mentor_request_id IS NULL) OR (kind = 'MentorRequest' AND mentor_request_id IS NOT NULL AND application_id IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Ims.Domain.Notifications.TrainingEndingNotice", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("application_id");
+
+                    b.Property<Guid>("AssignmentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assignment_id");
+
+                    b.Property<DateTimeOffset>("NotifiedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("notified_at");
+
+                    b.Property<DateOnly>("PlannedEndDate")
+                        .HasColumnType("date")
+                        .HasColumnName("planned_end_date");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recipient_id");
+
+                    b.Property<string>("RecipientRole")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("recipient_role");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_training_ending_notices");
+
+                    b.HasIndex("AssignmentId")
+                        .HasDatabaseName("ix_training_ending_notices_assignment_id");
+
+                    b.HasIndex("RecipientId")
+                        .HasDatabaseName("ix_training_ending_notices_recipient_id");
+
+                    b.HasIndex("ApplicationId", "RecipientId", "PlannedEndDate")
+                        .IsUnique()
+                        .HasDatabaseName("ux_training_ending_notices_application_id_recipient_id_planned_end_date");
+
+                    b.ToTable("training_ending_notices", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_training_ending_notices_recipient_role", "recipient_role IN ('Admin', 'HR', 'Trainee', 'Employee')");
+
+                            t.HasCheckConstraint("ck_training_ending_notices_staff_role", "recipient_role IN ('Employee', 'HR')");
                         });
                 });
 
@@ -2746,6 +2805,30 @@ namespace Ims.Infrastructure.Persistence.Migrations
                         .HasForeignKey("MentorRequestId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_pending_reminders_mentor_requests_mentor_request_id");
+                });
+
+            modelBuilder.Entity("Ims.Domain.Notifications.TrainingEndingNotice", b =>
+                {
+                    b.HasOne("Ims.Domain.Applications.TrainingApplication", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_training_ending_notices_training_applications_application_id");
+
+                    b.HasOne("Ims.Domain.Mentoring.Assignment", null)
+                        .WithMany()
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_training_ending_notices_assignments_assignment_id");
+
+                    b.HasOne("Ims.Domain.Staff.Employee", null)
+                        .WithMany()
+                        .HasForeignKey("RecipientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_training_ending_notices_employees_recipient_id");
                 });
 
             modelBuilder.Entity("Ims.Domain.Sessions.UserSession", b =>

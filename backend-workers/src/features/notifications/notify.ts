@@ -6,8 +6,9 @@ import { uuidV7 } from '../../domain/uuid';
  * or not). Only the events whose workflow exists are written: a new training application and an employee's request to
  * train a trainee (to the application's current responsible HR only, AD-64), and HR approving or rejecting that
  * request (to the employee who asked), and HR assigning a trainee directly to an employee (to that employee, AD-67; the
- * record is the training application). The other in-app events (training ending in 7 days, training ended, new trainee
- * in your field) wait for their features or decisions.
+ * record is the training application). The daily check writes "training ending soon" (R47, trainingEndingNotices.ts:
+ * the record is its `training_ending_notices` row). The other in-app events (training ended, new trainee in your field)
+ * wait for their features or decisions.
  */
 export const NOTIFICATION_TYPES = [
   'ApplicationSubmitted',
@@ -16,14 +17,22 @@ export const NOTIFICATION_TYPES = [
   'MentorRequestRejected',
   'TraineeDirectlyAssigned',
   'EvaluationRequested',
+  'TrainingEndingSoon',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 /** Who receives each type (PDF §7 "المستلم"). */
 export const TYPES_BY_ROLE: Record<'HR' | 'Employee', readonly NotificationType[]> = {
   // R28 (AD-66, AD-74): the initial final-evaluation request goes to its recipient in either role.
-  HR: ['ApplicationSubmitted', 'MentorRequestSubmitted', 'EvaluationRequested'],
-  Employee: ['MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested'],
+  // R47 (AD-66): "training ending soon" goes to the current responsible HR and to the current mentor.
+  HR: ['ApplicationSubmitted', 'MentorRequestSubmitted', 'EvaluationRequested', 'TrainingEndingSoon'],
+  Employee: [
+    'MentorRequestApproved',
+    'MentorRequestRejected',
+    'TraineeDirectlyAssigned',
+    'EvaluationRequested',
+    'TrainingEndingSoon',
+  ],
 };
 
 /**

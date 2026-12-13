@@ -7,7 +7,8 @@ export type NotificationType =
   | 'MentorRequestApproved'
   | 'MentorRequestRejected'
   | 'TraineeDirectlyAssigned'
-  | 'EvaluationRequested';
+  | 'EvaluationRequested'
+  | 'TrainingEndingSoon';
 
 export interface AppNotification {
   id: string;
@@ -18,6 +19,8 @@ export interface AppNotification {
   traineeName: string | null;
   fieldName: string | null;
   employeeName: string | null;
+  /** R47 `TrainingEndingSoon`: the planned end date the notice is about (`YYYY-MM-DD`); null for the other types. */
+  plannedEndDate?: string | null;
 }
 
 export interface Inbox {
@@ -47,6 +50,9 @@ export function notificationLink(n: AppNotification, role: 'HR' | 'Employee'): s
       return n.applicationId ? `/hr/applications/${n.applicationId}` : '/hr/applications';
     case 'MentorRequestSubmitted':
       return '/hr/mentor-requests';
+    case 'TrainingEndingSoon':
+      // R47: the trainings list of the recipient's own area (no page opens a single training).
+      return role === 'HR' ? '/hr/trainings' : '/employee/trainees';
     default:
       return '/employee/trainees';
   }

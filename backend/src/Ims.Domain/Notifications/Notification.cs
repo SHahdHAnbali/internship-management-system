@@ -60,4 +60,11 @@ public enum NotificationType
     /// responsible HR when the final mentor holds the Admin role (Q-C). Written by the Worker when HR records the ending.
     /// </summary>
     EvaluationRequested,
+
+    /// <summary>
+    /// An Active training's planned end date is within the Admin's <c>training_ending_notice_days</c> (R47; AD-66): to the
+    /// current mentor (Employee role) and the current responsible HR (HR role). The entity is the
+    /// <see cref="TrainingEndingNotice"/>. Written by the Worker's daily check.
+    /// </summary>
+    TrainingEndingSoon,
 }

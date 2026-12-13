@@ -371,6 +371,7 @@
         "assignment_transfers": "عمليات نقل التدريب",
         "transfer_decisions": "قرارات نقل التدريب",
         "pending_reminders": "تذكيرات الطلبات المعلّقة",
+        "training_ending_notices": "إشعارات اقتراب نهاية التدريب",
         "certificate_lifecycle_events": "إدارة الشهادات"
       },
       "unknownUser": "مستخدم غير معروف",
@@ -552,6 +553,10 @@
         "pending_reminders": {
           "created": "تمت محاولة إرسال تذكير للموارد البشرية بطلب معلّق",
           "updated": "تم تسجيل نتيجة تذكير بطلب معلّق"
+        },
+        "training_ending_notices": {
+          "created": "تم تسجيل إشعار باقتراب نهاية تدريب",
+          "updated": "تم تعديل إشعار باقتراب نهاية تدريب"
         },
         "certificateLifecycle": {
           "revoked": "ألغى الموظف المسؤول من الموارد البشرية شهادة",
@@ -1151,7 +1156,8 @@
       "MentorRequestApproved": "اعتمدت الموارد البشرية طلبك لتدريب {{trainee}}",
       "MentorRequestRejected": "رفضت الموارد البشرية طلبك لتدريب {{trainee}}",
       "TraineeDirectlyAssigned": "أسندت إليك الموارد البشرية {{trainee}} مباشرةً",
-      "EvaluationRequested": "طلب إكمال التقييم النهائي لتدريب {{trainee}} ({{field}})"
+      "EvaluationRequested": "طلب إكمال التقييم النهائي لتدريب {{trainee}} ({{field}})",
+      "TrainingEndingSoon": "اقتراب نهاية التدريب: يقترب موعد انتهاء تدريب {{trainee}} في مجال {{field}} بتاريخ {{date}}"
     }
   },
   "reports": {

@@ -45,6 +45,8 @@ public interface IAppDbContext
 
     DbSet<PendingRequestReminder> PendingRequestReminders { get; }
 
+    DbSet<TrainingEndingNotice> TrainingEndingNotices { get; }
+
     DbSet<CertificateTemplate> CertificateTemplates { get; }
 
     DbSet<Certificate> Certificates { get; }

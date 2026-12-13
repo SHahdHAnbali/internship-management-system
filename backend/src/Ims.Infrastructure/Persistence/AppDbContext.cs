@@ -42,6 +42,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<PendingRequestReminder> PendingRequestReminders => Set<PendingRequestReminder>();
 
+    public DbSet<TrainingEndingNotice> TrainingEndingNotices => Set<TrainingEndingNotice>();
+
     public DbSet<CertificateTemplate> CertificateTemplates => Set<CertificateTemplate>();
 
     public DbSet<Certificate> Certificates => Set<Certificate>();

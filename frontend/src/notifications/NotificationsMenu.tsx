@@ -88,6 +88,12 @@ export function NotificationsMenu() {
       trainee: n.traineeName ?? '—',
       field: n.fieldName ?? '—',
       employee: n.employeeName ?? '—',
+      // R47: a calendar date (no time zone shift), in the reader's language.
+      date: n.plannedEndDate
+        ? new Date(`${n.plannedEndDate}T00:00:00Z`).toLocaleDateString(language, {
+            timeZone: 'UTC',
+          })
+        : '—',
     });
 
   const openNotification = async (n: AppNotification) => {

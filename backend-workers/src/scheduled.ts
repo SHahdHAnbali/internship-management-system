@@ -11,6 +11,7 @@ import {
   remindPendingRequests,
 } from './features/notifications/pendingRequestReminders';
 import { remindLateEvaluations } from './features/notifications/evaluationReminders';
+import { noticeTrainingEndings } from './features/notifications/trainingEndingNotices';
 import { executeDueTransfers } from './features/training/transfers';
 
 /**
@@ -31,6 +32,9 @@ import { executeDueTransfers } from './features/training/transfers';
  * E-mail (AD-65): the incoming mentor of each transfer **this run** executed gets one e-mail, best effort, after its
  * transaction committed (the same delivery as every event e-mail: no delivery record, no retry). A decision executed by
  * a concurrent run, or whose commit failed, is not this run's, so no run e-mails a transfer twice.
+ *
+ * Training ending soon (R47, AD-66): an independent in-app job on the same daily 09:00 Asia/Hebron check
+ * (trainingEndingNotices.ts); no e-mail.
  *
  * Certificate e-mails (Phase 2I, A/B/D): an independent job on **every** run of both existing triggers (no trigger of
  * its own: Workers Free allows only a few), off unless CERTIFICATE_EMAILS=enabled (see runCertificateEmails).
@@ -62,6 +66,7 @@ async function runScheduledJobs(
     return settle([
       runPendingReminders(controller, env, dependencies),
       runEvaluationReminders(controller, env, dependencies),
+      runTrainingEndingNotices(controller, env, dependencies),
       runCertificateEmails(controller, env, dependencies),
     ]);
   }
@@ -265,6 +270,40 @@ async function runEvaluationReminders(
       JSON.stringify({
         level: 'error',
         message: 'Evaluation reminders run failed',
+        cron: controller.cron,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      }),
+    );
+    throw error;
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * The daily "training ending soon" in-app notices (R47; AD-66), on the pending-reminder trigger's 09:00 Asia/Hebron run.
+ * In-app only: independent of the e-mail settings (EVENT_EMAILS) and of the other daily jobs.
+ */
+async function runTrainingEndingNotices(
+  controller: ScheduledController,
+  env: Bindings,
+  dependencies: ScheduledDependencies,
+): Promise<void> {
+  const now = dependencies.now();
+  if (!isPendingReminderRun(now)) return; // the other UTC hour of the day: not 09:xx Asia/Hebron
+  const settings = loadSettings(env);
+  const db = new Database(settings.databaseUrl);
+  try {
+    const summary = await noticeTrainingEndings(db, { now });
+    console.log(
+      JSON.stringify({ level: 'info', message: 'Training ending notices run', cron: controller.cron, ...summary }),
+    );
+  } catch (error) {
+    // The settings or the candidates could not be read: nothing was written, and the next daily check retries.
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        message: 'Training ending notices run failed',
         cron: controller.cron,
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       }),

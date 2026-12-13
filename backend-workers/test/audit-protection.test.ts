@@ -38,6 +38,7 @@ const BUSINESS_TABLES = [
   'trainee_sign_in_codes',
   'trainees',
   'training_applications',
+  'training_ending_notices',
   'transfer_decisions',
   'user_sessions',
 ];

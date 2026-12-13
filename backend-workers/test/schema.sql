@@ -2858,3 +2858,37 @@ VALUES ('20261212194138_CertificatePreviewImages', '10.0.13');
 
 COMMIT;
 
+START TRANSACTION;
+ALTER TABLE notifications DROP CONSTRAINT ck_notifications_type;
+
+CREATE TABLE training_ending_notices (
+    id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    assignment_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    recipient_role character varying(32) NOT NULL,
+    planned_end_date date NOT NULL,
+    notified_at timestamp with time zone NOT NULL,
+    CONSTRAINT pk_training_ending_notices PRIMARY KEY (id),
+    CONSTRAINT ck_training_ending_notices_recipient_role CHECK (recipient_role IN ('Admin', 'HR', 'Trainee', 'Employee')),
+    CONSTRAINT ck_training_ending_notices_staff_role CHECK (recipient_role IN ('Employee', 'HR')),
+    CONSTRAINT fk_training_ending_notices_assignments_assignment_id FOREIGN KEY (assignment_id) REFERENCES assignments (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_training_ending_notices_employees_recipient_id FOREIGN KEY (recipient_id) REFERENCES employees (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_training_ending_notices_training_applications_application_id FOREIGN KEY (application_id) REFERENCES training_applications (id) ON DELETE RESTRICT
+);
+
+ALTER TABLE notifications ADD CONSTRAINT ck_notifications_type CHECK (type IN ('ApplicationSubmitted', 'MentorRequestSubmitted', 'MentorRequestApproved', 'MentorRequestRejected', 'TraineeDirectlyAssigned', 'EvaluationRequested', 'TrainingEndingSoon'));
+
+CREATE INDEX ix_training_ending_notices_assignment_id ON training_ending_notices (assignment_id);
+
+CREATE INDEX ix_training_ending_notices_recipient_id ON training_ending_notices (recipient_id);
+
+CREATE UNIQUE INDEX ux_training_ending_notices_application_id_recipient_id_planned_end_date ON training_ending_notices (application_id, recipient_id, planned_end_date);
+
+SELECT ims_protect_table('training_ending_notices');
+
+INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+VALUES ('20261213170816_TrainingEndingNotices', '10.0.13');
+
+COMMIT;
+

@@ -371,6 +371,7 @@
         "assignment_transfers": "Training transfers",
         "transfer_decisions": "Transfer decisions",
         "pending_reminders": "Pending-request reminders",
+        "training_ending_notices": "Training ending notices",
         "certificate_lifecycle_events": "Certificate management"
       },
       "unknownUser": "Unknown user",
@@ -552,6 +553,10 @@
         "pending_reminders": {
           "created": "A pending-request reminder to HR was attempted",
           "updated": "The result of a pending-request reminder was recorded"
+        },
+        "training_ending_notices": {
+          "created": "A \"training ending soon\" notice was recorded",
+          "updated": "A \"training ending soon\" notice was changed"
         },
         "certificateLifecycle": {
           "revoked": "A certificate was revoked by its responsible HR",
@@ -1151,7 +1156,8 @@
       "MentorRequestApproved": "HR approved your request to train {{trainee}}",
       "MentorRequestRejected": "HR rejected your request to train {{trainee}}",
       "TraineeDirectlyAssigned": "HR assigned {{trainee}} to you directly",
-      "EvaluationRequested": "Final evaluation requested for {{trainee}} ({{field}})"
+      "EvaluationRequested": "Final evaluation requested for {{trainee}} ({{field}})",
+      "TrainingEndingSoon": "Training ending soon: {{trainee}}'s training in {{field}} is scheduled to end on {{date}}"
     }
   },
   "reports": {

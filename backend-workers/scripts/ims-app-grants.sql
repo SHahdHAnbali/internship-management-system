@@ -67,6 +67,11 @@ GRANT UPDATE (status, resolved_at, resolved_by_id, resolution_code, resolution_r
 -- once after the e-mails were attempted, is updatable; what was reminded and when never changes.
 GRANT UPDATE (outcome, accepted_count, failed_count, completed_at) ON pending_reminders TO ims_app;
 
+-- Training ending soon (R47; AD-66, owner decisions of the R47 Phase 2A approval; migration TrainingEndingNotices): the
+-- daily check reads and inserts the notices; insert-only for the Worker (no UPDATE, never DELETE or TRUNCATE): what was
+-- notified, to whom and for which planned end date never changes.
+GRANT SELECT, INSERT ON training_ending_notices TO ims_app;
+
 -- Final evaluation (R27, stage S2.1; owner decision 2026-11-22): read access. Never DELETE or TRUNCATE.
 GRANT SELECT ON evaluations, evaluation_scores, evaluation_corrections TO ims_app;
 -- Stage S2.2, the shared draft (owner decisions 2026-11-22, AD-70): column-level only. A draft is created with its
