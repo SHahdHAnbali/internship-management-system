@@ -41,17 +41,24 @@ export interface ReportLink {
 export function ReportList({ title, reports }: { title?: string; reports: ReportLink[] }) {
   const titleId = useId();
   const list = (
-    <ul className={`divide-y divide-divider border-t border-border ${title ? '' : 'border-b'}`}>
+    <ul
+      className={`divide-y divide-divider border-t border-border ${
+        title
+          ? // The short brand line under the group's name.
+            'relative before:absolute before:start-3 before:-top-px before:h-0.5 before:w-8 before:rounded-full before:bg-brand'
+          : 'border-b'
+      }`}
+    >
       {reports.map((report) => (
         <li key={report.to}>
           <Link
             to={report.to}
-            className="group flex min-h-[52px] items-center gap-3 px-3 py-2 font-medium text-heading transition-[background-color] duration-150 hover:bg-surface-subtle hover:text-heading focus-visible:-outline-offset-2 active:bg-divider"
+            className="group flex min-h-[52px] items-center gap-3 px-3 py-2 font-medium text-heading transition-[background-color] duration-150 hover:bg-primary-soft hover:text-heading focus-visible:-outline-offset-2 active:bg-primary-soft motion-reduce:transition-none"
           >
-            <Icon className="size-[18px]">{ICONS[report.icon]}</Icon>
+            <Icon className="size-[18px] text-primary">{ICONS[report.icon]}</Icon>
             <span className="min-w-0 flex-1">{report.label}</span>
-            {/* Points forward: mirrored in Arabic. */}
-            <Icon className="size-4 rtl:-scale-x-100">
+            {/* Points forward and moves that way on hover: both mirrored in Arabic. */}
+            <Icon className="size-4 text-muted transition-[color,translate] duration-150 group-hover:text-primary motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none rtl:-scale-x-100 motion-safe:rtl:group-hover:-translate-x-0.5">
               <path d="m9 5 7 7-7 7" />
             </Icon>
           </Link>
@@ -62,7 +69,10 @@ export function ReportList({ title, reports }: { title?: string; reports: Report
   if (!title) return <div className="-mx-3 max-w-3xl">{list}</div>;
   return (
     <section aria-labelledby={titleId} className="-mx-3 max-w-3xl">
-      <h2 id={titleId} className="mb-2.5 px-3 text-small font-semibold tracking-normal text-muted">
+      <h2
+        id={titleId}
+        className="mb-3 px-3 text-(length:--ims-font-size-body) font-semibold tracking-normal text-heading"
+      >
         {title}
       </h2>
       {list}
@@ -80,7 +90,7 @@ function Icon({ className, children }: { className: string; children: ReactNode 
       strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`flex-none text-muted transition-colors duration-150 group-hover:text-heading ${className}`}
+      className={`flex-none ${className}`}
     >
       {children}
     </svg>
