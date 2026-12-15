@@ -55,7 +55,6 @@ export function AdminLayout() {
             >
               <span className="size-2.5 flex-none rounded-full bg-brand" aria-hidden="true" />
               <span className="min-w-0 truncate text-[1.0625rem]">{t('app.title')}</span>
-              <span className="ims-badge flex-none">{t('admin.title')}</span>
             </NavLink>
             <UserIdentity />
           </div>

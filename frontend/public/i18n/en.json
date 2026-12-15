@@ -9,7 +9,6 @@
     "Employee": "Employee"
   },
   "admin": {
-    "title": "Admin",
     "nav": {
       "fields": "Fields",
       "criteria": "Evaluation criteria",

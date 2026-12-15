@@ -63,6 +63,8 @@ describe('UserIdentity', () => {
       expect(name.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(name.parentElement).toBe(text.parentElement);
       expect(name.parentElement).toHaveClass('flex-col');
+      expect(text).toHaveClass('text-primary'); // emphasis by colour only
+      expect(text.className).not.toMatch(/\b(bg-|rounded|border|ims-badge)/);
     },
   );
 
@@ -127,6 +129,9 @@ describe('every area header shows who is signed in', () => {
     expect(identity).toHaveTextContent('Admin User');
     expect(identity).toHaveTextContent('roles.Admin');
     expect(identity).not.toHaveClass('hidden');
+    // The role shows once, under the name: no badge beside the system title.
+    expect(header.querySelector('.ims-badge')).toBeNull();
+    expect(within(header).getByRole('link', { name: 'app.title' })).toBeInTheDocument();
   });
 });
 

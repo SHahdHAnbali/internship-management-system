@@ -57,7 +57,7 @@ export function UserIdentity() {
         {user.role && (
           <>
             <span className="sr-only">, </span>
-            <span className="flex-none text-xs leading-[1.35] whitespace-nowrap text-muted">
+            <span className="flex-none text-xs leading-[1.35] whitespace-nowrap text-primary">
               {t(`roles.${user.role}`)}
             </span>
           </>
