@@ -63,7 +63,8 @@ describe('UserIdentity', () => {
       expect(name.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(name.parentElement).toBe(text.parentElement);
       expect(name.parentElement).toHaveClass('flex-col');
-      expect(text).toHaveClass('text-primary'); // emphasis by colour only
+      expect(text).toHaveClass('text-primary', 'text-xs'); // plain text, never a badge
+      for (const line of [name, text]) expect(line).toHaveClass('font-semibold'); // the same weight
       expect(text.className).not.toMatch(/\b(bg-|rounded|border|ims-badge)/);
     },
   );
