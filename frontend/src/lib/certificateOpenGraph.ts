@@ -22,6 +22,11 @@ export const PREVIEW_IMAGE_URL = 'https://progineer-ims.pages.dev/brand/certific
 /** The certificate's own preview image, through the same origin (the Pages Function forwards /api to ims-api). */
 export const CERTIFICATE_IMAGE_URL =
   'https://progineer-ims.pages.dev/api/public/certificate-verification/image?code=';
+/**
+ * A fixed version marker on that URL, ignored by the API: LinkedIn appears to remember an image by its URL, a failed fetch
+ * included, so raising it makes crawlers ask again. Never per request or per certificate.
+ */
+const CERTIFICATE_IMAGE_VERSION = '2';
 export const PREVIEW_IMAGE_SIZE = { width: 1200, height: 627 } as const;
 /** How long the verification check may take before the page is served without a preview. */
 export const API_TIMEOUT_MS = 3000;
@@ -33,13 +38,14 @@ const TEXTS = {
   en: {
     title: 'Verified Training Certificate — ProGineer Technologies',
     description:
-      'Verify the authenticity of this internship certificate issued by ProGineer Technologies.',
+      'This is a verified training certificate issued by ProGineer Technologies. Open the link to confirm its authenticity and current status on the official verification page.',
     imageAlt: 'ProGineer Technologies training certificate',
     locale: 'en_US',
   },
   ar: {
     title: 'شهادة تدريب موثّقة — ProGineer Technologies',
-    description: 'تحقق من صحة شهادة التدريب الصادرة عن ProGineer Technologies.',
+    description:
+      'هذه شهادة تدريب موثّقة صادرة عن ProGineer Technologies. افتح الرابط للتحقق من صحة الشهادة وحالتها الحالية عبر صفحة التحقق الرسمية.',
     imageAlt: 'شهادة تدريب من ProGineer Technologies',
     locale: 'ar_AR',
   },
@@ -76,18 +82,17 @@ const escapeAttribute = (value: string) =>
 /** The `<meta>` tags of a preview, every value escaped. */
 export function openGraphTags(preview: CertificatePreview): string {
   const text = TEXTS[preview.language];
+  const image = preview.certificateImage
+    ? `${CERTIFICATE_IMAGE_URL}${preview.url.slice(CERTIFICATE_URL_BASE.length)}&v=${CERTIFICATE_IMAGE_VERSION}`
+    : PREVIEW_IMAGE_URL;
   const tags: [string, string, string][] = [
     ['property', 'og:type', 'website'],
     ['property', 'og:url', preview.url],
     ['property', 'og:title', text.title],
     ['property', 'og:description', text.description],
-    [
-      'property',
-      'og:image',
-      preview.certificateImage
-        ? `${CERTIFICATE_IMAGE_URL}${preview.url.slice(CERTIFICATE_URL_BASE.length)}`
-        : PREVIEW_IMAGE_URL,
-    ],
+    ['property', 'og:image', image],
+    ['property', 'og:image:secure_url', image],
+    ['property', 'og:image:type', 'image/png'],
     ['property', 'og:image:width', String(PREVIEW_IMAGE_SIZE.width)],
     ['property', 'og:image:height', String(PREVIEW_IMAGE_SIZE.height)],
     ['property', 'og:image:alt', text.imageAlt],

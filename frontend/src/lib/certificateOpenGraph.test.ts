@@ -91,8 +91,10 @@ describe('certificate link preview: Public and Valid (OG-1 to OG-3)', () => {
       'og:url': URL_,
       'og:title': 'Verified Training Certificate — ProGineer Technologies',
       'og:description':
-        'Verify the authenticity of this internship certificate issued by ProGineer Technologies.',
+        'This is a verified training certificate issued by ProGineer Technologies. Open the link to confirm its authenticity and current status on the official verification page.',
       'og:image': 'https://progineer-ims.pages.dev/brand/certificate-og.png',
+      'og:image:secure_url': 'https://progineer-ims.pages.dev/brand/certificate-og.png',
+      'og:image:type': 'image/png',
       'og:image:width': '1200',
       'og:image:height': '627',
       'og:image:alt': 'ProGineer Technologies training certificate',
@@ -113,11 +115,20 @@ describe('certificate link preview: Public and Valid (OG-1 to OG-3)', () => {
     const { html } = await render(CODE, () => json(valid('ar')));
     expect(ogTags(html)).toMatchObject({
       'og:title': 'شهادة تدريب موثّقة — ProGineer Technologies',
-      'og:description': 'تحقق من صحة شهادة التدريب الصادرة عن ProGineer Technologies.',
+      'og:description':
+        'هذه شهادة تدريب موثّقة صادرة عن ProGineer Technologies. افتح الرابط للتحقق من صحة الشهادة وحالتها الحالية عبر صفحة التحقق الرسمية.',
       'og:locale': 'ar_AR',
       'og:url': URL_,
     });
   });
+
+  it.each(['en', 'ar'])(
+    '%s: the description has at least 100 characters (LinkedIn)',
+    async (lang) => {
+      const { html } = await render(CODE, () => json(valid(lang)));
+      expect(ogTags(html)['og:description'].length).toBeGreaterThanOrEqual(100);
+    },
+  );
 
   it('an unexpected language falls back to English', () => {
     expect(previewFor(CODE, valid('fr'))).toEqual({
@@ -146,7 +157,7 @@ describe('certificate link preview: Public and Valid (OG-1 to OG-3)', () => {
 });
 
 describe("certificate link preview: the certificate's own image (owner decision 2026-12-12)", () => {
-  const CERT_IMAGE = `https://progineer-ims.pages.dev/api/public/certificate-verification/image?code=${CODE}`;
+  const CERT_IMAGE = `https://progineer-ims.pages.dev/api/public/certificate-verification/image?code=${CODE}&amp;v=2`; // as escaped in the HTML
   const GENERIC = 'https://progineer-ims.pages.dev/brand/certificate-og.png';
 
   it.each(['en', 'ar'])(
@@ -155,6 +166,8 @@ describe("certificate link preview: the certificate's own image (owner decision 
       const { html } = await render(CODE, () => json({ ...valid(lang), preview: true }));
       const tags = ogTags(html);
       expect(tags['og:image']).toBe(CERT_IMAGE);
+      expect(tags['og:image:secure_url']).toBe(CERT_IMAGE);
+      expect(tags['og:image:type']).toBe('image/png');
       expect(tags['og:image:width']).toBe('1200');
       expect(tags['og:image:height']).toBe('627');
       expect(tags['og:url']).toBe(URL_); // canonical URL unchanged
@@ -176,7 +189,7 @@ describe("certificate link preview: the certificate's own image (owner decision 
     expect(html).not.toContain('/certificate-verification/image');
   });
 
-  it('the image URL carries only the validated code', () => {
+  it('the image URL carries only the validated code and the fixed version marker', () => {
     const tags = openGraphTags({ url: URL_, language: 'en', certificateImage: true });
     expect(tags).toContain(`content="${CERT_IMAGE}"`);
   });
