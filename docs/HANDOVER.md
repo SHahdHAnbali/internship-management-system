@@ -151,11 +151,11 @@ analytics) and note it as the new rollback point.
 
 | Item | Status |
 |---|---|
-| Actual certificate image as the LinkedIn preview | All parts deployed. A served certificate image and LinkedIn's rendering of it are **not verified yet**: no certificate has an image so far, so certificates show the generic preview. |
-| One-time preview for the certificate issued before images existed | Code deployed in the issuer (`f4b34bfe`) but **disabled**. It runs only when the temporary secret `PREVIEW_BACKFILL` is set (`prepare:…`, then after review `confirm:…`), each step separately authorized; remove the secret after each step. Design: [certificate-lifecycle.md](certificate-lifecycle.md). |
-| LinkedIn positive-path UAT | Separate from the item above: after an image exists, check that `/image` serves it for a Public, Valid certificate, that it disappears when Private or revoked, and the LinkedIn Post Inspector result. |
-| Removing the temporary preview code | Removing the secret only disables it; the code, the pdf.js dependency and its build rule stay until a separate code change and issuer release remove them. |
-| First scheduled run of issuer `f4b34bfe` | Pending verification (first run 2026-12-13 21:05 UTC). |
+| Actual certificate image as the LinkedIn preview | **Verified in production** (2026-12-15): the public, valid certificate serves its own image, and LinkedIn displays it. |
+| One-time preview for the certificate issued before images existed | **Completed** (December 2026): the image was prepared, reviewed and recorded, and the temporary secret `PREVIEW_BACKFILL` was removed. New certificates get their image during issuance. |
+| LinkedIn positive-path UAT | **Accepted by the owner** (2026-12-15): the LinkedIn Post Inspector shows the correct certificate image without warnings. That the image disappears when a certificate is Private or revoked is covered by automated tests; it was not exercised on the real certificate. |
+| Removing the temporary preview code | Removed from the repository (code, its tests, the pdf.js dependency and its build rule). The deployed issuer `f19954f4` still contains it, disabled, until the next issuer release. |
+| Scheduled runs of the issuer | Verified on the current issuer `f19954f4` (run of 2026-12-15 21:05 UTC: success, no errors). |
 | Daily automated backups | Deferred; owner decision needed (section F). |
 | Operator tools outside the repository | Transfer before handover (section F). |
 | Workers Logs access | Needs a token with log permission (section H). |

@@ -146,7 +146,7 @@ flowchart LR
 | Layer | Technologies |
 |---|---|
 | Web | React 19, TypeScript, Vite, Tailwind CSS, React Router; Arabic RTL and English |
-| API and issuer | TypeScript on Cloudflare Workers, Hono, `pg` (PostgreSQL), Nodemailer (SMTP), pdf.js (issuer only) |
+| API and issuer | TypeScript on Cloudflare Workers, Hono, `pg` (PostgreSQL), Nodemailer (SMTP) |
 | Data | Neon PostgreSQL with database-enforced audit and no-delete rules; Cloudflare R2 for private files |
 | Certificates | Server-side rendering with Cloudflare Browser Run, QR codes, the HR signature, public verification |
 | Schema | .NET 10, EF Core migrations (Npgsql) |
