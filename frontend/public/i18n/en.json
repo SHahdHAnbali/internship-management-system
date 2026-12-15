@@ -1167,6 +1167,10 @@
   },
   "reports": {
     "back": "Back to reports",
+    "groups": {
+      "training": "Training",
+      "people": "Trainees and mentors"
+    },
     "monthly": {
       "title": "Monthly report",
       "description": "Everyone who was training during a month: with whom, in which field, and from when to when.",

@@ -1,5 +1,5 @@
-import { Link } from 'react-router';
 import { useI18n } from '../../i18n/context';
+import { ReportList } from '../../reports/ReportList';
 
 /**
  * HR: the reports (PDF §6 «السجلات والتقارير»): monthly, fields, mentor profile, hiring pipeline (R41) and trainee
@@ -10,38 +10,35 @@ export function ReportsPage() {
   return (
     <>
       <h1 className="ims-page-title mb-8">{t('hr.reports.title')}</h1>
-      <ul className="grid gap-4 sm:grid-cols-2">
-        <li className="ims-card">
-          <h2 className="mb-1 text-h3 font-semibold text-heading">
-            <Link to="/hr/reports/monthly">{t('reports.monthly.title')}</Link>
-          </h2>
-          <p className="text-muted">{t('reports.monthly.description')}</p>
-        </li>
-        <li className="ims-card">
-          <h2 className="mb-1 text-h3 font-semibold text-heading">
-            <Link to="/hr/reports/fields">{t('reports.fields.title')}</Link>
-          </h2>
-          <p className="text-muted">{t('reports.fields.description')}</p>
-        </li>
-        <li className="ims-card">
-          <h2 className="mb-1 text-h3 font-semibold text-heading">
-            <Link to="/hr/reports/mentor-profile">{t('reports.mentorProfile.title')}</Link>
-          </h2>
-          <p className="text-muted">{t('reports.mentorProfile.description')}</p>
-        </li>
-        <li className="ims-card">
-          <h2 className="mb-1 text-h3 font-semibold text-heading">
-            <Link to="/hr/reports/hiring-pipeline">{t('reports.hiringPipeline.title')}</Link>
-          </h2>
-          <p className="text-muted">{t('reports.hiringPipeline.description')}</p>
-        </li>
-        <li className="ims-card">
-          <h2 className="mb-1 text-h3 font-semibold text-heading">
-            <Link to="/hr/reports/trainee-history">{t('hr.reports.traineeHistory.title')}</Link>
-          </h2>
-          <p className="text-muted">{t('hr.reports.traineeHistory.description')}</p>
-        </li>
-      </ul>
+      <div className="flex flex-col gap-8">
+        <ReportList
+          title={t('reports.groups.training')}
+          reports={[
+            { to: '/hr/reports/monthly', label: t('reports.monthly.title'), icon: 'monthly' },
+            { to: '/hr/reports/fields', label: t('reports.fields.title'), icon: 'fields' },
+          ]}
+        />
+        <ReportList
+          title={t('reports.groups.people')}
+          reports={[
+            {
+              to: '/hr/reports/mentor-profile',
+              label: t('reports.mentorProfile.title'),
+              icon: 'mentorProfile',
+            },
+            {
+              to: '/hr/reports/hiring-pipeline',
+              label: t('reports.hiringPipeline.title'),
+              icon: 'hiringPipeline',
+            },
+            {
+              to: '/hr/reports/trainee-history',
+              label: t('hr.reports.traineeHistory.title'),
+              icon: 'traineeHistory',
+            },
+          ]}
+        />
+      </div>
     </>
   );
 }
