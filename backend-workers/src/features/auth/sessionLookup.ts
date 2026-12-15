@@ -1,7 +1,16 @@
 import type { SessionUser } from '../../context';
 import type { Queryable } from '../../db';
 import { isUserRole } from '../../domain/roles';
+import { isNullOrWhiteSpace, trimDotnet } from '../../domain/text';
 import { parseGuid } from '../../domain/uuid';
+
+/**
+ * A trainee's registered full name (given with the first application), for display: null while there is none. It is the
+ * only source of a trainee's name, whatever the sign-in method; a Google name is neither used nor stored.
+ */
+export function traineeName(fullName: string | null): string | null {
+  return isNullOrWhiteSpace(fullName) ? null : trimDotnet(fullName);
+}
 
 /**
  * Reads the current state of a signed-in account from PostgreSQL. Used on every request, so role changes made by an
@@ -12,11 +21,14 @@ export async function findSessionUser(db: Queryable, userId: string, isTrainee: 
   if (!id) return null;
 
   if (isTrainee) {
-    const { rows } = await db.query<{ id: string; email: string }>('SELECT id, email FROM trainees WHERE id = $1', [
-      id,
-    ]);
+    const { rows } = await db.query<{ id: string; email: string; full_name: string | null }>(
+      'SELECT id, email, full_name FROM trainees WHERE id = $1',
+      [id],
+    );
     const trainee = rows[0];
-    return trainee ? { id: trainee.id, role: 'Trainee', email: trainee.email, name: null } : null;
+    return trainee
+      ? { id: trainee.id, role: 'Trainee', email: trainee.email, name: traineeName(trainee.full_name) }
+      : null;
   }
 
   const { rows } = await db.query<{ id: string; role: string; email: string; full_name: string }>(

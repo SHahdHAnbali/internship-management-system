@@ -3,11 +3,12 @@ import { Link, useLocation } from 'react-router';
 import { useAuth } from '../auth/context';
 import { ROLE_HOME } from '../auth/models';
 import { useI18n } from '../i18n/context';
+import { Avatar } from './Avatar';
 
 /**
- * Who is signed in, under the logo of every area's header: the name (the e-mail when no name is known, also as its
- * tooltip) and the current role. Both stay visible on narrow screens: the name shrinks and is cut with an ellipsis, the
- * role never. It follows the session check, so a role changed by an Admin shows here as soon as the identity is checked
+ * Who is signed in, under the logo of every area's header, the same for every role: the avatar, the registered IMS name
+ * (the e-mail only while there is none) and below it the current role. All stay visible on narrow screens: the name
+ * shrinks and is cut with an ellipsis (its tooltip has it in full, with the e-mail), the role never. It follows the session check, so a role changed by an Admin shows here as soon as the identity is checked
  * again.
  *
  * For a role's user it is also a menu button (one shared implementation for the four areas): it opens a small menu with
@@ -42,19 +43,26 @@ export function UserIdentity() {
   const name = user.name ?? user.email;
   const content = (
     <>
+      <Avatar name={name} picture={user.picture} />
       <span className="sr-only">{t('auth.signedInAs')}</span>
-      <span
-        className="min-w-0 max-w-[9rem] truncate font-semibold text-heading sm:max-w-56"
-        title={user.email}
-      >
-        {name}
+      <span className="flex min-w-0 flex-col items-start leading-[1.35]">
+        <span
+          // The name's own direction: a Latin name in the Arabic page is cut at its end, not at its start.
+          dir="auto"
+          className="min-w-0 max-w-[9rem] truncate font-semibold text-heading sm:max-w-56"
+          title={user.name ? `${user.name} (${user.email})` : user.email}
+        >
+          {name}
+        </span>
+        {user.role && (
+          <>
+            <span className="sr-only">, </span>
+            <span className="flex-none text-xs leading-[1.35] whitespace-nowrap text-muted">
+              {t(`roles.${user.role}`)}
+            </span>
+          </>
+        )}
       </span>
-      {user.role && (
-        <>
-          <span className="sr-only">, </span>
-          <span className="ims-badge flex-none">{t(`roles.${user.role}`)}</span>
-        </>
-      )}
     </>
   );
 

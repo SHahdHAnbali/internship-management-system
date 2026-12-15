@@ -21,6 +21,8 @@ export interface Dependencies {
   /** TimeProvider. */
   now: () => Date;
   google: GoogleTokenVerifier;
+  /** Fetches a Google profile picture (features/auth/picture.ts): the API's only request for one. */
+  fetchPicture: (url: string, init: RequestInit) => Promise<Response>;
   /** IEmailSender, chosen from the configuration. */
   emailSender: (settings: Settings) => EmailSender;
   /** The per-client limiter of the trainee sign-in endpoints; returns true when the request may proceed. */
@@ -40,6 +42,8 @@ export interface Variables {
   deps: Dependencies;
   /** The signed-in user, re-read from PostgreSQL for this request; null when anonymous. */
   user: SessionUser | null;
+  /** The address of the signed-in user's Google picture, from the session ticket; null when there is none. */
+  picture: string | null;
   actor: AuditActor;
   /** The `user_sessions` row of the signed-in user's session; null when anonymous. */
   sessionId: string | null;

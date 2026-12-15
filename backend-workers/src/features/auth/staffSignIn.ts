@@ -7,6 +7,7 @@ import { isNullOrWhiteSpace, toLowerInvariant, trimDotnet } from '../../domain/t
 import { uuidV7 } from '../../domain/uuid';
 import type { GoogleTokenVerifier } from '../../auth/google';
 import type { Settings } from '../../config';
+import { traineeName } from './sessionLookup';
 
 export type GoogleSignInFailure = 'NotConfigured' | 'InvalidToken' | 'EmailNotVerified';
 
@@ -33,7 +34,7 @@ const INITIAL_ADMIN = { email: 'mohammad.abujoudeh@progineer.net', hostedDomain:
 export async function signInWithGoogle(
   idToken: string,
   context: { db: Database; settings: Settings; google: GoogleTokenVerifier; now: Date },
-): Promise<{ user: SessionUser } | { failure: GoogleSignInFailure }> {
+): Promise<{ user: SessionUser; picture: string | null } | { failure: GoogleSignInFailure }> {
   const { db, settings, google, now } = context;
   if (!settings.google.isConfigured) {
     return { failure: 'NotConfigured' };
@@ -48,6 +49,7 @@ export async function signInWithGoogle(
     return { failure: 'EmailNotVerified' };
   }
 
+  const { picture } = identity; // for display only, in the session; nothing of it is stored
   const email = normalizeEmail(identity.email);
   const hostedDomain = identity.hostedDomain === null ? null : toLowerInvariant(trimDotnet(identity.hostedDomain));
   const isStaff =
@@ -57,14 +59,14 @@ export async function signInWithGoogle(
     // Workspace `hd` claim, e.g. a personal Google account registered with such an address).
     if (!inStaffDomain(email, settings.google.hostedDomains)) {
       const trainee = await findTrainee(db, email);
-      if (trainee) return { user: trainee };
+      if (trainee) return { user: trainee, picture };
     }
     const name = isNullOrWhiteSpace(identity.name) ? null : trimDotnet(identity.name);
-    return { user: { id: `google:${identity.subject}`, role: null, email, name } };
+    return { user: { id: `google:${identity.subject}`, role: null, email, name }, picture };
   }
 
   const existing = await findStaff(db, email);
-  if (existing) return { user: existing };
+  if (existing) return { user: existing, picture };
 
   // New staff: Employee, except the one-time initial Admin, whose grant is recorded as made by the system (this rule).
   // Any other new account is recorded as created by its owner, whose Google identity has just been verified.
@@ -87,10 +89,10 @@ export async function signInWithGoogle(
     // A simultaneous first sign-in created the account first: use it, with its saved role.
     const account = await findStaff(db, email);
     if (!account) throw new Error('The staff account could not be created or read.');
-    return { user: account };
+    return { user: account, picture };
   }
 
-  return { user: { id: employee.id, role, email: employee.email, name: employee.fullName } };
+  return { user: { id: employee.id, role, email: employee.email, name: employee.fullName }, picture };
 }
 
 async function findStaff(db: Database, email: string): Promise<SessionUser | null> {
@@ -110,9 +112,10 @@ function inStaffDomain(email: string, staffDomains: readonly string[]): boolean 
 
 /** The existing trainee with this (normalised) e-mail, as the same session user the e-mailed code produces. */
 async function findTrainee(db: Database, email: string): Promise<SessionUser | null> {
-  const { rows } = await db.query<{ id: string; email: string }>('SELECT id, email FROM trainees WHERE email = $1', [
-    email,
-  ]);
+  const { rows } = await db.query<{ id: string; email: string; full_name: string | null }>(
+    'SELECT id, email, full_name FROM trainees WHERE email = $1',
+    [email],
+  );
   const row = rows[0];
-  return row ? { id: row.id, role: 'Trainee', email: row.email, name: null } : null;
+  return row ? { id: row.id, role: 'Trainee', email: row.email, name: traineeName(row.full_name) } : null;
 }

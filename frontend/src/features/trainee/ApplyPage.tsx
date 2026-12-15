@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { useAuth } from '../../auth/context';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApplicationForm } from './ApplicationForm';
@@ -10,6 +11,7 @@ import { traineeApi } from './traineeApi';
 export function ApplyPage() {
   const { t } = useI18n();
   const toast = useToast();
+  const { refresh } = useAuth();
   const navigate = useNavigate();
   const [fields, setFields] = useState<FieldOption[] | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -42,6 +44,7 @@ export function ApplyPage() {
             profile={profile}
             onSubmit={async (form) => {
               await traineeApi.submit(form);
+              void refresh(); // the header shows the name registered with the first application
               toast('trainee.apply.sent');
               navigate('/trainee');
             }}

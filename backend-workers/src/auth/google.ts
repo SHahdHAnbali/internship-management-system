@@ -12,6 +12,25 @@ export interface GoogleIdentity {
   name: string | null;
   /** The Google Workspace domain of the account (`hd` claim), if any. */
   hostedDomain: string | null;
+  /** The address of the profile picture (`picture` claim, optional), only when it is on Google's picture host. */
+  picture: string | null;
+}
+
+const PICTURE_HOST = 'lh3.googleusercontent.com';
+const PICTURE_URL_MAX_LENGTH = 512;
+
+/** `value` when it is an https address on Google's picture host (the only host the API fetches a picture from). */
+export function googlePictureUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  const allowed =
+    url.protocol === 'https:' &&
+    url.hostname === PICTURE_HOST &&
+    url.port === '' &&
+    url.username === '' &&
+    url.password === '' &&
+    url.href.length <= PICTURE_URL_MAX_LENGTH;
+  return allowed ? url.href : null;
 }
 
 export interface GoogleTokenVerifier {
@@ -73,6 +92,7 @@ export function createGoogleVerifier(keySource: KeySource, log: (reason: string)
         emailVerified: payload.email_verified === true || payload.email_verified === 'true',
         name: typeof payload.name === 'string' ? payload.name : null,
         hostedDomain: typeof payload.hd === 'string' ? payload.hd : null,
+        picture: googlePictureUrl(payload.picture),
       };
     },
   };

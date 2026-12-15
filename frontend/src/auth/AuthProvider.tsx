@@ -12,7 +12,13 @@ export const FORBIDDEN_RECHECK_MS = 10_000;
 export const VISIBLE_RECHECK_MS = 30_000;
 
 const sameUser = (a: SessionUser | null | undefined, b: SessionUser | null) =>
-  !!a && !!b && a.id === b.id && a.role === b.role && a.email === b.email && a.name === b.name;
+  !!a &&
+  !!b &&
+  a.id === b.id &&
+  a.role === b.role &&
+  a.email === b.email &&
+  a.name === b.name &&
+  a.picture === b.picture;
 
 /**
  * Mirrors who is signed in (from `GET /api/auth/me`). Nothing secret is stored in the browser: the session is an

@@ -39,7 +39,8 @@ describe('B1: an existing trainee signs in with Google', () => {
     });
     expect(response.status).toBe(200);
     const user = await body(response);
-    expect(user).toEqual({ id: byCode.user.id, role: 'Trainee', email, name: null });
+    // The name registered with the application, never Google's (owner decision 2026-12-15).
+    expect(user).toEqual({ id: byCode.user.id, role: 'Trainee', email, name: 'Report Trainee' });
     expect(JSON.stringify(user)).not.toMatch(/eyJ/); // no token in the response
     expect(await body(await client.get('/api/auth/me'))).toEqual(user);
 

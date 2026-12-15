@@ -3,6 +3,7 @@ import type { SessionUser } from '../../context';
 import type { AuditActor, Database, Queryable } from '../../db';
 import { isUserRole } from '../../domain/roles';
 import { parseGuid, uuidV7 } from '../../domain/uuid';
+import { traineeName } from './sessionLookup';
 
 /**
  * Server-side sessions (`user_sessions`, AD-44): one row per sign-in, owned by exactly one staff member, trainee or
@@ -86,15 +87,15 @@ export async function findSignedIn(
   if (!userId) return null;
 
   if (ticket.role === 'Trainee') {
-    const { rows } = await db.query<{ id: string; email: string; expires_at: Date }>(
-      `SELECT t.id, t.email, s.expires_at FROM user_sessions s JOIN trainees t ON t.id = s.trainee_id
+    const { rows } = await db.query<{ id: string; email: string; full_name: string | null; expires_at: Date }>(
+      `SELECT t.id, t.email, t.full_name, s.expires_at FROM user_sessions s JOIN trainees t ON t.id = s.trainee_id
         WHERE ${active} AND t.id = $3`,
       [sessionId, now, userId],
     );
     const row = rows[0];
     return row
       ? {
-          user: { id: row.id, role: 'Trainee', email: row.email, name: null },
+          user: { id: row.id, role: 'Trainee', email: row.email, name: traineeName(row.full_name) },
           session: { id: sessionId, expiresAt: new Date(row.expires_at) },
         }
       : null;

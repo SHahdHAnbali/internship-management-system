@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import { useAuth } from '../../auth/context';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { openFileLink } from '../../lib/fileLinks';
@@ -22,6 +23,7 @@ import { traineeApi } from './traineeApi';
 export function TraineeHome() {
   const { t, language } = useI18n();
   const toast = useToast();
+  const { refresh } = useAuth();
   const [applications, setApplications] = useState<MyApplication[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [certificates, setCertificates] = useState<MyCertificate[]>([]);
@@ -153,6 +155,7 @@ export function TraineeHome() {
                         profileEditable={!applications.some((x) => x.status === 'Accepted')}
                         onSubmit={async (data) => {
                           await traineeApi.update(a.id, data);
+                          void refresh(); // the header shows an edited name
                           toast('trainee.edit.saved');
                           setApplications(await traineeApi.applications());
                           await loadForm();

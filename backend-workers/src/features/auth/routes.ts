@@ -6,6 +6,7 @@ import { isNullOrWhiteSpace } from '../../domain/text';
 import { bindJson, type RequestSchema } from '../../http/body';
 import { endpointFailure, json, statusProblem } from '../../http/problems';
 import type { Route } from '../../http/routes';
+import { servePicture, sessionAnswer } from './picture';
 import { actorFor, revokeSession, startSession } from './sessions';
 import { signInWithGoogle, type GoogleSignInFailure } from './staffSignIn';
 import { requestCode, verifyCode, verifyToken, type TraineeSignInContext } from './traineeSignIn';
@@ -71,7 +72,7 @@ export const authRoutes: Route[] = [
         return endpointFailure(...GOOGLE_FAILURES[result.failure]);
       }
 
-      return signIn(c, result.user);
+      return signIn(c, result.user, result.picture);
     },
   },
   {
@@ -128,8 +129,15 @@ export const authRoutes: Route[] = [
     policy: 'authenticated',
     async handle(c) {
       const user = c.var.user;
-      return user ? json(user) : statusProblem(401, c.var.traceId, true);
+      return user ? json(await sessionAnswer(user, c.var.picture)) : statusProblem(401, c.var.traceId, true);
     },
+  },
+  {
+    // The signed-in user's own Google picture, when their session has one.
+    method: 'GET',
+    path: '/api/auth/me/picture',
+    policy: 'authenticated',
+    handle: servePicture,
   },
   {
     method: 'POST',
@@ -158,9 +166,9 @@ function traineeContext(c: Context<AppEnv>): TraineeSignInContext {
 /**
  * Starts a server-side session for `user`, issues its cookie and returns the user (200). Reached only after a successful
  * sign-in. If this browser already holds a valid session, the new one replaces it: it is revoked (`Replaced`) in the
- * same transaction, as the browser keeps only the new cookie.
+ * same transaction, as the browser keeps only the new cookie. `picture`: the Google picture's address, if any.
  */
-async function signIn(c: Context<AppEnv>, user: SessionUser): Promise<Response> {
+async function signIn(c: Context<AppEnv>, user: SessionUser, picture: string | null = null): Promise<Response> {
   const { settings, deps } = c.var;
   const now = deps.now();
   // Recorded as the user who has just been verified (not the request's actor, which is whoever was signed in before:
@@ -173,12 +181,12 @@ async function signIn(c: Context<AppEnv>, user: SessionUser): Promise<Response> 
     settings.sessionAbsoluteLifetimeMinutes,
     c.var.sessionId,
   );
-  const ticket = newTicket(user, session, now, settings.sessionIdleTimeoutMinutes);
+  const ticket = newTicket(user, session, now, settings.sessionIdleTimeoutMinutes, picture);
   c.set(
     'sessionCookie',
     sessionCookie(await protectTicket(ticket, settings.sessionSecrets[0]!), ticket, now, isSecure(c)),
   );
-  return json(user);
+  return json(await sessionAnswer(user, picture));
 }
 
 /** `Secure` always, except over plain HTTP in development (CookieSecurePolicy.SameAsRequest). */

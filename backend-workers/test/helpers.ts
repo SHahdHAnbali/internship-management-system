@@ -131,6 +131,7 @@ export function createTestApi(
       () => undefined,
     ),
     emailSender: () => emails,
+    fetchPicture: async () => new Response(null, { status: 404 }), // never Google from a test
     rateLimit: productionDependencies.rateLimit, // the real Workers Rate Limiting binding (Miniflare)
     ...overrides,
   });

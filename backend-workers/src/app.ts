@@ -85,6 +85,7 @@ export const productionDependencies: Dependencies = {
   google: createGoogleVerifier(googleKeySource, (reason) =>
     console.warn(JSON.stringify({ level: 'warn', message: 'Rejected Google ID token', reason })),
   ),
+  fetchPicture: (url, init) => fetch(url, init),
   emailSender: emailSenderFor,
   async rateLimit(env: Bindings, key: string) {
     if (!env.TRAINEE_RATE_LIMITER) {
@@ -264,6 +265,7 @@ async function cors(c: Context<AppEnv>, next: Next) {
  */
 async function authenticate(c: Context<AppEnv>, next: Next) {
   c.set('user', null);
+  c.set('picture', null);
   c.set('actor', { type: 'Anonymous', id: null });
   c.set('sessionId', null);
   c.set('sessionCookie', null);
@@ -299,6 +301,7 @@ async function authenticate(c: Context<AppEnv>, next: Next) {
     } else if (ticket && signedIn) {
       const { user, session } = signedIn;
       c.set('user', user);
+      c.set('picture', ticket.pic ?? null);
       c.set('actor', actorFor(user));
       c.set('sessionId', session.id);
 
@@ -307,7 +310,7 @@ async function authenticate(c: Context<AppEnv>, next: Next) {
         user.role !== ticket.role ||
         needsRenewal(ticket, now, settings.sessionIdleTimeoutMinutes)
       ) {
-        const renewed = newTicket(user, session, now, settings.sessionIdleTimeoutMinutes);
+        const renewed = newTicket(user, session, now, settings.sessionIdleTimeoutMinutes, c.var.picture);
         const protectedTicket = await protectTicket(renewed, settings.sessionSecrets[0]!);
         c.set('sessionCookie', sessionCookie(protectedTicket, renewed, now, isSecure(c)));
       }

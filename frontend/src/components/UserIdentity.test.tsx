@@ -26,7 +26,7 @@ describe('UserIdentity', () => {
     expect(identity).toHaveTextContent('auth.signedInAs');
     expect(within(identity).getByText('Sara Haddad')).toHaveAttribute(
       'title',
-      'sara@company.example',
+      'Sara Haddad (sara@company.example)',
     );
     expect(within(identity).getByText('roles.HR')).toBeInTheDocument();
   });
@@ -42,7 +42,35 @@ describe('UserIdentity', () => {
     });
     const identity = screen.getByTestId('user-identity');
     expect(within(identity).getByText('sara@company.example')).toBeInTheDocument();
-    expect(identity.querySelector('.ims-badge')).toBeNull();
+    expect(within(identity).getByText('sara@company.example')).toHaveAttribute(
+      'title',
+      'sara@company.example',
+    );
+    expect(identity).not.toHaveTextContent('roles.');
+  });
+
+  it.each(['Admin', 'HR', 'Employee', 'Trainee'] as const)(
+    '%s: the same block: avatar, name, then role',
+    (role) => {
+      renderPage(<UserIdentity />, {
+        auth: fakeAuth({ user: person({ role, picture: 'v1' }) }),
+      });
+      const identity = screen.getByTestId('user-identity');
+      expect(identity.querySelector('img')).toHaveAttribute('src', '/api/auth/me/picture?v=v1');
+      expect(within(identity).getByText('SH')).toBeInTheDocument();
+      const name = within(identity).getByText('Sara Haddad');
+      const text = within(identity).getByText(`roles.${role}`);
+      expect(name.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(name.parentElement).toBe(text.parentElement);
+      expect(name.parentElement).toHaveClass('flex-col');
+    },
+  );
+
+  it('the menu button is named by the text, not by the initials or the picture', () => {
+    renderPage(<UserIdentity />, { auth: fakeAuth({ user: person({ picture: 'v1' }) }) });
+    const button = screen.getByRole('button');
+    expect(button).toHaveAccessibleName(/auth\.signedInAs.*Sara Haddad.*roles\.HR/);
+    expect(button).not.toHaveAccessibleName(/\bSH\b/);
   });
 
   it('renders nothing when signed out', () => {

@@ -1,4 +1,5 @@
 import { isUserRole, type UserRole } from '../domain/roles';
+import { googlePictureUrl } from './google';
 
 /**
  * The HttpOnly session cookie (AD-12, AD-40, policy AD-44):
@@ -11,7 +12,8 @@ import { isUserRole, type UserRole } from '../domain/roles';
  * - the session it names is a `user_sessions` row, checked on every request: sign-out revokes it server-side.
  * Staff and trainee accounts and their roles are re-read from PostgreSQL on every request (see app.ts), so the role
  * in the ticket is only used to know which table holds the account. An ordinary Google user (role null) has no account
- * record: their verified Google e-mail and name travel in the ticket, and they hold no permissions.
+ * record: their verified Google e-mail and name travel in the ticket, and they hold no permissions. After any Google
+ * sign-in the ticket also holds the address of the account's picture, for display only.
  */
 export const SESSION_COOKIE = 'ims.session';
 const VERSION = 'v1';
@@ -25,6 +27,8 @@ export interface SessionTicket {
   /** Only for an ordinary Google user: the verified e-mail and name from Google (there is no record to re-read). */
   email?: string;
   name?: string | null;
+  /** After a Google sign-in: the address of the account's picture. Absent otherwise, and in earlier tickets. */
+  pic?: string;
   /** Issued and expires (idle), Unix milliseconds. */
   iat: number;
   exp: number;
@@ -51,6 +55,7 @@ export function newTicket(
   session: SessionRecord,
   now: Date,
   idleTimeoutMinutes: number,
+  picture: string | null = null,
 ): SessionTicket {
   const iat = now.getTime();
   const aexp = session.expiresAt.getTime();
@@ -59,6 +64,7 @@ export function newTicket(
     sub: user.id,
     role: user.role,
     ...profile,
+    ...(picture === null ? {} : { pic: picture }),
     iat,
     exp: Math.min(iat + idleTimeoutMinutes * 60_000, aexp),
     sid: session.id,
@@ -126,19 +132,22 @@ function parseTicket(text: string): SessionTicket | null {
   try {
     const value: unknown = JSON.parse(text);
     if (typeof value !== 'object' || value === null) return null;
-    const { sub, role, email, name, iat, exp, sid, aexp } = value as Record<string, unknown>;
+    const { sub, role, email, name, pic, iat, exp, sid, aexp } = value as Record<string, unknown>;
     if (typeof sub !== 'string' || typeof iat !== 'number' || typeof exp !== 'number') return null;
     // A session reference has both parts, or neither (a ticket from before AD-44).
     if ((sid === undefined) !== (aexp === undefined)) return null;
     if (sid !== undefined && (typeof sid !== 'string' || typeof aexp !== 'number' || exp > aexp)) return null;
     const session = sid === undefined ? {} : { sid: sid as string, aexp: aexp as number };
-    if (typeof role === 'string' && isUserRole(role)) return { sub, role, iat, exp, ...session };
+    // Only for display: an unusable address is dropped and never ends the session.
+    const url = googlePictureUrl(pic);
+    const picture = url === null ? {} : { pic: url };
+    if (typeof role === 'string' && isUserRole(role)) return { sub, role, ...picture, iat, exp, ...session };
     // An ordinary Google user: no role, identity carried in the (encrypted, authenticated) ticket.
     return role === null &&
       sub.startsWith('google:') &&
       typeof email === 'string' &&
       (typeof name === 'string' || name === null)
-      ? { sub, role: null, email, name, iat, exp, ...session }
+      ? { sub, role: null, email, name, ...picture, iat, exp, ...session }
       : null;
   } catch {
     return null;

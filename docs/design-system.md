@@ -69,6 +69,7 @@ Tailwind's default colour scales are removed (`--color-*: initial`), so only the
 | Part | How |
 |---|---|
 | App header | `header.sticky.top-0.border-b.border-divider.bg-surface` › inner `mx-auto flex min-h-header max-w-content flex-wrap items-center gap-x-6 px-gutter nav:flex-nowrap`. Brand at the start, `nav` of `.ims-tab` links (scrolls horizontally on phones), `<LanguageSwitch />` and account actions at the end |
+| Account identity | `<UserIdentity />`, the same in every area: `<Avatar>` (36px circle: the Google picture over the initials, `primary` on `primary-soft`), the name (`text-small` semibold, cut with an ellipsis) and the role below it (`text-xs text-muted`) |
 | Public header | Logo (`<Logo />`, `h-9 sm:h-12`) at the start, `<LanguageSwitch />` (+ *Sign in*) at the end |
 | Page | `main.mx-auto.max-w-content.px-gutter.py-6.sm:py-12`, then a title row `mb-8 flex flex-wrap items-end justify-between gap-4` |
 | Reports page | `<ReportList>` (`src/reports/ReportList.tsx`): one fully clickable 52px row per report (outline icon in `primary`, name, chevron), hairline separators, at most 768px wide; `primary-soft` on hover, with the chevron moving 2px forward (not with reduced motion). Group names only when a page has several groups, each with a short `brand` line under it (owner-approved accent, 2026-12-15). No cards or descriptions; each report's own page describes it |

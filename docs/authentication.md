@@ -21,6 +21,7 @@ Implements PDF §2 and §9: staff sign in with **Google** (company domain only),
 - **Older cookies**: cookies issued before AD-44 stay valid until their own 8-hour expiry and are moved to a new session on their next request, so the rollout signs nobody out.
 - **Testing expiry locally**: `npm run dev:short-sessions` in `backend-workers/` runs the Worker with 2 minutes idle and 5 minutes absolute (command-line overrides; `wrangler.jsonc` is untouched).
 - **Web app**: only 401/403 from `GET /api/auth/me` count as signed out. A network or server error shows public pages as usual and, on a protected page, a "can't reach the server" notice. The check is retried automatically (1, 2, 5, 10, then every 30 s, and when the device comes back online), and the user is never sent to sign-in for it.
+- **Name and picture** (AD-77): `me` returns the registered IMS name (trainees included; null until their first application) and, after a Google sign-in, `picture`: the version of the user's own Google picture. The ticket holds the picture's address; `GET /api/auth/me/picture?v=<version>` fetches it (one allowed Google host, no redirects, 3 s, 512 KB, JPEG/PNG/WebP by content), is never stored by the browser (`private, no-store`) and answers 404 for anything else, so the web app shows the initials. Sessions from before this, and e-mailed-code sessions, have no picture.
 
 The ASP.NET API keeps its 8-hour sliding browser-session cookie and re-reads the account on every request.
 

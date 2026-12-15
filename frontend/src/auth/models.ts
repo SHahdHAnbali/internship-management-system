@@ -9,7 +9,10 @@ export interface SessionUser {
   id: string;
   role: UserRole | null;
   email: string;
+  /** The registered IMS name (a Google user without a role: the Google name); null while there is none. */
   name: string | null;
+  /** The version of the user's own Google picture (see `Avatar`); absent when the session has none. */
+  picture?: string;
 }
 
 /** Public sign-in settings from `GET /api/auth/config` (null Google values = Google sign-in not configured). */

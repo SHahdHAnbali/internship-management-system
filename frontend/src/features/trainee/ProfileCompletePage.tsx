@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
+import { useAuth } from '../../auth/context';
 import { useToast } from '../../components/toastContext';
 import { useI18n } from '../../i18n/context';
 import { ApiError } from '../../lib/api';
@@ -24,6 +25,7 @@ function errorKey(error: unknown): string {
 export function ProfileCompletePage() {
   const { t } = useI18n();
   const toast = useToast();
+  const { refresh } = useAuth();
   const id = useId();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [failed, setFailed] = useState(false);
@@ -44,6 +46,7 @@ export function ProfileCompletePage() {
     setSending(true);
     try {
       await traineeApi.completeProfile(body);
+      void refresh(); // the header shows the completed name
       toast('trainee.complete.saved');
       await load();
     } catch (failure) {

@@ -8,6 +8,7 @@ import { uuidV7 } from '../../domain/uuid';
 import type { EmailMessage, EmailSender } from '../../email';
 import { renderBilingualHtml } from '../../emailTemplate';
 import { base64Url } from '../../auth/session';
+import { traineeName } from './sessionLookup';
 
 /**
  * Passwordless trainee registration and sign-in (PDF §2, §4, §9): a one-time link and code are e-mailed, valid for
@@ -128,10 +129,11 @@ export async function verifyToken(token: string, context: TraineeSignInContext):
 async function complete(signInCode: TraineeSignInCode, context: TraineeSignInContext): Promise<SessionUser> {
   const { db, now } = context;
   assertUsable(signInCode, now);
-  const { rows } = await db.query<{ id: string; email: string }>('SELECT id, email FROM trainees WHERE email = $1', [
-    signInCode.email,
-  ]);
-  const trainee = rows[0] ?? { id: uuidV7(now), email: normalizeEmail(signInCode.email) };
+  const { rows } = await db.query<{ id: string; email: string; full_name: string | null }>(
+    'SELECT id, email, full_name FROM trainees WHERE email = $1',
+    [signInCode.email],
+  );
+  const trainee = rows[0] ?? { id: uuidV7(now), email: normalizeEmail(signInCode.email), full_name: null };
 
   // The code or link has been verified: using it (and creating the account on a first sign-in) is recorded as the
   // trainee. Requests and wrong codes, before any verification, stay with the request's actor (Anonymous).
@@ -146,7 +148,7 @@ async function complete(signInCode: TraineeSignInCode, context: TraineeSignInCon
     }
   });
 
-  return { id: trainee.id, role: 'Trainee', email: trainee.email, name: null };
+  return { id: trainee.id, role: 'Trainee', email: trainee.email, name: traineeName(trainee.full_name) };
 }
 
 export function buildMessage(settings: Settings, to: string, token: string, code: string): EmailMessage {
