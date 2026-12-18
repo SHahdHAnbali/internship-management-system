@@ -63,11 +63,11 @@ start-up with an unclear error.
 
 ## D. Production services
 
-| Component | Configuration | Active release (2026-12-13) | Previous (rollback) |
+| Component | Configuration | Active release (2026-12-13; issuer 2026-12-17) | Previous (rollback) |
 |---|---|---|---|
 | Pages `progineer-ims` | Service binding `API` → `ims-api`; no variables | `225e950f` | `d16bc842` |
 | Worker `ims-api` | R2 `FILES`, rate limiter `TRAINEE_RATE_LIMITER`, Cron `5 3,21,22 * * *` and `0 6,7 * * *` | `2235171b` | `6d6f10fc` |
-| Worker `ims-certificate-issuer` | R2 `FILES`, Browser Run `BROWSER`, the same two Cron expressions | `f4b34bfe` | `4f9a1a8a` |
+| Worker `ims-certificate-issuer` | R2 `FILES`, Browser Run `BROWSER`, the same two Cron expressions | `db02ba94` (2026-12-17, source `8d3df3f`) | `f19954f4` |
 | Neon `ims_db` | Roles: owner `neondb_owner` (migrations), `ims_app` (both Workers), `ims_issuer` (issuer only) | 30 migrations | — |
 
 The version IDs above are a dated snapshot, not permanent values: before any deployment or rollback, confirm the active
@@ -154,12 +154,14 @@ analytics) and note it as the new rollback point.
 | Actual certificate image as the LinkedIn preview | **Verified in production** (2026-12-15): the public, valid certificate serves its own image, and LinkedIn displays it. |
 | One-time preview for the certificate issued before images existed | **Completed** (December 2026): the image was prepared, reviewed and recorded, and the temporary secret `PREVIEW_BACKFILL` was removed. New certificates get their image during issuance. |
 | LinkedIn positive-path UAT | **Accepted by the owner** (2026-12-15): the LinkedIn Post Inspector shows the correct certificate image without warnings. That the image disappears when a certificate is Private or revoked is covered by automated tests; it was not exercised on the real certificate. |
-| Removing the temporary preview code | Removed from the repository (code, its tests, the pdf.js dependency and its build rule). The deployed issuer `f19954f4` still contains it, disabled, until the next issuer release. |
-| Scheduled runs of the issuer | Verified on the current issuer `f19954f4` (run of 2026-12-15 21:05 UTC: success, no errors). |
+| Removing the temporary preview code | **Completed and deployed** (2026-12-17): commit `8d3df3f`, issuer `db02ba94`; rollback version `f19954f4`. Operationally complete: 5 of 5 scheduled runs succeeded (2026-12-17 21:05 to 2026-12-18 07:00 UTC). An issuance on the new version is not verified yet: no certificate was waiting. Details: [deployment.md](deployment.md). |
+| Scheduled runs of the issuer | Verified on `db02ba94`: 5 of 5 runs `success`, no errors (checked 2026-12-18). The next real certificate confirms issuance on it. |
+| HR weekly summary (R48) | First run 2026-12-17 07:00 UTC: one delivery, accepted by the SMTP server. Receipt in the HR inbox not confirmed yet. |
+| Training ending soon (R47) | Deployed; no notice yet. The only Active training becomes eligible on 2027-01-25. |
 | Daily automated backups | Deferred; owner decision needed (section F). |
 | Operator tools outside the repository | Transfer before handover (section F). |
 | Workers Logs access | Needs a token with log permission (section H). |
-| Documentation | [deployment.md](deployment.md) does not yet record issuer release `f4b34bfe`. |
+| Documentation | [deployment.md](deployment.md) does not yet record the releases of 2026-12-13 to 2026-12-15 (issuer `f4b34bfe` to `f19954f4`, `ims-api` `1baa76fe`, Pages up to `a35f82e5`). |
 | Other requirements | See [requirements-progress.md](requirements-progress.md) and [deferred-features.md](deferred-features.md). |
 
 ## J. First-day checklist

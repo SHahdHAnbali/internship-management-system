@@ -199,7 +199,48 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-12-12, actual certificate image as the LinkedIn preview)
+### Current deployment (2026-12-17, certificate issuer cleanup)
+
+Owner approval 2026-12-17, after the first weekly HR summary (R48) was verified. **Issuer only:** `ims-api`, Pages, the
+database, secrets and schedules were not changed. The releases of 2026-12-13 to 2026-12-15 (issuer `f4b34bfe`, then
+secret changes up to `f19954f4`; `ims-api` `1baa76fe`; Pages up to `a35f82e5`) are not recorded in this file yet.
+
+- **Active in production** (read-only check, 2026-12-18):
+  - Worker `ims-certificate-issuer` `db02ba94-d1a3-4d8e-a882-475b20f52b2a` (source `8d3df3f`), at 100% since
+    2026-12-17 07:58 UTC (09:58 Asia/Hebron);
+  - Worker `ims-api` `1baa76fe-83fa-4067-881a-78ec338b6a45`, unchanged;
+  - Pages `progineer-ims` `a35f82e5-0c09-4b59-bed5-701716ac067c` (source `6c9549d`), unchanged;
+  - Neon `ims_db` with 32 migrations, unchanged.
+- **What changed:** commit `8d3df3f` removed the completed one-time historical preview backfill (its code, 8 tests, the
+  `pdfjs-dist` dependency and its build rule). Issuer bundle 5,239.10 KiB → 3,218.54 KiB. Normal issuance and preview
+  generation are unchanged; the `ims-api` bundle is byte-identical (built from `c432cd3` and from `8d3df3f`).
+
+| Date (UTC) | Step | Evidence |
+|---|---|---|
+| 2026-12-17 07:57 | Pre-flight | Clean `8d3df3f` = `origin/main`; active versions as expected; outside ±15 minutes of a Cron run; `npm run build:issuer` and its bundle check passed |
+| 2026-12-17 07:57:31 | Upload without traffic: `db02ba94` | `wrangler versions upload --config wrangler.issuer.jsonc` |
+| 2026-12-17 07:57 | Comparison with `f19954f4` | Bindings (`FILES`, `BROWSER`), the five secret names, handlers, compatibility date and flags: identical |
+| 2026-12-17 07:58:04 | Activated `db02ba94` at 100% | `wrangler versions deploy`; afterwards versions, secret names, both schedules, `/health` and the database unchanged |
+| 2026-12-17 21:05 to 2026-12-18 07:00 | Scheduled runs on `db02ba94` | **5 of 5 `success`, 0 errors** (21:05, 22:05, 03:05, 06:00, 07:00 UTC; 21.1–24.8 ms CPU). `ims-api`: 5 of 5 `success` |
+
+- **Retrospective verification (read-only, 2026-12-18 about 08:10 UTC):** no audit row since the activation (last id 325)
+  and every count unchanged; `PREVIEW_BACKFILL` absent; the existing certificate still Valid and Public; its PDF and
+  preview image match the recorded size and SHA-256 (the image is the approved one); the QR code in the image leads to the
+  certificate's page; the Open Graph tags are correct (checked with a simulated LinkedIn request); an unknown code gets
+  the neutral answer.
+- **Status: operationally complete.** **Not verified:** an issuance on `db02ba94`. No certificate was waiting, so every
+  run since the activation was idle; the next real certificate (its PDF, preview image and e-mail) confirms it.
+- **Evidence limits:** Workers Logs not readable (403), so the run results come from Cloudflare analytics and the
+  database. The issuer's slowest idle run took about 6.7 s wall time (about 3.2 s on 2026-12-15), with the same CPU and no
+  error; the cause is not known without logs.
+- **Still open, separately:** R48 (the first weekly summary, 2026-12-17 07:00 UTC: one delivery, `Accepted` by the SMTP
+  server; receipt in the HR inbox not confirmed yet); R47 (no training notice yet: the only Active training becomes
+  eligible on 2027-01-25).
+- **Rollback (issuer only; nothing in the database to undo):**
+  `npx wrangler versions deploy f19954f4-25f0-4270-8d73-9e990d1a65ed@100% --config wrangler.issuer.jsonc`. That version
+  still contains the backfill code, disabled (its secret does not exist).
+
+### Previous deployment (2026-12-12, actual certificate image as the LinkedIn preview)
 
 Owner decision 2026-12-12 (decisions.md AD-75 C22; certificate-lifecycle.md «Social previews»). Commit `68de1b8`
 (pushed to `main` 2026-12-12). Each step below was separately authorized; times are from the release logs (kept outside
@@ -250,7 +291,7 @@ the repository, `IMS-private-backups/release-PI/prod-logs`).
   - the first certificate issued 2026-12-10 22:05 UTC (275.8 ms CPU, 14.7 s wall);
   - the `ims_issuer` role exists.
 
-### Previous deployment (2026-12-12, reports module: fields, mentor profile, hiring pipeline, trainee history)
+### Earlier deployment (2026-12-12, reports module: fields, mentor profile, hiring pipeline, trainee history)
 
 - **Active in production** (read-only check, 2026-12-12): Worker `ims-api` version
   `6d6f10fc-a20f-4d48-99c8-9744d76be254` at 100%; Pages `progineer-ims` deployment
