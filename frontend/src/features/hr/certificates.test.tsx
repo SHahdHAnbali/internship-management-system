@@ -229,6 +229,18 @@ describe('HR certificate management', () => {
     expect(screen.getByRole('alertdialog')).toHaveTextContent('ستُستخدم القيمة الرسمية');
   });
 
+  it('in Arabic, Latin names and fields stay aligned with their column (the cell keeps the page direction)', async () => {
+    mockFetch(() => [200, [valid]]);
+    open(ar);
+    const name = await screen.findByText('Sara Ahmad (synthetic)');
+    const field = screen.getByText('Web Development');
+    for (const text of [name, field]) {
+      // The text is isolated in its own direction, but the cell is not: `text-start` stays the column's side.
+      expect(text).toHaveAttribute('dir', 'auto');
+      expect(text.closest('td')).not.toHaveAttribute('dir');
+    }
+  });
+
   it('in Arabic, with an empty state', async () => {
     mockFetch(() => [200, []]);
     open(ar);

@@ -164,10 +164,14 @@ export function CertificatesPage() {
                 <tbody>
                   {shown.map((c) => (
                     <tr key={c.id}>
-                      <td className="font-semibold" dir="auto">
-                        {c.traineeName ?? '—'}
+                      {/* The name and field keep their own direction (a Latin name in Arabic), but the cell keeps
+                          the page's, so they stay aligned with their column header. */}
+                      <td className="font-semibold">
+                        <span dir="auto">{c.traineeName ?? '—'}</span>
                       </td>
-                      <td dir="auto">{c.fieldName ?? '—'}</td>
+                      <td>
+                        <span dir="auto">{c.fieldName ?? '—'}</span>
+                      </td>
                       <td>{date(c.issuedAt)}</td>
                       <td>
                         <span className="ims-badge whitespace-nowrap">
