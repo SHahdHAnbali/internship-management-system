@@ -469,6 +469,36 @@ describe('HR ends a training (AD-63 Phase 1)', () => {
     expect(previous.querySelector('b')).toBeNull();
   });
 
+  it('the reason column stays aligned with its header in Arabic: English, Arabic and empty reasons', async () => {
+    const ended = (id: string, endReason: string | null) => ({
+      ...active('2020-01-01', '2020-02-01'),
+      id,
+      status: endReason ? 'Withdrawn' : 'Completed',
+      endReason,
+    });
+    mockFetch(() => [
+      200,
+      [
+        ended('s1', 'Left for a full-time job.'),
+        ended('s2', 'غادر لعمل بدوام كامل.'),
+        ended('s3', null),
+      ],
+    ]);
+    const i18n = testI18n(JSON.parse(arMessages), 'ar');
+    renderPage(<TrainingsPage />, { i18n });
+    const previous = await screen.findByRole('region', { name: i18n.t('hr.trainings.previous') });
+    const reasons = ['Left for a full-time job.', 'غادر لعمل بدوام كامل.'].map((text) =>
+      within(previous).getByText(text),
+    );
+    // An empty reason (shown as a dash) is the last cell of its row's reason column.
+    const empty = within(previous).getAllByText('—').at(-1)!;
+    for (const text of [...reasons, empty]) {
+      // The text keeps its own direction; the cell keeps the page's, so it stays under its header.
+      expect(text).toHaveAttribute('dir', 'auto');
+      expect(text.closest('td')).not.toHaveAttribute('dir');
+    }
+  });
+
   it.each([
     ['ar', arMessages, 'إنهاء تدريب Lina Haddad', 'إكمال ناجح', 'تاريخ الانتهاء الفعلي'],
     [

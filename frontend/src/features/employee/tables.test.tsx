@@ -153,7 +153,7 @@ describe('my requests table (T16)', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
     const table = await screen.findByRole('table', { name: 'My requests' });
     const note = within(table).getByText(long);
-    expect(note).toHaveClass('break-words');
+    expect(note.closest('td')).toHaveClass('break-words');
     expect(within(table).getByText('Not recorded')).toBeInTheDocument();
   });
 });

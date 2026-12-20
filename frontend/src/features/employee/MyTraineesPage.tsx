@@ -87,15 +87,16 @@ export function MyTraineesPage() {
                       )}
                     </td>
                     <td>{r.fieldName}</td>
-                    <td dir="auto" className="min-w-48 whitespace-pre-line break-words text-muted!">
-                      {r.note.trim() || t('table.notRecorded')}
+                    {/* The note and the reason keep their own direction; the cell and the line keep the page's. */}
+                    <td className="min-w-48 whitespace-pre-line break-words text-muted!">
+                      <span dir="auto">{r.note.trim() || t('table.notRecorded')}</span>
                     </td>
                     <td>{date(r.requestedAt)}</td>
                     <td>
                       <span className="ims-badge">{t(`training.requestStatus.${r.status}`)}</span>
                       {r.rejectionReason && (
-                        <span dir="auto" className="mt-1 block text-small text-muted">
-                          {r.rejectionReason}
+                        <span className="mt-1 block text-small text-muted">
+                          <span dir="auto">{r.rejectionReason}</span>
                         </span>
                       )}
                     </td>

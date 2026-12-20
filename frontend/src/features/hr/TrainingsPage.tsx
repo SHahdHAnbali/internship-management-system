@@ -354,8 +354,9 @@ function TrainingTable({
                         </span>
                       </td>
                       {showReason && (
-                        <td dir="auto" className="whitespace-pre-line break-words">
-                          {a.endReason ?? '—'}
+                        // The reason keeps its own direction; the cell keeps the page's, so it stays under its header.
+                        <td className="whitespace-pre-line break-words">
+                          <span dir="auto">{a.endReason ?? '—'}</span>
                         </td>
                       )}
                       {showActions && (

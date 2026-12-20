@@ -200,6 +200,58 @@ describe('my trainees', () => {
   });
 });
 
+describe('my requests table in Arabic', () => {
+  const request = (id: string, note: string, status: string, rejectionReason: string | null) => ({
+    id,
+    applicationId: `app-${id}`,
+    status,
+    note,
+    requestedAt: '2026-12-01T10:00:00Z',
+    decidedAt: status === 'Pending' ? null : '2026-12-02T10:00:00Z',
+    rejectionReason,
+    traineeName: `Trainee ${id}`,
+    fieldName: 'QA',
+  });
+
+  it('notes and rejection reasons stay aligned with their column: English, Arabic, mixed and empty', async () => {
+    mockFetch((_method, url) => {
+      if (url === '/api/employee/mentor-requests')
+        return [
+          200,
+          [
+            request('r1', 'Backend tasks with tests.', 'Pending', null),
+            request(
+              'r2',
+              'مهام في واجهة المستخدم.',
+              'Rejected',
+              'HR approved another request. / وافقت الموارد البشرية على طلب آخر.',
+            ),
+            request('r3', '   ', 'Rejected', 'أسندت الموارد البشرية المتدرب مباشرةً إلى مدرّب.'),
+          ],
+        ];
+      return [200, []];
+    });
+    const i18n = testI18n(JSON.parse(arMessages), 'ar');
+    renderPage(<MyTraineesPage />, { i18n });
+    const requests = await screen.findByRole('region', {
+      name: i18n.t('employee.trainees.requests'),
+    });
+    const texts = [
+      'Backend tasks with tests.',
+      'مهام في واجهة المستخدم.',
+      i18n.t('table.notRecorded'),
+      'HR approved another request. / وافقت الموارد البشرية على طلب آخر.',
+      'أسندت الموارد البشرية المتدرب مباشرةً إلى مدرّب.',
+    ].map((text) => within(requests).getByText(text));
+    for (const text of texts) {
+      // Only the text has its own direction: neither its cell nor its line turns around.
+      expect(text).toHaveAttribute('dir', 'auto');
+      expect(text.closest('td')).not.toHaveAttribute('dir');
+      expect(text.parentElement).not.toHaveAttribute('dir');
+    }
+  });
+});
+
 describe('progress notes of a current trainee', () => {
   const current = {
     id: 's1',
