@@ -3,7 +3,7 @@
 A short guide for the developer who takes over IMS. It covers how the system fits together, how to run it, how to
 release and roll back safely, and what is still open. Details live in the linked documents; this page stays short.
 
-*State as of 2026-12-13 (commit `3197706`). Update the release table (section D) and section I after each release.*
+*State as of 2026-12-20 (commit `ed754fa`). Update the release table (section D) and section I after each release.*
 
 ## A. System overview
 
@@ -63,12 +63,12 @@ start-up with an unclear error.
 
 ## D. Production services
 
-| Component | Configuration | Active release (2026-12-13; issuer 2026-12-17) | Previous (rollback) |
+| Component | Configuration | Active release (checked 2026-12-20) | Previous (rollback) |
 |---|---|---|---|
-| Pages `progineer-ims` | Service binding `API` → `ims-api`; no variables | `225e950f` | `d16bc842` |
-| Worker `ims-api` | R2 `FILES`, rate limiter `TRAINEE_RATE_LIMITER`, Cron `5 3,21,22 * * *` and `0 6,7 * * *` | `2235171b` | `6d6f10fc` |
+| Pages `progineer-ims` | Service binding `API` → `ims-api`; no variables | `1a2ed825` (2026-12-20, source `ed754fa`) | `a35f82e5` |
+| Worker `ims-api` | R2 `FILES`, rate limiter `TRAINEE_RATE_LIMITER`, Cron `5 3,21,22 * * *` and `0 6,7 * * *` | `1baa76fe` (2026-12-15) | `c927d760` |
 | Worker `ims-certificate-issuer` | R2 `FILES`, Browser Run `BROWSER`, the same two Cron expressions | `db02ba94` (2026-12-17, source `8d3df3f`) | `f19954f4` |
-| Neon `ims_db` | Roles: owner `neondb_owner` (migrations), `ims_app` (both Workers), `ims_issuer` (issuer only) | 30 migrations | — |
+| Neon `ims_db` | Roles: owner `neondb_owner` (migrations), `ims_app` (both Workers), `ims_issuer` (issuer only) | 32 migrations | — |
 
 The version IDs above are a dated snapshot, not permanent values: before any deployment or rollback, confirm the active
 and available versions in Cloudflare (`npx wrangler deployments status`, `npx wrangler versions list`, the Pages
@@ -155,9 +155,10 @@ analytics) and note it as the new rollback point.
 | One-time preview for the certificate issued before images existed | **Completed** (December 2026): the image was prepared, reviewed and recorded, and the temporary secret `PREVIEW_BACKFILL` was removed. New certificates get their image during issuance. |
 | LinkedIn positive-path UAT | **Accepted by the owner** (2026-12-15): the LinkedIn Post Inspector shows the correct certificate image without warnings. That the image disappears when a certificate is Private or revoked is covered by automated tests; it was not exercised on the real certificate. |
 | Removing the temporary preview code | **Completed and deployed** (2026-12-17): commit `8d3df3f`, issuer `db02ba94`; rollback version `f19954f4`. Operationally complete: 5 of 5 scheduled runs succeeded (2026-12-17 21:05 to 2026-12-18 07:00 UTC). An issuance on the new version is not verified yet: no certificate was waiting. Details: [deployment.md](deployment.md). |
-| Scheduled runs of the issuer | Verified on `db02ba94`: 5 of 5 runs `success`, no errors (checked 2026-12-18). The next real certificate confirms issuance on it. |
-| HR weekly summary (R48) | First run 2026-12-17 07:00 UTC: one delivery, accepted by the SMTP server. Receipt in the HR inbox not confirmed yet. |
-| Training ending soon (R47) | Deployed; no notice yet. The only Active training becomes eligible on 2027-01-25. |
+| Scheduled runs of the issuer | Verified on `db02ba94`: 5 of 5 runs `success`, no errors (checked 2026-12-18). **Open:** an issuance on it; the next real certificate (PDF, preview image, e-mail) confirms it. |
+| HR weekly summary (R48) | **Closed.** First run 2026-12-17 07:00 UTC: one delivery, accepted by the SMTP server; its figures matched a read-only recount of the database; receipt in the HR inbox confirmed by the owner. Next runs: every Thursday 09:00 Asia/Hebron. |
+| Training ending soon (R47) | **Open.** Deployed; no notice yet. The only Active training becomes eligible on 2027-01-25. |
+| Table text alignment in Arabic and English (HR Certificates, HR Trainings, Employee My Trainees) | **Deployed and technically verified** (2026-12-20, Pages `1a2ed825`, commits `caa59d2` and `ed754fa`): aligned with the column headers in Arabic and English, desktop and mobile, on the production site with synthetic data. **Manual acceptance check remaining:** a visual check signed in with real accounts and real data. Details: [deployment.md](deployment.md). |
 | Daily automated backups | Deferred; owner decision needed (section F). |
 | Operator tools outside the repository | Transfer before handover (section F). |
 | Workers Logs access | Needs a token with log permission (section H). |

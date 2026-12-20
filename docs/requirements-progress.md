@@ -26,9 +26,9 @@ the owner · 🔒 Blocked by an external dependency (built where possible) · �
 
 | Status | Count |
 |---|---|
-| ✅ Complete | 38 |
+| ✅ Complete | 39 |
 | 🟡 Partial | 14 |
-| ❌ Not implemented | 5 |
+| ❌ Not implemented | 4 |
 | ⏸ Deferred by the owner | 2 |
 | 🔒 Blocked by an external dependency | 1 |
 | ➖ Out of scope (owner decision) | 1 |
@@ -39,7 +39,7 @@ notes) is complete and in production. In production as well: the running-trainin
 existing workflows, the pending-request reminder (NEW-05), the final evaluation (R27, deployed 2026-11-24) and its
 requests and late-evaluation reminders (R28, deployed 2026-11-28; the approved automated R27/R28 tests passed;
 authenticated production UAT, the first live R28 Cron run and live R28 e-mail delivery were not yet verified at the
-2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) and the issuance is active (observed read-only 2026-12-12: the issuer Worker was uploaded 2026-12-06 and is active since 2026-12-07; the first certificate was issued 2026-12-10, with an HR signature and its CertificateReady e-mail sent; production UAT of the issuance is not recorded). All five reports are in production with their defined filters and Excel/PDF export (latest release 2026-12-12; production UAT and verification status in R38–R44). Not built: the other scheduled reminders and the weekly summary. Trainee e-mail
+2026-11-28 audit). Certificates: the infrastructure is deployed (release C, 2026-12-05) and the issuance is active (observed read-only 2026-12-12: the issuer Worker was uploaded 2026-12-06 and is active since 2026-12-07; the first certificate was issued 2026-12-10, with an HR signature and its CertificateReady e-mail sent; production UAT of the issuance is not recorded). All five reports are in production with their defined filters and Excel/PDF export (latest release 2026-12-12; production UAT and verification status in R38–R44). The HR weekly summary (R48) is in production since 2026-12-17 and closed (owner-confirmed receipt, 2026-12-20). Not built: the other scheduled reminders. Trainee e-mail
 sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 
 ## Authentication, roles, isolation
@@ -132,7 +132,7 @@ sign-in works in production through Gmail SMTP (AD-58, verified 2026-11-10).
 | R45 | In-app notifications | 🟡 | Yes | 4 of the in-app events (AD-50), and a fifth, the direct assignment to the mentor, in production since 2026-11-14 (AD-67); Q14, lifecycle, scheduler |
 | R46 | E-mail events and bilingual templates | 🟡 | Yes The two pending-request reminder e-mails (NEW-05) are in production since 2026-11-15 (Worker `c007ee03`); none has been sent yet (no eligible request). | The direct-assignment e-mails to the mentor and the trainee (AD-67) are in production since 2026-11-14 (Worker `950d83d5`). The incoming-mentor e-mail of an executed transfer (AD-65, owner decision 2026-11-13) is in production since 2026-11-13 (Worker `839ed022`); the one earlier transfer got it through an authorized one-time catch-up (accepted by Gmail, SMTP 250). The eight event e-mails of the existing workflows are in production since 2026-11-11 (Worker `55570602`, commit `098279f`; manually tested by the owner locally): new application and mentor request to every HR user (NEW-24; since 2026-11-13 the mentor request only to the application's current responsible HR, AD-64, Worker `e7913829`); received, accepted, rejected with its reason, and the mentor assignment with the mentor's name and work e-mail (NEW-30) to the trainee; mentor request approved or rejected to the employee. Bilingual HTML and plain text, Arabic first, sender ProGineer (AD-60). Missing: the reminders, weekly summary, training-ended and certificate e-mails (their features are not built; the late-evaluation e-mails are R28, deployed 2026-11-28), and delivery tracking, retries and the failed-e-mail page (Phase 3, 4); open NEW-19 to NEW-23, NEW-24 for the pending reminder only, NEW-26 to NEW-29, NEW-31 (NEW-25 and NEW-30 answered) |
 | R47 | Timed reminders (7 days, late evaluation every 3 days, pending > 5 days) | 🟡 | Yes | Pending > 5 days **in production since 2026-11-15** (AD-61 items 4–18; Worker `c007ee03`; Cron Trigger `0 6,7 * * *`, 09:00 Asia/Hebron; one e-mail per request and recipient, once, no batching; **launch cutoff** `2026-11-15T19:10:00Z`: requests created before it are never reminded); first production run 2026-11-16 at about 09:01 Asia/Hebron: `candidates: 0`, `failed: 0`, `emailsFailed: 0`, no Cloudflare errors; `pending_reminders` empty; no eligible request yet, so the production e-mail delivery path has not been exercised. Late evaluation and approaching end decided (AD-66, NEW-37, NEW-38); the late-evaluation reminders are R28 (AD-74), **deployed to production on 2026-11-28** (the first live scheduled run and e-mail delivery not yet verified); the approaching-end notice is **not implemented** |
-| R48 | Weekly summary to HR | ❌ | — | NEW-04; e-mail |
+| R48 | Weekly summary to HR | ✅ | Yes | AD-62 and the owner decisions of the R48 approval (NEW-04, NEW-27, NEW-28, NEW-31; commit `b53a757`): one e-mail to every current HR user every Thursday 09:00 Asia/Hebron, window from the previous Thursday 09:00 (start included, end excluded), six sections, at most one attempt per week and recipient, no catch-up. Active from 2026-12-17 (`a495146`; `ims-api` `1baa76fe`). First run 2026-12-17 07:00 UTC: one delivery, `Accepted`; figures matched a read-only recount; **receipt in the HR inbox confirmed by the owner. Closed.** |
 | R50 | Notification "email status" field (p.4) | ❌ | — | Needs the event e-mails (D-50); Q42 answered 2026-11-10 (AD-59) |
 
 ## Data, platform and security

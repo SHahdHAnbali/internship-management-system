@@ -74,7 +74,8 @@ below). Sign-in e-mails do not depend on it.
 ### Scheduled jobs: Cron Triggers (AD-65, in production since 2026-11-13)
 - `wrangler.jsonc` `triggers.crons`: `5 3,21,22 * * *` (UTC) runs the **due transfer decisions** (scheduled trainee
   transfers, AD-65; `src/scheduled.ts`). Since 2026-11-15 a second trigger, `0 6,7 * * *`, runs the pending-request
-  reminders (next section). The weekly summary of AD-62 is not built.
+  reminders (next section). The weekly summary of AD-62 was not built at the time; it runs on the `0 6,7 * * *`
+  trigger since 2026-12-17 (R48, closed 2026-12-20).
 - **Timing and daylight saving:** Cron Triggers run in UTC; Asia/Hebron is UTC+2 in winter and UTC+3 in summer. 21:05
   UTC is 00:05 Asia/Hebron in summer and 22:05 UTC is 00:05 in winter, so a transfer dated D normally executes about
   five minutes after D starts in Palestine; the other of the two runs finds nothing new or retries. 03:05 UTC (05:05 or
@@ -199,7 +200,44 @@ node node_modules/.cache/ims-ops/transfer-email-catch-up.mjs --transfer <transfe
 unset CATCH_UP_DATABASE
 ```
 
-### Current deployment (2026-12-17, certificate issuer cleanup)
+### Current deployment (2026-12-20, Pages: table text aligned with its column in RTL and LTR)
+
+Owner approval 2026-12-20. **Pages only:** `ims-api`, the certificate issuer, the database, secrets, bindings and
+schedules were not changed.
+
+- **Active in production** (checked 2026-12-20):
+  - Pages `progineer-ims` `1a2ed825-2c70-49f5-ac55-8695139d8d87` (source `ed754fa`), production since 2026-12-20
+    about 11:43 UTC; main bundle `assets/index-DnF1-G9s.js`;
+  - Worker `ims-api` `1baa76fe-83fa-4067-881a-78ec338b6a45`, unchanged;
+  - Worker `ims-certificate-issuer` `db02ba94-d1a3-4d8e-a882-475b20f52b2a`, unchanged;
+  - Neon `ims_db` with 32 migrations, unchanged.
+- **What changed** (defect fix, commits `caa59d2` and `ed754fa`): in Arabic, a Latin name, field, reason or note made
+  its whole table cell left-to-right, so the text sat at the wrong edge of its column. The text now keeps its own
+  direction on an inner element (`dir="auto"`) while the cell keeps the page direction. Pages: HR Certificates (trainee
+  name, field), HR Trainings (reason column of earlier trainings), Employee My Trainees (request note and rejection
+  reason). Detail dialogs and progress notes are unchanged.
+- **Pre-flight:** `main` = `origin/main` = `ed754fa`, clean tree; since the previous Pages source `6c9549d`, the
+  `frontend/` diff held only the 3 page files and 4 test files of the fix, and the Pages Functions were unchanged (the
+  other commits, `8d3df3f` and `1b27b43`, are the issuer and documentation). Frontend tests 835 of 835, build and
+  Prettier passed.
+- **Verification (2026-12-20):**
+  - `/health` `Healthy`; the live `index.html` serves the new bundle; HSTS and CSP headers present.
+  - The three pages on the production site in headless Chrome, API answers replaced by synthetic data (no real account
+    or record): Arabic and English, 1280 and 390 px wide. English, Arabic, mixed and empty values all aligned with
+    their column header (within 1 px; 17 of 17 per combination), no table cell with its own direction, no sideways
+    scroll, no console or page errors.
+  - Public pages (home, sign-in, certificate page): 200; their only console entry is the expected 401 of
+    `/api/auth/me` when signed out, the same on the previous version `a35f82e5`.
+- **Status: deployed and technically verified.** **Manual acceptance check remaining:** a visual check of the three
+  pages signed in with real accounts and real data, in Arabic and English.
+- **Rollback (Pages only; nothing else to undo):** promote the previous production deployment `a35f82e5` (source
+  `6c9549d`) in the Cloudflare dashboard (Pages → `progineer-ims` → Deployments → Rollback). Earlier: `136cd0e2`,
+  `7b90d7f8`.
+- **Other open items at this release:** R48 is closed (the owner confirmed receipt of the first weekly summary in the HR
+  inbox). Still open: R47 (no training notice yet; the only Active training becomes eligible on 2027-01-25) and an
+  issuance on issuer `db02ba94` (no certificate has been waiting since its activation).
+
+### Previous deployment (2026-12-17, certificate issuer cleanup)
 
 Owner approval 2026-12-17, after the first weekly HR summary (R48) was verified. **Issuer only:** `ims-api`, Pages, the
 database, secrets and schedules were not changed. The releases of 2026-12-13 to 2026-12-15 (issuer `f4b34bfe`, then
@@ -240,7 +278,7 @@ secret changes up to `f19954f4`; `ims-api` `1baa76fe`; Pages up to `a35f82e5`) a
   `npx wrangler versions deploy f19954f4-25f0-4270-8d73-9e990d1a65ed@100% --config wrangler.issuer.jsonc`. That version
   still contains the backfill code, disabled (its secret does not exist).
 
-### Previous deployment (2026-12-12, actual certificate image as the LinkedIn preview)
+### Earlier deployment (2026-12-12, actual certificate image as the LinkedIn preview)
 
 Owner decision 2026-12-12 (decisions.md AD-75 C22; certificate-lifecycle.md «Social previews»). Commit `68de1b8`
 (pushed to `main` 2026-12-12). Each step below was separately authorized; times are from the release logs (kept outside
